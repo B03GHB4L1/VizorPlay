@@ -51,6 +51,9 @@ FORMATS = [
     # Plays directly: if this fails too, the runner cannot decode HEVC at all (some virtual Macs).
     ("hvc1.mp4", [*PICTURE, *SOUND, "-pix_fmt", "yuv420p", "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
                   "-x265-params", "log-level=error", "-c:a", "aac"], "direct", True),
+    # The same HEVC through the HLS path: tells "this Mac cannot stream HEVC" from a bad hev1 conversion.
+    ("hvc1.mkv", [*PICTURE, *SOUND, "-pix_fmt", "yuv420p", "-c:v", "libx265", "-preset", "ultrafast",
+                  "-x265-params", "log-level=error", "-c:a", "aac"], "hls", True),
     ("hev1.mp4", [*PICTURE, *SOUND, "-pix_fmt", "yuv420p", "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hev1",
                   "-x265-params", "log-level=error", "-c:a", "aac"], "hls", True),
 ]
@@ -74,6 +77,20 @@ const counts = () => ({
 });
 const limit = (promise, ms, what) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(what + " timed out")), ms))]);
 result.can_play = video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') || "no";
+result.hevc_streams = window.MediaSource ? MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"') : null;
+// The picture itself: Safari's frame counter reads 0 for plain files even while they play.
+const picture = () => {
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 32; canvas.height = 18;
+    const context = canvas.getContext("2d");
+    context.drawImage(video, 0, 0, 32, 18);
+    const data = context.getImageData(0, 0, 32, 18).data;
+    let low = 255, high = 0;
+    for (let i = 0; i < data.length; i += 4) { const v = data[i] + data[i + 1] + data[i + 2]; low = Math.min(low, v); high = Math.max(high, v); }
+    return high - low;
+  } catch (error) { return "unreadable: " + error.message; }
+};
 (async () => {
   try {
     video.addEventListener("error", () => { result.media_error = video.error && [video.error.code, video.error.message]; });
@@ -92,6 +109,7 @@ result.can_play = video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') || "n
     await until(() => !video.seeking && video.currentTime > target + 1 || result.media_error, 30000);
     result.seek_ms = Math.round(performance.now() - seekStarted);
     result.after_seek = counts();
+    result.picture_range = picture();
     result.size = [video.videoWidth, video.videoHeight];
     result.ok = !result.media_error;
   } catch (error) {
@@ -179,10 +197,15 @@ def main() -> int:
         sound_counter_works = bool(control and control.get("ok") and (control.get("after_seek") or {}).get("sound_tracks"))
         hevc = next((row for row in results if row["file"] == "hvc1.mp4"), None)
         no_hevc = bool(hevc and not hevc.get("ok"))
+        # HEVC plays from a file but this Mac cannot stream it (no hardware decoder on some virtual Macs).
+        no_hevc_streams = bool(hevc and hevc.get("ok") and hevc.get("hevc_streams") is False)
         for row in results:
             problems = []
-            if no_hevc and row["file"] in ("hvc1.mp4", "hev1.mp4"):
+            if no_hevc and row["file"] in ("hvc1.mp4", "hvc1.mkv", "hev1.mp4"):
                 row["unverified"] = "this runner cannot play HEVC even directly"
+                continue
+            if no_hevc_streams and row["file"] in ("hvc1.mkv", "hev1.mp4") and not row.get("ok"):
+                row["unverified"] = "this runner plays HEVC files but reports it cannot stream HEVC"
                 continue
             if row["playback"] != row["expected"]:
                 problems.append(f"served {row['playback']}, expected {row['expected']}")
@@ -191,8 +214,9 @@ def main() -> int:
             else:
                 if abs(float(row.get("duration") or 0) - SECONDS) > 0.6:
                     problems.append(f"duration {row.get('duration')}")
-                if (row.get("after_seek") or {}).get("frames", 1) == 0:
-                    problems.append("no picture frames decoded")
+                shown = row.get("picture_range")
+                if isinstance(shown, (int, float)) and shown < 30:
+                    problems.append(f"the picture is blank (range {shown})")
                 tracks = (row.get("after_seek") or {}).get("sound_tracks")
                 if row["sound"] and sound_counter_works and not tracks:
                     problems.append("no sound track")
@@ -200,11 +224,13 @@ def main() -> int:
                     problems.append("a sound track appeared in a silent video")
             if problems:
                 failures.append(f"{row['file']}: " + "; ".join(problems))
-        summary = {"results": results, "failures": failures, "sound_counter_works": sound_counter_works, "no_hevc": no_hevc,
+        summary = {"results": results, "failures": failures, "sound_counter_works": sound_counter_works, "no_hevc": no_hevc, "no_hevc_streams": no_hevc_streams,
                    "macos": subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip()}
         (args.evidence / "playback.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         if not sound_counter_works:
             print("WARNING: Safari listed no sound track for the control MP4, so sound tracks could not be checked here.")
+        if no_hevc_streams:
+            print("WARNING: this runner reports it cannot stream HEVC, so HEVC through HLS is unverified here.")
         if no_hevc:
             print("WARNING: this runner cannot play HEVC even as a plain MP4, so the HEVC conversion is unverified here.")
     finally:
