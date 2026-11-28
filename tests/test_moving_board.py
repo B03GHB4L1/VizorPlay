@@ -22,6 +22,22 @@ class TokenMoveTests(unittest.TestCase):
     def clean(self, value):
         return annotations.clean_document(value, duration=2, frames=50)
 
+    def test_a_marker_on_the_video_can_glide_for_a_freeze_frame(self):
+        ring = {"id": "r1", "kind": "ring", "points": [[0.3, 0.6]], "geometry": {"rx": 0.04, "ry": 0.02},
+                "show": {"from": 0.5, "to": 2}, "moves": [[0.5, 0.5, 0.5], [1.25, 0.7, 0.4]]}
+        kept = self.clean({"version": 1, "items": [ring], "freezes": []})["items"][0]
+        self.assertEqual(kept["moves"], [[0.5, 0.5, 0.5], [1.25, 0.7, 0.4]])
+        text = {"id": "t1", "kind": "text", "text": "Here", "points": [[0.3, 0.6]], "show": {"from": 0, "to": 1}, "moves": [[1, 0.5, 0.5]]}
+        self.assertEqual(self.clean({"version": 1, "items": [text], "freezes": []})["items"][0]["moves"], [[1.0, 0.5, 0.5]])
+        tracks = [{"id": "t1", "keyframes": {"0": [0.3, 0.8, 0.05, 0.2]}, "from": 0, "boxes": []}]
+        for name, bad in {
+            "too late for the clip": {**ring, "moves": [[99, 0.5, 0.5]]},
+            "flat": {**ring, "style": {"flat": True}},
+            "follows a player": {**ring, "points": [{"track": "t1", "dx": 0, "dy": 0}]},
+        }.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.clean({"version": 1, "items": [bad], "freezes": [], "tracks": tracks})
+
     def test_moves_round_trip(self):
         cleaned = self.clean(document([token(moves=[[1, 0.5, 0.5], [3.25, 0.61234567, 0.4]])]))
         self.assertEqual(cleaned["items"][0]["moves"], [[1.0, 0.5, 0.5], [3.25, 0.61235, 0.4]])
@@ -29,11 +45,8 @@ class TokenMoveTests(unittest.TestCase):
     def test_bad_moves_are_refused(self):
         arrow = {"id": "a1", "kind": "arrow", "points": [[0, 0], [1, 1]], "show": {"from": 0, "to": 1},
                  "on": 10, "moves": [[1, 0.5, 0.5]]}
-        plain = token(moves=[[1, 0.5, 0.5]])
-        del plain["on"]
         cases = {
-            "not a token": document([arrow]),
-            "not on a board": document([plain]),
+            "not a marker": document([arrow]),
             "out of order": document([token(moves=[[2, 0.5, 0.5], [1, 0.5, 0.5]])]),
             "at the start": document([token(moves=[[0, 0.5, 0.5]])]),
             "too late": document([token(moves=[[61, 0.5, 0.5]])]),

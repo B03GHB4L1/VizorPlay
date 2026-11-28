@@ -86,5 +86,8 @@ test("the minimap places each followed player on the pitch", () => {
   near(players[0].at[0], -20, 0.05, "x");
   near(players[0].at[1], 10, 0.05, "y");
   assert.equal(players[1].label, "Winger");
+  assert.deepEqual(players.map((p) => p.team), ["", ""], "no team until one is chosen");
+  const sides = minimapPlayers([{ ...a, team: "home" }, { ...b, team: "away" }], fit, 5);
+  assert.deepEqual(sides.map((p) => p.team), ["home", "away"], "each dot knows its side");
   assert.deepEqual(minimapPlayers([a], null, 5), [], "no pitch on the frame: nobody is placed");
 });

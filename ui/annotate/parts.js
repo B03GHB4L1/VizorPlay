@@ -5,7 +5,7 @@
 // joined end to end are the "cut clip" with its own frame numbers. Freezes, boards and output time
 // count cut frames, so ./timeline.js works on cutClip(clip, parts) as it is. Only the picture, the
 // tracks and the sound need the real source frame (cutToSource).
-import { freezeStart } from "./timeline.js";
+import { freezeStart, shiftMoves } from "./timeline.js";
 import { newId } from "./document.js";
 
 export const MAX_PARTS = 200;
@@ -137,7 +137,7 @@ export const reshape = (doc, clip, spec) => {
     let to = mapEnd(item.show.to);
     if (item.show.to - item.show.from > EPS && to - from < 0.04 - EPS && from <= to) return; // only deleted time was shown
     if (from > to) [from, to] = [to, from]; // it spanned parts that were reordered: cover both
-    items.push({ ...item, show: { ...item.show, from: clamp(from), to: clamp(to) } });
+    items.push(shiftMoves({ ...item, show: { ...item.show, from: clamp(from), to: clamp(to) } }, item.show.from, mapStart));
   });
 
   spec.forEach((entry, k) => {

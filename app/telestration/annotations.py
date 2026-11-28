@@ -17,10 +17,11 @@ from typing import Any
 from . import parts as cuts
 
 VERSION = 1
-KINDS = {"ring", "spotlight", "arrow", "line", "freehand", "text", "zone", "token", "shape", "offside", "measure", "minimap"}
+KINDS = {"ring", "spotlight", "arrow", "line", "freehand", "text", "zone", "token", "shape", "offside", "measure", "minimap", "vignette", "magnifier"}
 SHAPES = {"rect", "ellipse", "triangle", "diamond", "pentagon", "hexagon", "star"}  # the Shape tool's shapes
-ANIMATIONS = {"none", "fade", "draw", "grow", "slide"}  # how a drawing comes in
-EXIT_ANIMATIONS = {"none", "fade"}
+ANIMATIONS = {"none", "fade", "draw", "grow", "slide", "pop"}  # how a drawing comes in
+EXIT_ANIMATIONS = {"none", "fade", "shrink", "slide"}
+LOOPS = {"blink", "bounce"}  # effects that repeat while a drawing shows; pulse is its own switch
 EASES = {"linear", "ease-out", "ease-in-out"}
 PULSE_KINDS = {"ring", "spotlight", "zone", "shape"}
 MAX_FREEZES = 50
@@ -30,9 +31,9 @@ OFFSET = 1.0  # a linked point may sit up to a frame's width or height from its 
 FREEZE_SECONDS = (0.04, 60.0)
 MAX_ITEMS = 300
 MAX_POINTS = {"ring": 1, "spotlight": 1, "arrow": 2, "line": 2, "freehand": 2000, "text": 1, "zone": 40, "token": 1, "shape": 2,
-              "offside": 1, "measure": 2, "minimap": 1}
+              "offside": 1, "measure": 2, "minimap": 1, "vignette": 1, "magnifier": 1}
 MIN_POINTS = {"ring": 1, "spotlight": 1, "arrow": 2, "line": 2, "freehand": 2, "text": 1, "zone": 3, "token": 1, "shape": 2,
-              "offside": 1, "measure": 2, "minimap": 1}
+              "offside": 1, "measure": 2, "minimap": 1, "vignette": 1, "magnifier": 1}
 # Tactical boards (M7): a freeze can show a pitch instead of the held frame.
 BOARD_VIEWS = {"full", "left", "right", "blank"}
 BOARD_THEMES = {"grass", "light"}
@@ -51,10 +52,12 @@ STYLE_RULES: dict[str, tuple[str, float, float]] = {
     "opacity": ("number", 0, 1),
     "fillOpacity": ("number", 0, 1),
     "size": ("number", 8, 160),
+    "softness": ("number", 0, 1),  # a vignette: how gradually the dark comes in
+    "zoom": ("number", 1.2, 6),  # a magnifier: how many times larger it shows what is under it
 }
-COLOUR_KEYS = {"stroke", "fill", "color", "background"}
+COLOUR_KEYS = {"stroke", "fill", "color", "background", "home", "away"}  # home and away: a minimap's two teams' dots
 FLAG_KEYS = {"dashed", "bold", "flat"}
-FLAT_KINDS = {"ring", "arrow", "offside", "measure"}  # drawn flat on the pitch through the clip's calibration (P1, P3)
+FLAT_KINDS = {"ring", "arrow", "line", "freehand", "zone", "shape", "text", "offside", "measure"}  # drawn flat on the pitch through the clip's calibration (P1, P3)
 PITCH_KINDS = {"offside", "measure"}  # P3: only meaningful on the pitch, so always flat, fixed in place and on the video
 # The clip's pitch calibration (P1): pitch marks clicked on frames of the clip (keys), and the camera's
 # path between them (P2, camera.py): per frame, the homography to the first frame of its stretch.
@@ -100,7 +103,7 @@ def _tracks(value: Any, frames: int) -> list[dict[str, Any]]:
         raise ValueError(f"A clip can follow up to {MAX_TRACKS} players.")
     clean = []
     for track in value:
-        if not isinstance(track, dict) or set(track) - {"id", "label", "keyframes", "from", "boxes"}:
+        if not isinstance(track, dict) or set(track) - {"id", "label", "team", "keyframes", "from", "boxes"}:
             raise ValueError("A followed player has unknown settings.")
         track_id = track.get("id")
         if not isinstance(track_id, str) or not ITEM_ID.match(track_id):
@@ -133,6 +136,10 @@ def _tracks(value: Any, frames: int) -> list[dict[str, Any]]:
         entry = {"id": track_id, "keyframes": clean_keys, "from": start, "boxes": clean_boxes}
         if label:
             entry["label"] = label
+        if "team" in track:  # which side the player is on: the minimap colours their dot by it
+            if track["team"] not in TEAMS:
+                raise ValueError("A followed player's team must be home, away or other.")
+            entry["team"] = track["team"]
         clean.append(entry)
     if len({track["id"] for track in clean}) != len(clean):
         raise ValueError("Two followed players share the same id.")
@@ -171,10 +178,16 @@ def _style(value: Any) -> dict[str, Any]:
 
 def _geometry(kind: str, value: Any) -> dict[str, Any]:
     if kind == "shape":  # which shape, drawn in the box between its two corners
-        if not isinstance(value, dict) or set(value) != {"shape"} or value["shape"] not in SHAPES:
+        if (not isinstance(value, dict) or not {"shape"} <= set(value) <= {"shape", "angle"}
+                or value["shape"] not in SHAPES):
             raise ValueError(f"A shape must be one of: {', '.join(sorted(SHAPES))}.")
-        return {"shape": value["shape"]}
-    if kind not in {"ring", "spotlight"}:
+        clean = {"shape": value["shape"]}
+        if "angle" in value:  # degrees clockwise, about the middle of its box
+            angle = _number(value["angle"], -360, 360, "A shape's turn")
+            if angle:
+                clean["angle"] = round(angle, 2)
+        return clean
+    if kind not in {"ring", "spotlight", "vignette", "magnifier"}:
         if value not in (None, {}):
             raise ValueError(f"A {kind} has no geometry settings.")
         return {}
@@ -212,7 +225,10 @@ def _show(value: Any, limit: float, kind: str) -> dict[str, Any]:
     pulse = value.get("pulse", False)
     if not isinstance(pulse, bool) or (pulse and kind not in PULSE_KINDS):
         raise ValueError(f"A {kind} cannot pulse.")
-    extra = set(value) - {"from", "to", "animate", "animateOut", "animSeconds", "ease", "pulse"}
+    loop = value.get("loop")
+    if loop is not None and loop not in LOOPS:
+        raise ValueError(f"Unknown looping effect: {loop}.")
+    extra = set(value) - {"from", "to", "animate", "animateOut", "animSeconds", "ease", "pulse", "loop", "loopSeconds"}
     if extra:
         raise ValueError(f"Unknown timing setting: {sorted(extra)[0]}.")
     clean: dict[str, Any] = {"from": round(start, 3), "to": round(end, 3), "animate": animate}
@@ -223,6 +239,13 @@ def _show(value: Any, limit: float, kind: str) -> dict[str, Any]:
         clean["ease"] = ease
     if pulse:
         clean["pulse"] = True
+    if loop:
+        clean["loop"] = loop
+    if pulse or loop:
+        if "loopSeconds" in value:
+            clean["loopSeconds"] = round(_number(value["loopSeconds"], 0.3, 5, "Loop length"), 3)
+    elif "loopSeconds" in value:
+        raise ValueError("A loop length needs a pulse, blink or bounce.")
     return clean
 
 
@@ -293,22 +316,28 @@ def _freezes(value: Any, frames: int, source: int | None = None) -> list[dict[st
     return sorted(clean, key=lambda freeze: freeze["atFrame"])
 
 
-def _moves(value: Any, kind: str, on_board: bool) -> list[list[float]]:
-    """Where a board token glides to: [[seconds from the board's start, x, y], ...], in time order (M8)."""
-    if kind != "token" or not on_board:
-        raise ValueError("Only tokens on a board can move.")
+MOVE_KINDS = {"token", "ring", "spotlight", "text"}
+
+
+def _moves(value: Any, kind: str, on_board: bool, limit: float) -> list[list[float]]:
+    """Where a marker glides to: [[seconds, x, y], ...], in time order. On a board the seconds count from the
+    board's start (M8); on the video they count from the drawing's own show-from time, so a ring dragged on a
+    freeze frame shows where a player should have been."""
+    if kind not in MOVE_KINDS:
+        raise ValueError(f"A {kind} cannot move; tokens, rings, spotlights and text can.")
+    ceiling = FREEZE_SECONDS[1] if on_board else limit
     if not isinstance(value, list) or len(value) > MAX_MOVES:
-        raise ValueError(f"A token can have up to {MAX_MOVES} moves.")
+        raise ValueError(f"A drawing can have up to {MAX_MOVES} moves.")
     clean, last = [], 0.0
     for key in value:
         if (not isinstance(key, list) or len(key) != 3
                 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in key)):
             raise ValueError("Each move is a time and a place.")
         seconds, x, y = (float(v) for v in key)
-        if not last < seconds <= FREEZE_SECONDS[1]:
-            raise ValueError("A token's moves must come one after another, within its board.")
+        if not last < seconds <= ceiling:
+            raise ValueError("A drawing's moves must come one after another, within its board or the clip.")
         if not (COORD_MIN <= x <= COORD_MAX and COORD_MIN <= y <= COORD_MAX):
-            raise ValueError("A token's move goes off the picture.")
+            raise ValueError("A move goes off the picture.")
         clean.append([round(seconds, 3), round(x, 5), round(y, 5)])
         last = seconds
     return clean
@@ -341,7 +370,8 @@ def _item(value: Any, limit: float, tracks: set[str], boards: set[int], frames: 
             raise ValueError(f"{name} lies on the pitch.")
         if "on" in value:
             raise ValueError(f"{name} goes on the video, not on a board.")
-        if any(isinstance(point, dict) for point in clean["points"]):
+        # A measure's ends may follow players (the distance between them as they run); an offside line is a spot of grass.
+        if kind == "offside" and any(isinstance(point, dict) for point in clean["points"]):
             raise ValueError(f"{name} is placed on the grass; it does not follow a player.")
     if kind == "minimap":  # P3b: a small pitch in a corner of the picture, with the followed players on it
         if "on" in value:
@@ -392,7 +422,9 @@ def _item(value: Any, limit: float, tracks: set[str], boards: set[int], frames: 
             raise ValueError("Drawings on a board cannot follow a player.")
         clean["on"] = board
     if "moves" in value:
-        clean["moves"] = _moves(value["moves"], kind, "on" in clean)
+        if any(isinstance(point, dict) for point in clean["points"]) or clean["style"].get("flat"):
+            raise ValueError("A drawing that follows a player or lies flat on the pitch cannot also glide to a place.")
+        clean["moves"] = _moves(value["moves"], kind, "on" in clean, limit)
     known = {"id", "kind", "points", "style", "show", "geometry", "text", "team", "label", "name", "on", "moves", "at"}
     extra = set(value) - known
     if extra:

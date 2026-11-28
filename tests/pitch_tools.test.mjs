@@ -61,7 +61,8 @@ test("offside lines and measures are always flat, and are read through the calib
   assert.ok(isFlat(offside) && isFlat(measure));
   assert.ok(isFlat({ ...offside, style: {} }), "whatever the style says");
   assert.ok(!isFlat({ ...offside, on: 3 }), "not on a board");
-  assert.ok(!isFlat({ ...offside, points: [{ track: "t", dx: 0, dy: 0 }] }), "not following a player");
+  const following = { ...offside, points: [{ track: "t", dx: 0, dy: 0 }] };
+  assert.equal(projectItems([following], fit)[0], following, "a point still linked to a player is not read until it is placed");
   const [a, b] = projectItems([offside, measure], fit);
   assert.ok(a.projected.segments.length && Number.isFinite(a.projected.x));
   near(b.projected.metres, 20, 0.05, "the measure's length");

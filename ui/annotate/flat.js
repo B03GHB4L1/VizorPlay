@@ -11,8 +11,13 @@
 // the depth of a clicked spot) and the measure (the distance in metres between two spots).
 
 import { LENGTH, WIDTH } from "./pitch.js";
+import { UNIT_OUTLINES } from "./shapes.js";
 
-export const FLAT_KINDS = new Set(["ring", "arrow", "offside", "measure"]);
+// Lines, freehand strokes and zones are straight or curved on the grass as they are on the picture (a
+// perspective view keeps straight lines straight), so lying flat only means they keep their place on the
+// pitch as the camera moves. A shape is laid on the grass (a true box in metres, seen in perspective) and
+// text is laid down like paint on it.
+export const FLAT_KINDS = new Set(["ring", "arrow", "line", "freehand", "zone", "shape", "text", "offside", "measure"]);
 /** Drawings that only make sense on the pitch: they are flat whether or not `style.flat` says so. */
 export const PITCH_KINDS = new Set(["offside", "measure"]);
 const RING_STEPS = 72;
@@ -20,9 +25,13 @@ const OFFSIDE_STEP = 2; // metres between the points of an offside line
 const OFFSIDE_MARGIN = 2; // metres the line runs past each touchline
 const FAR = 4; // a point further than this many frames from the picture is behind the horizon
 
-/** Whether `item` lies flat on the pitch: a flat ring or arrow, or an offside line or measure, on the video (not a board) with fixed points. */
+/**
+ * Whether `item` lies flat on the pitch: a flat ring or arrow, or an offside line or measure, on the video
+ * (not a board). Some of its points may follow players (a measure between two players); those are placed
+ * by the player's own box on each frame, so only the fixed points are carried with the camera.
+ */
 export const isFlat = (item) => (PITCH_KINDS.has(item.kind) || Boolean(item.style?.flat)) && FLAT_KINDS.has(item.kind)
-  && item.on === undefined && item.points.every(Array.isArray);
+  && item.on === undefined;
 
 const finite = (point) => point && Number.isFinite(point[0]) && Number.isFinite(point[1]);
 
@@ -99,22 +108,105 @@ export const measureOnPitch = (from, to, calibration) => {
   return sane(mid) ? { metres, mid } : null;
 };
 
+const DEGREES = Math.PI / 180;
+
+/** How the pitch's axes run on screen at `centre` (metres): `sign` +1 when turning from +x to +y is clockwise on screen, `up` +1 when +y goes up the screen. */
+const screenSense = (centre, calibration) => {
+  const here = calibration.toFrame(centre);
+  const alongX = calibration.toFrame([centre[0] + 1, centre[1]]);
+  const alongY = calibration.toFrame([centre[0], centre[1] + 1]);
+  if (!finite(here) || !finite(alongX) || !finite(alongY)) return null;
+  const [ex, ey] = [[alongX[0] - here[0], alongX[1] - here[1]], [alongY[0] - here[0], alongY[1] - here[1]]];
+  return { sign: ex[0] * ey[1] - ex[1] * ey[0] > 0 ? 1 : -1, up: ey[1] < 0 ? 1 : -1 };
+};
+
 /**
- * Items as drawItem draws them: a flat ring or arrow, an offside line or a measure gets `projected`
- * (frame fractions) when the clip has a calibration; without one a ring or arrow is drawn as an
+ * A shape laid on the grass: its box between the two corner points becomes a box of metres on the pitch,
+ * turned by its angle (clockwise as seen on screen), and the outline is seen back through the calibration.
+ * Returns {polygon, handle, turn, note}: the outline and the turn handle in frame fractions, `turn` what
+ * flatAngle needs to turn it by dragging that handle.
+ */
+export const shapeOnPitch = (item, calibration) => {
+  if (item.points.length < 2) return null;
+  const [a, b] = [calibration.toPitch(item.points[0]), calibration.toPitch(item.points[1])];
+  if (!finite(a) || !finite(b)) return null;
+  const centre = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const half = [Math.abs(a[0] - b[0]) / 2, Math.abs(a[1] - b[1]) / 2];
+  if (!(half[0] > 0.1 && half[1] > 0.1 && half[0] < 120 && half[1] < 120)) return null;
+  const sense = screenSense(centre, calibration);
+  if (!sense) return null;
+  const turn = (item.geometry?.angle || 0) * sense.sign * DEGREES;
+  const [sin, cos] = [Math.sin(turn), Math.cos(turn)];
+  const place = ([dx, dy]) => calibration.toFrame([centre[0] + dx * cos - dy * sin, centre[1] + dx * sin + dy * cos]);
+  const polygon = (UNIT_OUTLINES[item.geometry?.shape] || UNIT_OUTLINES.rect)
+    .map(([u, v]) => place([(u - 0.5) * 2 * half[0], sense.up * (0.5 - v) * 2 * half[1]]));
+  const handle = place([0, sense.up * (half[1] + 2)]);
+  if (!polygon.every(sane) || !sane(handle)) return null;
+  return { polygon, handle, turn: { centre, ...sense }, note: `${(half[0] * 2).toFixed(1)} × ${(half[1] * 2).toFixed(1)} m on the pitch.` };
+};
+
+/** The angle in degrees a flat shape turns to when its turn handle is dragged to `point` (frame fractions), or null. */
+export const flatAngle = (turn, point, calibration) => {
+  const spot = calibration.toPitch(point);
+  if (!finite(spot)) return null;
+  const heading = Math.atan2(spot[1] - turn.centre[1], spot[0] - turn.centre[0]) - (turn.up * Math.PI) / 2;
+  const degrees = (((heading / DEGREES) * turn.sign + 540) % 360) - 180;
+  return Math.round(degrees * 10) / 10;
+};
+
+/**
+ * Text laid on the grass: where it starts (metres), the pitch directions its lines and its line-feeds run,
+ * and how many metres a frame width is across at that spot, so the drawing can lay its pixels on the pitch.
+ * `along` is the pitch axis that runs most to the right on screen and `across` the other one that runs most down.
+ */
+export const textOnPitch = (item, calibration) => {
+  const point = item.points[0];
+  const origin = calibration.toPitch(point);
+  const metresPerWidth = item.flatScale || metresAcross(point, calibration);
+  if (!finite(origin) || !(metresPerWidth > 0.5 && metresPerWidth < 400)) return null;
+  const screen = (direction) => {
+    const there = calibration.toFrame([origin[0] + direction[0], origin[1] + direction[1]]);
+    return finite(there) ? [there[0] - point[0], there[1] - point[1]] : null;
+  };
+  const axes = [[1, 0], [-1, 0], [0, 1], [0, -1]].map((direction) => ({ direction, on: screen(direction) })).filter((axis) => axis.on);
+  if (axes.length < 4) return null;
+  const along = axes.reduce((best, axis) => (axis.on[0] > best.on[0] ? axis : best));
+  const sideways = axes.filter((axis) => Math.abs(axis.direction[0]) !== Math.abs(along.direction[0]));
+  const across = sideways.reduce((best, axis) => (axis.on[1] > best.on[1] ? axis : best));
+  return { origin, along: along.direction, across: across.direction, metresPerWidth, toFrame: (metres) => calibration.toFrame(metres),
+    note: `${metresPerWidth.toFixed(0)} m across the picture here; the text is laid on the grass.` };
+};
+
+/**
+ * Items as drawItem draws them: a flat ring, arrow, shape or text, an offside line or a measure gets `projected`
+ * (frame fractions) when the clip has a calibration; without one a flat drawing is drawn as an
  * ordinary one. The document's own items are never changed.
  */
 export const projectItems = (items, calibration) => (calibration ? items.map((item) => {
-  if (!isFlat(item)) return item;
+  if (!isFlat(item) || !item.points.every(Array.isArray)) return item; // a point still linked is not placed yet
   let projected;
   if (item.kind === "ring") projected = ringOnPitch(item.points[0], item.geometry?.rx || 0, calibration);
   else if (item.kind === "offside") projected = offsideOnPitch(item.points[0], calibration);
   else if (item.kind === "measure") projected = measureOnPitch(item.points[0], item.points[item.points.length - 1], calibration);
+  else if (item.kind === "shape") projected = shapeOnPitch(item, calibration);
+  else if (item.kind === "text") { const text = textOnPitch(item, calibration); projected = text && { text, note: text.note }; }
+  else if (item.kind !== "arrow") return item; // a line, stroke or zone is as drawn: it only keeps its place as the camera moves
   else projected = arrowOnPitch(item.points[0], item.points[item.points.length - 1], calibration);
   return projected ? { ...item, projected } : item;
 }) : items);
 
 /** Metres on the pitch per fraction of the frame width, sideways at `point` (null off the pitch). */
+/**
+ * Flat text taken from `placed` (as placeFlat carried it to another frame) and laid down again on that frame's
+ * `calibration`: the text size that keeps it as big on the grass, or null when nothing needs to change.
+ */
+export const rebasedTextSize = (placed, calibration) => {
+  if (placed.kind !== "text" || !placed.flatScale || !Array.isArray(placed.points[0])) return null;
+  const after = metresAcross(placed.points[0], calibration);
+  if (!after) return null;
+  return Math.max(8, Math.min(160, Math.round(((placed.style?.size ?? 40) * placed.flatScale) / after)));
+};
+
 const metresAcross = (point, calibration) => {
   const middle = calibration.toPitch(point);
   const side = calibration.toPitch([point[0] + 0.01, point[1]]);
@@ -134,10 +226,20 @@ export const placeFlat = (item, track, frame) => {
   const anchor = item.at ?? track.keys[0];
   const then = anchor === undefined ? null : track.at(anchor)?.calibration;
   if (!now || !then || now === then) return item;
-  const points = item.points.map((point) => { const metres = then.toPitch(point); return metres && now.toFrame(metres); });
-  if (!points.every(finite)) return item;
+  // Fixed points keep their grass; a point linked to a player is left alone (the player is found on each frame).
+  const points = item.points.map((point) => {
+    if (!Array.isArray(point)) return point;
+    const metres = then.toPitch(point);
+    return metres && now.toFrame(metres);
+  });
+  if (!points.every((point) => !Array.isArray(point) || finite(point))) return item;
   const placed = { ...item, points };
-  if (item.kind === "ring" && item.geometry) {
+  if (item.kind === "text" && Array.isArray(item.points[0])) { // its size on the grass stays as it was drawn
+    const before = metresAcross(item.points[0], then);
+    if (!before) return item;
+    placed.flatScale = before;
+  }
+  if (item.kind === "ring" && item.geometry && Array.isArray(item.points[0])) {
     const before = metresAcross(item.points[0], then);
     const after = metresAcross(points[0], now);
     if (!before || !after) return item;

@@ -98,7 +98,7 @@ export const minimapPlayers = (tracks, calibration, frame, boxOf = ownBox) => {
   (tracks || []).forEach((track) => {
     const own = boxOf(track, frame);
     const at = own && calibration.toPitch([own.box[0], own.box[1]]);
-    if (finite(at) && Math.abs(at[0]) <= 60 && Math.abs(at[1]) <= 40) players.push({ id: track.id, label: track.label || "", at });
+    if (finite(at) && Math.abs(at[0]) <= 60 && Math.abs(at[1]) <= 40) players.push({ id: track.id, label: track.label || "", team: track.team || "", at });
   });
   return players;
 };

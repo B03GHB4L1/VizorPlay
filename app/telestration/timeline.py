@@ -20,6 +20,8 @@ from typing import Any
 PULSE_SECONDS = 1.2
 SLIDE_DISTANCE = 0.04  # fraction of the frame height a slide-in travels
 DEFAULT_ANIM_SECONDS = 0.5
+BOUNCE_HEIGHT = 0.03  # fraction of the frame height a bounce rises
+BLINK_LOW = 0.25  # how faint a blink gets
 
 EASES = {
     "linear": lambda p: p,
@@ -95,8 +97,27 @@ def animation(item: dict[str, Any], t: float) -> dict[str, Any] | None:
     elif animate == "slide":
         state["offsetY"] = (1 - coming) * SLIDE_DISTANCE
         state["alpha"] *= coming
-    if show.get("animateOut", "none") == "fade":
+    elif animate == "pop":
+        # Overshoots its size, then settles back: an ease-out-back curve on the raw progress.
+        raw = min(1.0, max(0.0, (t - start) / seconds)) if seconds > 0 else 1.0
+        state["scale"] = 1 + 2.70158 * (raw - 1) ** 3 + 1.70158 * (raw - 1) ** 2
+        state["alpha"] *= min(1.0, raw * 4)
+    going = show.get("animateOut", "none")
+    if going == "fade":
         state["alpha"] *= progress(end - t)
+    elif going == "shrink":
+        state["scale"] *= progress(end - t)
+    elif going == "slide":
+        leaving = progress(end - t)
+        state["offsetY"] += (1 - leaving) * SLIDE_DISTANCE
+        state["alpha"] *= leaving
+    loop_seconds = show.get("loopSeconds", PULSE_SECONDS)
+    phase = ((t - start) % loop_seconds) / loop_seconds
     if show.get("pulse"):
-        state["pulse"] = ((t - start) % PULSE_SECONDS) / PULSE_SECONDS
+        state["pulse"] = phase
+    loop = show.get("loop")
+    if loop == "blink":
+        state["alpha"] *= BLINK_LOW + (1 - BLINK_LOW) * (0.5 + 0.5 * math.cos(2 * math.pi * phase))
+    elif loop == "bounce":
+        state["offsetY"] -= BOUNCE_HEIGHT * abs(math.sin(math.pi * phase))
     return state

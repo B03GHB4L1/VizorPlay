@@ -363,7 +363,7 @@ class SharedUiTests(unittest.TestCase):
         html = (UI / "annotate.html").read_text(encoding="utf-8")
         section = lambda start, end: html[html.index(start):html.index(end, html.index(start))]
         rail = section('<div class="annotate-tools"', '<div class="annotate-centre">')
-        self.assertEqual(re.findall(r'data-tool="([a-z]+)"', rail), ["arrow", "line", "freehand", "zone", "spotlight", "offside", "measure", "minimap", "text"])
+        self.assertEqual(re.findall(r'data-tool="([a-z]+)"', rail), ["arrow", "line", "freehand", "zone", "spotlight", "vignette", "magnifier", "offside", "measure", "minimap", "text"])
         self.assertEqual(re.findall(r'data-tool="([a-z]+)"', section('<div class="annotate-bar">', "</div>\n    <p")), ["select"])
         self.assertEqual(re.findall(r'data-tool="([a-z]+)"', section('<section class="annotate-player-tools"', "</section>")), ["ring", "follow", "token"])
 
@@ -402,8 +402,11 @@ class SharedUiTests(unittest.TestCase):
         # A drag on empty picture draws a selection box; every drawing it touches is selected.
         self.assertIn('gesture = { type: "marquee"', script)
         self.assertIn("return r >= x0 && l <= x1 && b >= y0 && t <= y1;", script)
-        # Shift+click adds or removes one; a drag on one of them moves them all, as one undo step.
-        self.assertIn("if (event.shiftKey && hit) {", script)
+        # Shift+click or Ctrl+click (Cmd on a Mac) adds or removes one, on the picture and on the timeline;
+        # a drag on one of them moves them all, as one undo step.
+        self.assertIn("const addsToSelection = (event) => event.shiftKey || event.ctrlKey || event.metaKey;", script)
+        self.assertIn("if (addsToSelection(event) && hit) {", script)
+        self.assertIn("if (addsToSelection(event)) { toggleSelected(item.id); return; }", script)
         self.assertIn('gesture = { type: "group"', script)
         self.assertIn("function moveGroup(", script)
         # Delete removes every selected drawing at once.

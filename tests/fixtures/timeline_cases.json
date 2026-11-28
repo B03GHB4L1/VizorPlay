@@ -24,6 +24,15 @@
     {"item": {"kind": "text", "show": {"from": 1, "to": 3, "animate": "draw", "animSeconds": 0.5, "ease": "linear"}}, "t": 1.25, "state": {"alpha": 0.5, "draw": 1, "scale": 1, "offsetY": 0, "pulse": null}},
     {"item": {"kind": "zone", "show": {"from": 1, "to": 3, "animate": "grow", "animSeconds": 1, "ease": "ease-in-out"}}, "t": 1.25, "state": {"alpha": 1, "draw": 1, "scale": 0.0625, "offsetY": 0, "pulse": null}},
     {"item": {"kind": "text", "show": {"from": 1, "to": 3, "animate": "slide", "animSeconds": 0.5, "ease": "linear"}}, "t": 1.25, "state": {"alpha": 0.5, "draw": 1, "scale": 1, "offsetY": 0.02, "pulse": null}},
-    {"item": {"kind": "ring", "show": {"from": 1, "to": 5, "pulse": true}}, "t": 2.8, "state": {"alpha": 1, "draw": 1, "scale": 1, "offsetY": 0, "pulse": 0.5}}
+    {"item": {"kind": "ring", "show": {"from": 1, "to": 5, "pulse": true}}, "t": 2.8, "state": {"alpha": 1, "draw": 1, "scale": 1, "offsetY": 0, "pulse": 0.5}},
+    {"item": {"kind": "ring", "show": {"from": 1, "to": 3, "animate": "pop", "animSeconds": 0.5, "ease": "linear"}}, "t": 1.25, "state": {"alpha": 1.0, "draw": 1.0, "scale": 1.0876975, "offsetY": 0.0, "pulse": null}},
+    {"item": {"kind": "ring", "show": {"from": 1, "to": 3, "animate": "pop", "animSeconds": 0.5, "ease": "linear"}}, "t": 1.0, "state": {"alpha": 0.0, "draw": 1.0, "scale": 0.0, "offsetY": 0.0, "pulse": null}},
+    {"item": {"kind": "ring", "show": {"from": 1, "to": 3, "animate": "pop", "animSeconds": 0.5, "ease": "linear"}}, "t": 2.0, "state": {"alpha": 1.0, "draw": 1.0, "scale": 1.0, "offsetY": 0.0, "pulse": null}},
+    {"item": {"kind": "ring", "show": {"from": 1, "to": 3, "animateOut": "shrink", "animSeconds": 0.5, "ease": "linear"}}, "t": 2.75, "state": {"alpha": 1.0, "draw": 1.0, "scale": 0.5, "offsetY": 0.0, "pulse": null}},
+    {"item": {"kind": "ring", "show": {"from": 1, "to": 3, "animateOut": "slide", "animSeconds": 0.5, "ease": "linear"}}, "t": 2.75, "state": {"alpha": 0.5, "draw": 1.0, "scale": 1.0, "offsetY": 0.02, "pulse": null}},
+    {"item": {"kind": "ring", "show": {"from": 1, "to": 3, "loop": "blink", "loopSeconds": 2}}, "t": 2.0, "state": {"alpha": 0.25, "draw": 1.0, "scale": 1.0, "offsetY": 0.0, "pulse": null}},
+    {"item": {"kind": "ring", "show": {"from": 1, "to": 3, "loop": "blink", "loopSeconds": 2}}, "t": 1.0, "state": {"alpha": 1.0, "draw": 1.0, "scale": 1.0, "offsetY": 0.0, "pulse": null}},
+    {"item": {"kind": "ring", "show": {"from": 1, "to": 3, "loop": "bounce", "loopSeconds": 2}}, "t": 2.0, "state": {"alpha": 1.0, "draw": 1.0, "scale": 1.0, "offsetY": -0.03, "pulse": null}},
+    {"item": {"kind": "ring", "show": {"from": 1, "to": 3, "pulse": true, "loopSeconds": 2}}, "t": 2.0, "state": {"alpha": 1.0, "draw": 1.0, "scale": 1.0, "offsetY": 0.0, "pulse": 0.5}}
   ]
 }

@@ -131,9 +131,32 @@ class DocumentTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
                 annotations.clean_document({**document(ring()), "pitch": bad}, duration=2, frames=50)
         with self.assertRaisesRegex(ValueError, "cannot lie flat"):
-            annotations.clean_document(document(zone), duration=2, frames=50)
+            annotations.clean_document(document({"id": "sp", "kind": "spotlight", "points": [[0.4, 0.8]], "geometry": {"rx": 0.05, "ry": 0.02, "h": 0.3}, "style": {"flat": True}, "show": {"from": 0, "to": 1}}), duration=2, frames=50)
         with self.assertRaisesRegex(ValueError, "true or false"):
             annotations.clean_document(document(ring(style={"flat": "yes"})), duration=2, frames=50)
+
+    def test_lines_strokes_zones_shapes_and_text_can_lie_flat_but_spotlights_and_tokens_cannot(self):
+        flat = {"flat": True}
+        show = {"from": 0, "to": 1}
+        kept = [
+            {"id": "l1", "kind": "line", "points": [[0.1, 0.2], [0.5, 0.2]], "style": flat, "show": show},
+            {"id": "f1", "kind": "freehand", "points": [[0.1, 0.2], [0.2, 0.3], [0.3, 0.2]], "style": flat, "show": show},
+            {"id": "z1", "kind": "zone", "points": [[0.1, 0.5], [0.4, 0.5], [0.4, 0.8]], "style": flat, "show": show, "at": 3},
+            {"id": "s1", "kind": "shape", "points": [[0.1, 0.1], [0.3, 0.3]], "geometry": {"shape": "star", "angle": 30}, "style": flat, "show": show, "at": 3},
+            {"id": "t1", "kind": "text", "points": [[0.2, 0.6]], "text": "Space here", "style": flat, "show": show, "at": 3},
+        ]
+        clean = annotations.clean_document(document(*kept), duration=2, frames=50)
+        self.assertEqual([item["kind"] for item in clean["items"]], ["line", "freehand", "zone", "shape", "text"])
+        self.assertTrue(all(item["style"]["flat"] for item in clean["items"]))
+        self.assertEqual([item.get("at") for item in clean["items"]], [None, None, 3, 3, 3])
+        refused = [
+            {"id": "sp", "kind": "spotlight", "points": [[0.4, 0.8]], "geometry": {"rx": 0.05, "ry": 0.02, "h": 0.3}},
+            {"id": "tk", "kind": "token", "points": [[0.4, 0.8]], "team": "home", "label": "9"},
+            {"id": "v1", "kind": "vignette", "points": [[0.4, 0.8]], "geometry": {"rx": 0.05, "ry": 0.1}},
+        ]
+        for bad in refused:
+            with self.subTest(kind=bad["kind"]), self.assertRaisesRegex(ValueError, "cannot lie flat"):
+                annotations.clean_document(document({**bad, "style": flat, "show": show}), duration=2, frames=50)
 
     def test_several_marked_frames_and_the_cameras_path_are_kept(self):
         # P2: a key per camera move, and the engine's path of the camera between them.
@@ -199,9 +222,18 @@ class DocumentTests(unittest.TestCase):
                              ({**measure, "text": "12 m"}, "has no text")):
             with self.subTest(bad=str(bad)[:70]), self.assertRaisesRegex(ValueError, message):
                 annotations.clean_document(document(bad), duration=2, frames=50)
-        with self.assertRaises(ValueError):  # linked to a player
+        with self.assertRaises(ValueError):  # an offside line is a spot of grass: it does not follow a player
             annotations.clean_document({**document({**offside, "points": [{"track": "t1", "dx": 0, "dy": 0}]}),
                                         "tracks": []}, duration=2, frames=50)
+
+    def test_a_measure_can_follow_players(self):
+        # Its ends dropped on followed players' feet are links; the distance is read again on every frame.
+        track = {"id": "t1", "keyframes": {"0": [0.3, 0.8, 0.05, 0.2]}, "from": 0, "boxes": []}
+        style = {"stroke": "#ffd400", "width": 4, "flat": True}
+        measure = {"id": "m2", "kind": "measure", "points": [{"track": "t1", "dx": 0, "dy": 0}, [0.6, 0.7]],
+                   "style": style, "show": {"from": 0, "to": 1}, "at": 3}
+        clean = annotations.clean_document({**document(measure), "tracks": [track]}, duration=2, frames=50)
+        self.assertEqual(clean["items"][0]["points"][0]["track"], "t1")
 
     def test_a_minimap_stays_where_it_is_put_on_the_video(self):
         # P3b: a small pitch in the picture; its players come from the followed tracks, not from the document.
@@ -223,19 +255,58 @@ class DocumentTests(unittest.TestCase):
             annotations.clean_document({**document({**minimap, "points": [{"track": "t1", "dx": 0, "dy": 0}]}), "tracks": []},
                                        duration=2, frames=50)
 
+    def test_a_minimap_colours_each_team_and_a_player_knows_their_side(self):
+        style = {"stroke": "#ffffff", "width": 2, "fill": "#1f6f3a", "fillOpacity": 0.85, "color": "#ffd400",
+                 "home": "#D6262E", "away": "#1f5fd1", "size": 60}
+        minimap = {"id": "n2", "kind": "minimap", "points": [[0.7, 0.05]], "style": style, "show": {"from": 0, "to": 1}}
+        clean = annotations.clean_document(document(minimap), duration=2, frames=50)
+        self.assertEqual((clean["items"][0]["style"]["home"], clean["items"][0]["style"]["away"]), ("#d6262e", "#1f5fd1"))
+        with self.assertRaises(ValueError):
+            annotations.clean_document(document({**minimap, "style": {**style, "home": "red"}}), duration=2, frames=50)
+        player = {"id": "t1", "team": "away", "keyframes": {"0": [0.3, 0.8, 0.05, 0.2]}, "from": 0, "boxes": []}
+        kept = annotations.clean_document({**document(minimap), "tracks": [player]}, duration=2, frames=50)
+        self.assertEqual(kept["tracks"][0]["team"], "away")
+        with self.assertRaisesRegex(ValueError, "home, away or other"):
+            annotations.clean_document({**document(minimap), "tracks": [{**player, "team": "ref"}]}, duration=2, frames=50)
+
     def test_shapes_keep_which_shape_they_are(self):
         shape = {"id": "s1", "kind": "shape", "points": [[0.1, 0.2], [0.4, 0.5]], "geometry": {"shape": "star"},
                  "style": {"stroke": "#ffffff", "fill": "#2f80ed", "fillOpacity": 0.2, "pattern": "cross", "dashed": True},
                  "show": {"from": 0, "to": 1, "animate": "draw", "pulse": True}}
         clean = annotations.clean_document(document(shape), duration=2, frames=50)
         self.assertEqual(clean["items"][0]["geometry"], {"shape": "star"})
+        turned = annotations.clean_document(document({**shape, "geometry": {"shape": "star", "angle": 33.333}}),
+                                            duration=2, frames=50)
+        self.assertEqual(turned["items"][0]["geometry"], {"shape": "star", "angle": 33.33})
+        straight = annotations.clean_document(document({**shape, "geometry": {"shape": "star", "angle": 0}}),
+                                              duration=2, frames=50)
+        self.assertEqual(straight["items"][0]["geometry"], {"shape": "star"})
+        with self.assertRaises(ValueError):
+            annotations.clean_document(document({**shape, "geometry": {"shape": "star", "angle": 400}}), duration=2, frames=50)
         for bad, message in (({**shape, "geometry": {"shape": "circle"}}, "must be one of"),
                              ({**shape, "geometry": None}, "must be one of"),
                              ({**shape, "geometry": {"shape": "rect", "rx": 1}}, "must be one of"),
-                             ({**shape, "points": [[0.1, 0.2]]}, "2 to 2 points"),
-                             ({**shape, "style": {"flat": True}}, "cannot lie flat")):
+                             ({**shape, "points": [[0.1, 0.2]]}, "2 to 2 points")):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
                 annotations.clean_document(document(bad), duration=2, frames=50)
+
+    def test_pop_shrink_slide_out_blink_bounce_and_the_loop_speed_are_kept(self):
+        show = {"from": 0, "to": 1, "animate": "pop", "animateOut": "shrink", "animSeconds": 0.4, "loop": "bounce", "loopSeconds": 0.8}
+        clean = annotations.clean_document(document(ring(show=show)), duration=2, frames=50)
+        self.assertEqual(clean["items"][0]["show"], {**show, "ease": "ease-out"})
+        slide_out = {"from": 0, "to": 1, "animateOut": "slide", "pulse": True, "loopSeconds": 2}
+        clean = annotations.clean_document(document(ring(show=slide_out)), duration=2, frames=50)
+        self.assertEqual(clean["items"][0]["show"]["animateOut"], "slide")
+        self.assertEqual(clean["items"][0]["show"]["loopSeconds"], 2)
+        for bad, message in (
+            ({"loop": "spin"}, "Unknown looping effect"),
+            ({"loop": "blink", "loopSeconds": 0.1}, "Loop length"),
+            ({"loop": "blink", "loopSeconds": 9}, "Loop length"),
+            ({"loopSeconds": 1}, "needs a pulse, blink or bounce"),
+            ({"animateOut": "spin"}, "Unknown exit animation"),
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
+                annotations.clean_document(document(ring(show={"from": 0, "to": 1, **bad})), duration=2, frames=50)
 
     def test_no_animation_stores_no_animation_settings(self):
         clean = annotations.clean_document(document(ring(show={"from": 0, "to": 1, "animSeconds": 2, "ease": "linear"})),

@@ -123,7 +123,7 @@ class ExportSessions:
         with self._lock:
             return self._sessions.get(session_id)
 
-    def add_overlay(self, session_id: str, frame: Any, data: bytes, box: Any = None, tiles: Any = None) -> None:
+    def add_overlay(self, session_id: str, frame: Any, data: bytes, box: Any = None, tiles: Any = None, lenses: Any = None) -> None:
         """Store the overlay from output frame `frame` on: RGBA pixels of `box` (x, y, width, height).
         Empty data means no drawings from that frame. With `tiles` instead, `data` holds the pixels
         of those boxes, laid over the overlay before (a patch: moving board tokens, M8)."""
@@ -137,6 +137,8 @@ class ExportSessions:
         if frame <= session["last"]:
             raise ValueError("Overlays must arrive in order.")
         record = session["record"]
+        if lenses is not None:
+            (session["folder"] / f"lens-{frame:06d}.json").write_text(json.dumps(clean_lenses(lenses)), encoding="utf-8")
         if tiles is not None:
             if box is not None or session["last"] < 0:
                 raise ValueError("A patch goes over an earlier overlay.")
@@ -177,8 +179,8 @@ class ExportSessions:
     def add_batch(self, session_id: str, body: bytes) -> int:
         """Store several overlays sent in one request (see unpack_batch); returns how many."""
         entries = unpack_batch(body)
-        for frame, box, pixels, tiles in entries:
-            self.add_overlay(session_id, frame, pixels, box, tiles)
+        for frame, box, pixels, tiles, lenses in entries:
+            self.add_overlay(session_id, frame, pixels, box, tiles, lenses)
         return len(entries)
 
     def take(self, session_id: str) -> dict[str, Any]:
@@ -214,7 +216,7 @@ class ExportSessions:
                     shutil.rmtree(folder, ignore_errors=True)
 
 
-def unpack_batch(body: bytes) -> list[tuple[Any, Any, bytes, Any]]:
+def unpack_batch(body: bytes) -> list[tuple[Any, Any, bytes, Any, Any]]:
     """A batch is a 4-byte big-endian length, a JSON list of {"frame", "box": [x, y, w, h] | null}
     or {"frame", "tiles": [[x, y, w, h], ...]}, then each entry's RGBA pixels (w * h * 4 bytes per
     box or tile, in order; none when box is null). One request carries many frames because each
@@ -255,11 +257,65 @@ def unpack_batch(body: bytes) -> list[tuple[Any, Any, bytes, Any]]:
                 raise ValueError("The overlay's box must be inside the frame.")
         if offset + length > len(body):
             raise ValueError("The overlays did not arrive in full.")
-        entries.append((entry.get("frame"), box, body[offset:offset + length], tiles))
+        entries.append((entry.get("frame"), box, body[offset:offset + length], tiles, entry.get("lenses")))
         offset += length
     if offset != len(body):
         raise ValueError("The overlays did not arrive in full.")
     return entries
+
+
+MAX_LENSES = 8
+LENS_NAME = re.compile(r"lens-(\d{6})\.json")
+
+
+def clean_lenses(value: Any) -> list[list[float]]:
+    """Magnifiers on a frame: [[cx, cy, rx, ry, zoom, alpha], ...] in the output frame's pixels. The overlay
+    draws each one's rim; the engine shows the picture under it enlarged (the page never holds the video)."""
+    if not isinstance(value, list) or len(value) > MAX_LENSES:
+        raise ValueError("A frame can have up to 8 magnifiers.")
+    clean = []
+    for lens in value:
+        if (not isinstance(lens, list) or len(lens) != 6
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or abs(v) > 1e5 for v in lens)):
+            raise ValueError("A magnifier needs its centre, size, zoom and strength.")
+        cx, cy, rx, ry, zoom, alpha = (float(v) for v in lens)
+        if not (1 <= rx <= 10000 and 1 <= ry <= 10000 and 1 <= zoom <= 8 and 0 <= alpha <= 1):
+            raise ValueError("A magnifier's size or zoom is out of range.")
+        clean.append([round(cx, 2), round(cy, 2), round(rx, 2), round(ry, 2), round(zoom, 3), round(alpha, 3)])
+    return clean
+
+
+def lens_schedule(folder: Path) -> dict[int, list[list[float]]]:
+    """Output frame -> the magnifiers from that frame on (an empty list: none)."""
+    schedule: dict[int, list[list[float]]] = {}
+    for path in folder.iterdir():
+        match = LENS_NAME.fullmatch(path.name)
+        if match:
+            schedule[int(match[1])] = clean_lenses(json.loads(path.read_text(encoding="utf-8")))
+    return schedule
+
+
+def apply_lenses(frame: Any, lenses: list[list[float]]) -> Any:
+    """The frame with each magnifier's ellipse showing the picture under it enlarged about its centre."""
+    import cv2
+    import numpy as np
+    height, width = frame.shape[:2]
+    out = frame.copy()
+    for cx, cy, rx, ry, zoom, alpha in lenses:
+        x0, x1 = max(0, int(cx - rx) - 1), min(width, int(cx + rx) + 2)
+        y0, y1 = max(0, int(cy - ry) - 1), min(height, int(cy + ry) + 2)
+        if x0 >= x1 or y0 >= y1:
+            continue
+        xs = np.arange(x0, x1, dtype=np.float32) + 0.5
+        ys = np.arange(y0, y1, dtype=np.float32) + 0.5
+        map_x = np.tile(((cx + (xs - cx) / zoom) - 0.5)[None, :], (y1 - y0, 1)).astype(np.float32)
+        map_y = np.tile(((cy + (ys - cy) / zoom) - 0.5)[:, None], (1, x1 - x0)).astype(np.float32)
+        enlarged = cv2.remap(frame, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+        distance = np.sqrt(((xs[None, :] - cx) / rx) ** 2 + ((ys[:, None] - cy) / ry) ** 2)
+        cover = np.clip((1 - distance) * min(rx, ry), 0, 1)[:, :, None] * alpha  # about a pixel of soft edge
+        region = out[y0:y1, x0:x1].astype(np.float32)
+        out[y0:y1, x0:x1] = (region + (enlarged - region) * cover + 0.5).astype(frame.dtype)
+    return out
 
 
 OVERLAY_NAME = re.compile(r"overlay-(\d{6})(?:-(\d+)-(\d+)-(\d+)-(\d+)\.rgba|\.clear|\.patch)")
@@ -378,7 +434,7 @@ class Overlay:
 def render(ffmpeg: str, video: Path, record: dict[str, Any], freezes: list[dict[str, Any]], count: int,
            schedule: dict[int, Path | None], target: str, encoder: str,
            cancel: threading.Event | None = None, progress: Callable[[int, int], None] | None = None,
-           parts: list[dict[str, int]] | None = None) -> None:
+           parts: list[dict[str, int]] | None = None, lenses: dict[int, list[list[float]]] | None = None) -> None:
     """Write the finished clip to `target` (an .mp4 written whatever its name)."""
     import video_encoder as encoders
 
@@ -404,6 +460,7 @@ def render(ffmpeg: str, video: Path, record: dict[str, Any], freezes: list[dict[
             frames = None
             current_index, current = -1, None
             overlay = None
+            lens: list[list[float]] = []
             try:
                 for n, wanted in enumerate(shown):
                     if cancel is not None and cancel.is_set():
@@ -427,7 +484,10 @@ def render(ffmpeg: str, video: Path, record: dict[str, Any], freezes: list[dict[
                             overlay = (overlay or Overlay(None, width, height)).patched(path, width, height)
                         else:
                             overlay = Overlay(path, width, height) if path is not None else None
-                    picture = overlay.apply(current) if overlay is not None else current
+                    if lenses and n in lenses:
+                        lens = lenses[n]
+                    picture = apply_lenses(current, lens) if lens else current  # magnifiers first: the overlay's rims go over them
+                    picture = overlay.apply(picture) if overlay is not None else picture
                     try:
                         encoder_process.stdin.write(picture.tobytes())
                     except (BrokenPipeError, OSError):
@@ -614,6 +674,7 @@ def run_sequence(ffmpeg: str, items: list[dict[str, Any]], folder: Path, name: s
                     continue
                 session = item["session"]
                 schedule = overlay_schedule(session["folder"])
+                lenses = lens_schedule(session["folder"])
                 record = session["record"]
 
                 def report(n: int, count: int, base: int = done) -> None:
@@ -621,11 +682,11 @@ def run_sequence(ffmpeg: str, items: list[dict[str, Any]], folder: Path, name: s
 
                 try:
                     render(ffmpeg, session["video"], record, session["freezes"], session["frames"],
-                           schedule, target, encoder, cancel, report, session.get("parts"))
+                           schedule, target, encoder, cancel, report, session.get("parts"), lenses)
                 except encoders.HardwareEncodeError:
                     encoder = encoders.SOFTWARE
                     render(ffmpeg, session["video"], record, session["freezes"], session["frames"],
-                           schedule, target, encoder, cancel, report, session.get("parts"))
+                           schedule, target, encoder, cancel, report, session.get("parts"), lenses)
                 shutil.rmtree(session["folder"], ignore_errors=True)
                 pieces.append({"path": target, "width": record["width"], "height": record["height"],
                                "fps": record["fps"], "seconds": session["frames"] / record["fps"],
@@ -658,15 +719,16 @@ def run_export(ffmpeg: str, session: dict[str, Any], folder: Path, name: str, sa
     import video_encoder as encoders
     try:
         schedule = overlay_schedule(session["folder"])
+        lenses = lens_schedule(session["folder"])
         encoder = encoders.resolve(encoder_setting, ffmpeg)
 
         def write(temporary: str) -> None:
             try:
                 render(ffmpeg, session["video"], session["record"], session["freezes"], session["frames"],
-                       schedule, temporary, encoder, cancel, progress, session.get("parts"))
+                       schedule, temporary, encoder, cancel, progress, session.get("parts"), lenses)
             except encoders.HardwareEncodeError:
                 render(ffmpeg, session["video"], session["record"], session["freezes"], session["frames"],
-                       schedule, temporary, encoders.SOFTWARE, cancel, progress, session.get("parts"))
+                       schedule, temporary, encoders.SOFTWARE, cancel, progress, session.get("parts"), lenses)
 
         saved = save(folder, name, ".mp4", write, fallback="VizorPlay annotated clip")
         return {"saved": {"name": saved.name, "folder": str(saved.parent), "id": register(saved)},

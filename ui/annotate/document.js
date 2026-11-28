@@ -1,7 +1,7 @@
 // The drawings for one clip, with undo and redo. Every change goes through
 // commit(), which keeps a snapshot; the server validates the same shape
 // (app/telestration/annotations.py).
-import { DEFAULT_STYLE } from "./shapes.js";
+import { angleFor, DEFAULT_STYLE } from "./shapes.js";
 
 export const COORD_MIN = -0.5;
 export const COORD_MAX = 1.5;
@@ -24,7 +24,7 @@ export const newItem = (kind, points, { from, to, style, geometry, text } = {}) 
     style: { ...DEFAULT_STYLE[kind], ...(style || {}) },
     show: { from: Math.round(from * 1000) / 1000, to: Math.round(to * 1000) / 1000, animate: "none" },
   };
-  if (kind === "ring" || kind === "spotlight") item.geometry = { ...geometry };
+  if (kind === "ring" || kind === "spotlight" || kind === "vignette" || kind === "magnifier") item.geometry = { ...geometry };
   if (kind === "shape") item.geometry = { shape: geometry?.shape || "rect" };
   if (kind === "text") item.text = text;
   return item;
@@ -37,10 +37,14 @@ export const moveItem = (item, dx, dy) => ({
 });
 
 /** The item with handle `index` dragged to `point` (see shapes.handlesFor). */
-export const dragHandle = (item, index, point) => {
+export const dragHandle = (item, index, point, aspect = 16 / 9, flatAngle = null) => {
   const next = copy(item);
   const [x, y] = clampPoint(point);
-  if (index === "r") {
+  if (index === "rot") {
+    const angle = angleFor(item, [x, y], aspect, flatAngle);
+    next.geometry = { ...next.geometry, angle };
+    if (!angle) delete next.geometry.angle;
+  } else if (index === "r") {
     const rx = clamp(Math.abs(x - item.points[0][0]), 0.004, 0.5);
     // Keep the ring's shape as it grows.
     next.geometry.rx = round(rx);
@@ -57,6 +61,18 @@ export const dragHandle = (item, index, point) => {
 export const ringGeometry = (rxFraction, aspect) => {
   const rx = clamp(rxFraction, 0.004, 0.5);
   return { rx: round(rx), ry: round(clamp(rx * aspect * 0.35, 0.002, 0.5)) };
+};
+
+/** A lens that is a circle on screen: `rxFraction` of the frame width across its radius. */
+export const roundGeometry = (rxFraction, aspect) => {
+  const rx = clamp(rxFraction, 0.004, 0.5);
+  return { rx: round(rx), ry: round(clamp(rx * aspect, 0.002, 0.5)) };
+};
+
+/** A vignette's oval: taller than wide, as a standing player is. */
+export const tallGeometry = (rxFraction, aspect) => {
+  const rx = clamp(rxFraction, 0.004, 0.5);
+  return { rx: round(rx), ry: round(clamp(rx * aspect * 1.5, 0.002, 0.5)) };
 };
 
 /** Drop points closer than `minimum` pixels to the last kept one; always keeps the end. */

@@ -3,14 +3,14 @@
 // tracking (M3) will link their points to players.
 import { projectRequest, newProject, rememberProject } from "./projects.js";
 import { saveImage, sendToClip, showSaved, showSaveError } from "./save-clip.js";
-import { changedTiles, cropDrawn, drawItem, drawItems, handlesFor, itemAt, minimapBox, styleOf, textBox, textFont, visibleAt, DEFAULT_STYLE, PATTERNS, SHAPES } from "./annotate/shapes.js";
-import { createDocument, dragHandle, moveItem, newItem, ringGeometry, simplify, clampPoint } from "./annotate/document.js";
+import { angleFor, changedTiles, cropDrawn, drawItem, drawItems, handlesFor, itemAt, lensSpecs, minimapBox, OVAL_KINDS, shapePolygon, styleOf, textBounds, textBox, textFont, visibleAt, DEFAULT_STYLE, PATTERNS, SHAPES } from "./annotate/shapes.js";
+import { createDocument, dragHandle, moveItem, newItem, ringGeometry, roundGeometry, tallGeometry, simplify, clampPoint } from "./annotate/document.js";
 import { animation, freezeStart, outputToSource, playStart, setFreeze, stops, totalSeconds } from "./annotate/timeline.js";
 import { MAX_PARTS, cutClip, cutToSource, deletePart, duplicatePart, movePart, partAt, partSpans, sourceToCut, spansOf, splitAt, trimPart } from "./annotate/parts.js";
 import { DEFAULT_TEAM_COLOURS, TEAMS, THEMES, BOARD_SECONDS, PICTURE_COLOURS, PICTURE_FITS, pictureInsert, addBoard, boardAt, boardFrame, changeBoard, changeBoardView, drawBoard,
-  itemsAt, newToken, moveInsert, removeInsert, textOn, tokensFromPlayers, placedAt, setMove, clearMoves, moveBoard, playersOnPitch } from "./annotate/board.js";
+  itemsAt, newToken, moveInsert, removeInsert, textOn, tokensFromPlayers, placedAt, setMove, dragMove, canMove, keepGlide, clearMoves, moveBoard, playersOnPitch } from "./annotate/board.js";
 import { LANDMARKS, LINES, VIEWS, calibrate, landmark, projectedLines } from "./annotate/pitch.js";
-import { isFlat, PITCH_KINDS, placeFlat, projectItems } from "./annotate/flat.js";
+import { flatAngle, isFlat, PITCH_KINDS, placeFlat, projectItems, rebasedTextSize } from "./annotate/flat.js";
 import { clipPitchTrack, keyAt, pitchKeys, withCamera, withKey, withoutKey } from "./annotate/camera.js";
 import { minimapPlayers, motionOf, pitchPositions, speedAt } from "./annotate/motion.js";
 import { drawSpeedChart, SPEED_PAPER } from "./annotate/speedchart.js";
@@ -259,9 +259,12 @@ const boardNow = () => (clip ? boardAt(doc.value, timing, outTime) : null);
 // On a board only its own drawings show; elsewhere the clip's drawings (annotate/board.js).
 // Moving board tokens are placed for the moment on screen (M8).
 // Flat drawings keep their place on the pitch as the camera moves (P2, annotate/camera.js).
-const placeNow = (item) => withPitch(placeFlat(resolveItem(placedAt(doc.value, timing, item, outTime), tracks(), frameNow()), clipTrack(), frameNow()));
+// Fixed points are carried with the camera first, then points linked to players are found on this frame.
+const flatPlaced = (item) => placeFlat(placedAt(doc.value, timing, item, outTime), clipTrack(), frameNow());
+const placeNow = (item) => withPitch(resolveItem(flatPlaced(item), tracks(), frameNow()));
 // An offside line's or measure's place on the grass on this frame, so it can be hit-tested and outlined as drawn.
-const withPitch = (item) => (PITCH_KINDS.has(item.kind) && !item.offPitch ? projectItems([item], pitchHere()?.calibration || null)[0]
+const withPitch = (item) => ((PITCH_KINDS.has(item.kind) || ((item.kind === "shape" || item.kind === "text") && isFlat(item))) && !item.offPitch
+  ? projectItems([item], pitchHere()?.calibration || null)[0]
   : item.kind === "minimap" ? withMinimap(item, tracks(), pitchHere()?.calibration || null, frameNow()) : item);
 // A minimap's players on this frame: the followed players' feet through the pitch (annotate/motion.js).
 const withMinimap = (item, trackList, calibration, frame) => ({ ...item, projected: { players: minimapPlayers(trackList, calibration, frame) } });
@@ -269,6 +272,24 @@ const shown = () => itemsAt(doc.value, timing, outTime).map(placeNow).filter((it
 const shownItem = (id) => { const item = doc.find(id); const placed = item && placeNow(item); return placed && !placed.offPitch ? placed : null; };
 // Seconds into the board that drawing `item` is on, at the playhead.
 const boardSeconds = (item) => outTime - freezeStart(item.on, timing, doc.freezes);
+// A marker dragged on a board, or on a freeze frame of the video (or one that already has moves), glides there
+// at this moment instead of jumping: it is a move key at the playhead.
+const glides = (item) => canMove(item) && (item.on !== undefined || (!boardNow() && (item.moves?.length || source().freeze !== null)));
+const glideTo = (item, point) => (item.on !== undefined ? setMove(item, boardSeconds(item), point)
+  : dragMove(item, outTime, point, source().freezeStart ?? undefined));
+// A marker that glides, made still where it is at the playhead (for one that is laid flat or follows a player).
+const stillHere = (item) => {
+  if (!item.moves?.length) return item;
+  const { moves, ...rest } = item;
+  return { ...rest, points: placedAt(doc.value, timing, item, outTime).points };
+};
+const glideStatus = (item) => {
+  const seconds = item.on !== undefined ? boardSeconds(item) : outTime - item.show.from;
+  if (seconds < 0.05) return;
+  trackStatus(item.on !== undefined
+    ? `Move set at ${seconds.toFixed(1)} s into the board: it glides there. Drag it at the board's start to change where it begins.`
+    : `Move set: it glides there by ${outTime.toFixed(1)} s. Scrub to another moment in the freeze and drag again to add a stop; Clear moves in its settings puts it back.`);
+};
 const playerName = (track) => track.label || `Player ${tracks().indexOf(track) + 1}`;
 
 const boxPixels = ([fx, fy, w, h]) => [(fx - w / 2) * canvas.width, (fy - h) * canvas.height, w * canvas.width, h * canvas.height];
@@ -328,12 +349,12 @@ const render = () => {
   const items = shown().map((item) => (gesture?.previews?.[item.id] || (gesture?.preview && item.id === gesture.preview.id ? gesture.preview : item)));
   const here = board ? null : pitchHere();
   const pitch = here?.calibration || null;
-  drawItems(ctx, projectItems(items, pitch), w, h, time);
+  drawItems(ctx, projectItems(items, pitch), w, h, time, board ? null : video);
   if (calib) return drawCalibration();
   if (pitchLines && pitch) drawPitchLines(pitch, here.state === "check");
   const original = doc.find(selectedId);
   if (original && !board) linkedTracks(original).forEach((id) => { const track = trackById(id); if (track) drawPlayerBox(track); });
-  if (!board && ["ring", "spotlight", "arrow", "line", "zone", "text"].includes(tool)) {
+  if (!board && ["ring", "spotlight", "vignette", "magnifier", "arrow", "line", "zone", "text"].includes(tool)) {
     // Feet a new drawing can link to.
     tracks().forEach((track) => { const at = boxAt(track, frameNow()); if (at) drawHandle([at.box[0], at.box[1]], true); });
   }
@@ -348,7 +369,7 @@ const render = () => {
     ctx.restore();
   }
   const draft = draftItem();
-  if (draft) drawItem(ctx, projectItems([draft], pitch)[0], w, h);
+  if (draft) drawItem(ctx, projectItems([draft], pitch)[0], w, h, undefined, board ? null : video);
   if (zoneDraft) {
     const placed = zoneDraft.map((point) => resolvePoint(point, tracks(), frameNow()));
     const points = pointer ? [...placed, pointer] : placed;
@@ -364,7 +385,7 @@ const render = () => {
   }
   const selected = items.find((item) => item.id === selectedId);
   if (selected && !draft) {
-    handlesFor(selected).forEach(({ index, point }) => (typeof index === "string" ? drawSquareHandle(point) : drawHandle(point)));
+    handlesFor(selected, aspect()).forEach(({ index, point }) => (typeof index === "string" ? drawSquareHandle(point) : drawHandle(point)));
   }
   // Several drawings selected: a thin outline round each.
   if (selectedIds.length > 1) items.filter((item) => selectedIds.includes(item.id)).forEach((item) => outlineBox(itemBounds(item)));
@@ -385,16 +406,13 @@ const render = () => {
 // The box round a drawing as placed on screen, in pixels: [left, top, right, bottom].
 function itemBounds(item) {
   const { w, h } = size();
-  if (item.kind === "text") {
-    const box = textBox(item, w, h, measure);
-    return [box.x, box.y, box.x + box.width, box.y + box.height];
-  }
+  if (item.kind === "text") return textBounds(item, w, h, measure);
   if (item.kind === "minimap") {
     const box = minimapBox(item, w, h);
     return [box.x, box.y, box.x + box.width, box.y + box.height];
   }
   const points = item.kind === "offside" && item.projected ? [...item.projected.segments.flat(), item.points[0]].map(toPixels) : item.points.map(toPixels);
-  if (item.kind === "ring" || item.kind === "spotlight") {
+  if (OVAL_KINDS.has(item.kind)) {
     const [cx, cy] = points[0];
     const rx = item.geometry.rx * w;
     const ry = item.geometry.ry * h;
@@ -404,8 +422,9 @@ function itemBounds(item) {
     const r = (styleOf(item).size / 2) * (h / 1080);
     return [points[0][0] - r, points[0][1] - r, points[0][0] + r, points[0][1] + r];
   }
-  const xs = points.map((p) => p[0]);
-  const ys = points.map((p) => p[1]);
+  const outline = item.kind === "shape" && points.length === 2 ? shapePolygon(item, points) : points; // a turned shape's own extent
+  const xs = outline.map((p) => p[0]);
+  const ys = outline.map((p) => p[1]);
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 function outlineBox([x0, y0, x1, y1]) {
@@ -515,6 +534,8 @@ const HINTS = {
   select: "Click a drawing to edit it, or drag round several to select them all. Shift+click adds one.",
   ring: "Drag from a player's feet outwards to size the ring.",
   spotlight: "Drag from a player's feet outwards; drag the top handle to change the beam.",
+  vignette: "Drag from the middle of a player outwards: everything outside the oval darkens. Use Follow player to keep it on them.",
+  magnifier: "Drag from the middle of a player outwards to size the lens. Use Follow player to keep it on them; the zoom is in the settings.",
   arrow: "Drag from where the arrow starts to where it points.",
   line: "Drag to draw a line.",
   freehand: "Hold and draw.",
@@ -527,7 +548,7 @@ const HINTS = {
   follow: "Drag a box around a player, head to boots. It is fitted to them, and a ring follows them; drag it back if it slips.",
   token: "Click to place a player token. On a board it belongs to that board; on the video it is a fixed marker that does not follow anyone.",
 };
-const FOLLOWABLE = ["ring", "spotlight", "text"];
+const FOLLOWABLE = ["ring", "spotlight", "vignette", "magnifier", "text"];
 let followTarget = null; // the drawing "Follow player" will link, or null for a new ring
 
 const setTool = (next) => {
@@ -554,14 +575,16 @@ const select = (id) => {
   scheduleRender();
 };
 
-const KIND_NAMES = { ring: "Ring", spotlight: "Spotlight", arrow: "Arrow", line: "Line", freehand: "Freehand", text: "Text", zone: "Zone", token: "Token", shape: "Shape", offside: "Offside line", measure: "Measure", minimap: "Minimap" };
+const KIND_NAMES = { ring: "Ring", spotlight: "Spotlight", vignette: "Vignette", magnifier: "Magnifier", arrow: "Arrow", line: "Line", freehand: "Freehand", text: "Text", zone: "Zone", token: "Token", shape: "Shape", offside: "Offside line", measure: "Measure", minimap: "Minimap" };
 const itemName = (item) => (item.kind === "text" ? `Text: ${item.text.split("\n")[0].slice(0, 24)}`
   : item.kind === "shape" ? SHAPES[item.geometry?.shape] || "Shape"
   : item.kind === "token" ? ["Token", item.label, item.name].filter(Boolean).join(" ") : KIND_NAMES[item.kind]);
 // Some settings read differently on a token.
 const KIND_LABELS = {
   token: { fill: "Colour", color: "Number colour", stroke: "Outline", size: "Size", width: "Outline width" },
-  minimap: { fill: "Pitch colour", color: "Player colour", stroke: "Line colour", size: "Size", width: "Line thickness" },
+  vignette: { fill: "Shade colour", fillOpacity: "Darkness" },
+  magnifier: { stroke: "Rim colour", width: "Rim thickness" },
+  minimap: { fill: "Pitch colour", color: "Other players", stroke: "Line colour", size: "Size", width: "Line thickness" },
 };
 const KIND_RANGES = { token: { size: { min: 16, max: 80 }, width: { min: 0, max: 8 } }, minimap: { size: { min: 30, max: 100 }, width: { min: 1, max: 6 } } };
 
@@ -570,10 +593,14 @@ const FIELDS = {
   fill: { label: "Fill colour", type: "color" },
   pattern: { label: "Fill style", type: "select", options: PATTERNS },
   color: { label: "Text colour", type: "color" },
+  home: { label: "Home players", type: "color" },
+  away: { label: "Away players", type: "color" },
   background: { label: "Background", type: "color", transparent: true },
   width: { label: "Thickness", type: "range", min: 1, max: 20, step: 1, show: (v) => `${v}` },
   fillOpacity: { label: "Fill strength", type: "range", min: 0, max: 1, step: 0.05, show: (v) => `${Math.round(v * 100)}%` },
   size: { label: "Text size", type: "range", min: 12, max: 120, step: 2, show: (v) => `${v}` },
+  softness: { label: "Soft edge", type: "range", min: 0, max: 1, step: 0.05, show: (v) => `${Math.round(v * 100)}%` },
+  zoom: { label: "Zoom", type: "range", min: 1.2, max: 6, step: 0.1, show: (v) => `${Number(v).toFixed(1)}×` },
   dashed: { label: "Dashed", type: "checkbox" },
   flat: { label: "Flat on the pitch", type: "checkbox" },
   bold: { label: "Bold", type: "checkbox" },
@@ -582,8 +609,10 @@ const FIELDS = {
 const updateStyle = (key, value) => {
   const item = doc.find(selectedId);
   if (item && key === "flat") {
-    // Laid flat on this frame, or taken off the pitch where it is on screen now.
-    const base = value ? item : rebased(item);
+    // Laid flat on this frame, or taken off the pitch where it is on screen now. A marker that glides stops
+    // gliding, where it is now: a flat drawing keeps its own place on the grass.
+    const base = value ? stillHere(item) : rebased(item);
+    if (value && item.moves?.length) trackStatus("Its moves were cleared: a drawing flat on the pitch keeps its place on the grass.");
     const next = { ...base, style: { ...base.style, flat: value } };
     if (value) next.at = frameNow();
     else delete next.at;
@@ -666,21 +695,25 @@ const renderInspector = () => {
   } else {
     const style = item ? styleOf(item) : toolStyle[kind];
     if (kind === "token") fields.append(...tokenFields(item));
-    if (kind === "shape") fields.append(shapeField(item));
+    else if (item && item.on === undefined && canMove(item)) fields.append(movesRow(item));
+    if (kind === "shape") fields.append(shapeField(item), ...(item ? [turnField(item)] : []));
     let flatNote = null;
     Object.keys(DEFAULT_STYLE[kind]).forEach((key) => {
       if (key === "flat" && PITCH_KINDS.has(kind)) return; // always on the pitch
       if (key === "flat" && !pitchKeys(doc.value).length) {
         // Flat drawings need the clip's pitch first (P1).
         fields.append(Object.assign(document.createElement("p"), { className: "annotate-muted",
-          textContent: `Mark the pitch (under "Add at this frame") to lay ${kind === "ring" ? "rings" : "arrows"} flat on the grass.` }));
+          textContent: `Mark the pitch (under "Add at this frame") to lay this flat on the grass.` }));
         return;
       }
       if (key === "flat" && item && style.flat) {
         const flat = projectItems([shownItem(item.id) || item], pitchHere()?.calibration)[0].projected;
         if (flat) {
           flatNote = Object.assign(document.createElement("p"), { className: "annotate-muted", // shown under the checkbox
-            textContent: kind === "ring" ? `${(flat.metres * 2).toFixed(1)} m across on the pitch.` : `${flat.metres.toFixed(1)} m long on the pitch.` });
+            textContent: flat.note || (kind === "ring" ? `${(flat.metres * 2).toFixed(1)} m across on the pitch.` : `${flat.metres.toFixed(1)} m long on the pitch.`) });
+        } else if (["line", "freehand", "zone"].includes(kind)) {
+          flatNote = Object.assign(document.createElement("p"), { className: "annotate-muted",
+            textContent: "It keeps its place on the grass as the camera moves: follow the camera to use that." });
         }
       }
       const spec = { ...FIELDS[key], ...KIND_RANGES[kind]?.[key], ...(KIND_LABELS[kind]?.[key] ? { label: KIND_LABELS[kind][key] } : {}) };
@@ -756,6 +789,7 @@ const renderInspector = () => {
     $("[data-pulse]").checked = Boolean(item.show.pulse);
   }
   renderList();
+  renderEffects();
 };
 
 // Which shape a shape drawing is (or the next one drawn).
@@ -767,10 +801,32 @@ function shapeField(item) {
   choose.onchange = () => {
     if (item) {
       const latest = doc.find(item.id);
-      if (latest) doc.replace({ ...latest, geometry: { shape: choose.value } });
+      if (latest) doc.replace({ ...latest, geometry: { ...latest.geometry, shape: choose.value } });
     } else chooseShape(choose.value, false);
   };
   label.append("Shape ", choose);
+  return label;
+}
+
+// How far a drawn shape is turned, in degrees clockwise (also dragged with the handle above it).
+function turnField(item) {
+  const label = document.createElement("label");
+  const input = document.createElement("input");
+  input.type = "number";
+  input.min = "-180";
+  input.max = "180";
+  input.step = "5";
+  input.value = String(item.geometry?.angle || 0);
+  input.setAttribute("aria-label", "Turn in degrees");
+  input.onchange = () => {
+    const latest = doc.find(item.id);
+    if (!latest) return;
+    const angle = Math.max(-180, Math.min(180, Math.round(Number(input.value) || 0)));
+    const geometry = { ...latest.geometry };
+    if (angle) geometry.angle = angle; else delete geometry.angle;
+    doc.replace({ ...latest, geometry });
+  };
+  label.append("Turn ° ", input);
   return label;
 }
 
@@ -1007,20 +1063,26 @@ function tokenFields(item) {
     return label;
   };
   const rows = [team, text("Number", "label", 3, "10"), text("Name", "name", 30, "Optional")];
-  if (item.on !== undefined) {
-    const count = item.moves?.length || 0;
-    const row = Object.assign(document.createElement("span"), { className: "annotate-token-moves" });
-    const note = Object.assign(document.createElement("span"), { className: "annotate-muted",
-      textContent: count ? `${count} move${count === 1 ? "" : "s"} on this board` : "Still. Drag it later in the board to make it move." });
-    row.append(note);
-    if (count) {
-      const clear = Object.assign(document.createElement("button"), { type: "button", textContent: "Clear moves" });
-      clear.onclick = () => { const current = doc.find(item.id); if (current) doc.replace(clearMoves(current)); };
-      row.append(clear);
-    }
-    rows.push(row);
-  }
+  if (item.on !== undefined) rows.push(movesRow(item));
   return rows;
+}
+
+// How many places a marker glides to, with a button to make it still again.
+function movesRow(item) {
+  const count = item.moves?.length || 0;
+  const board = item.on !== undefined;
+  const row = Object.assign(document.createElement("span"), { className: "annotate-token-moves" });
+  const note = Object.assign(document.createElement("span"), { className: "annotate-muted",
+    textContent: count ? `${count} move${count === 1 ? "" : "s"} ${board ? "on this board" : "in this clip"}`
+      : board ? "Still. Drag it later in the board to make it move."
+        : "Still. On a freeze frame, scrub into the freeze and drag it to a new place to make it glide there." });
+  row.append(note);
+  if (count) {
+    const clear = Object.assign(document.createElement("button"), { type: "button", textContent: "Clear moves" });
+    clear.onclick = () => { const current = doc.find(item.id); if (current) doc.replace(clearMoves(current)); };
+    row.append(clear);
+  }
+  return row;
 }
 
 // The colours of the teams on board `frame` (found from the shirts), or the defaults.
@@ -1126,7 +1188,7 @@ const renderList = () => {
     button.type = "button";
     button.className = selectedIds.includes(item.id) ? "is-selected" : "";
     button.textContent = `${itemName(item)}${item.on !== undefined ? " (board)" : ""} · ${item.show.from.toFixed(2)}–${item.show.to.toFixed(2)}s`;
-    button.onclick = (event) => (event.shiftKey ? toggleSelected(item.id) : selectDrawing(item));
+    button.onclick = (event) => (addsToSelection(event) ? toggleSelected(item.id) : selectDrawing(item));
     entry.append(button);
     return entry;
   }));
@@ -1207,15 +1269,16 @@ const selectMany = (ids) => {
   renderInspector();
   scheduleRender();
 };
+// Shift or Ctrl (Cmd on a Mac) held: a click adds to or takes from what is selected, and a drag keeps it.
+const addsToSelection = (event) => event.shiftKey || event.ctrlKey || event.metaKey;
 const toggleSelected = (id) => {
   const current = selectedIds.length ? selectedIds : selectedId ? [selectedId] : [];
   selectMany(current.includes(id) ? current.filter((each) => each !== id) : [...current, id]);
 };
 
-const setAnimation = (patch) => {
-  const item = doc.find(selectedId);
-  if (!item) return;
-  const show = { ...item.show, ...patch };
+// The timing of a drawing with `patch` applied, keeping only the settings that matter (the schema refuses stray ones).
+const withAnimation = (current, patch) => {
+  const show = { ...current, ...patch };
   if ((show.animate || "none") === "none" && (show.animateOut || "none") === "none") {
     delete show.animSeconds;
     delete show.ease;
@@ -1225,7 +1288,78 @@ const setAnimation = (patch) => {
   }
   if (!show.animateOut || show.animateOut === "none") delete show.animateOut;
   if (!show.pulse) delete show.pulse;
-  doc.replace({ ...item, show });
+  if (!show.loop) delete show.loop;
+  if (!show.pulse && !show.loop) delete show.loopSeconds;
+  return show;
+};
+
+const setAnimation = (patch) => {
+  const item = doc.find(selectedId);
+  if (!item) return;
+  doc.replace({ ...item, show: withAnimation(item.show, patch) });
+};
+
+// The Animations panel: preset effects, applied to every selected drawing in one undo step.
+const PULSE_ITEMS = ["ring", "spotlight", "zone", "shape"];
+const effectTargets = () => {
+  const ids = selectedIds.length ? selectedIds : selectedId ? [selectedId] : [];
+  return ids.map((id) => doc.find(id)).filter(Boolean);
+};
+const effectApplies = (item, effect) => effect !== "loop:pulse" || PULSE_ITEMS.includes(item.kind);
+const effectIsOn = (show, effect) => {
+  const [group, name] = effect.split(":");
+  if (group === "in") return (show.animate || "none") === name;
+  if (group === "out") return (show.animateOut || "none") === name;
+  return name === "pulse" ? Boolean(show.pulse) : show.loop === name;
+};
+const effectPatch = (effect, on) => {
+  const [group, name] = effect.split(":");
+  if (group === "in") return { animate: on ? name : "none" };
+  if (group === "out") return { animateOut: on ? name : "none" };
+  return name === "pulse" ? { pulse: on } : { loop: on ? name : undefined };
+};
+const renderEffects = () => {
+  const panel = $("[data-animations]");
+  if (!panel) return;
+  const targets = effectTargets();
+  const hint = $("[data-effects-hint]");
+  hint.textContent = !targets.length ? "Select a drawing to animate it."
+    : targets.length === 1 ? "Play the clip to see it. Press a button again to turn it off."
+      : `Applies to all ${targets.length} selected drawings.`;
+  panel.querySelectorAll("[data-effect]").forEach((button) => {
+    const usable = targets.filter((item) => effectApplies(item, button.dataset.effect));
+    button.disabled = !usable.length;
+    button.setAttribute("aria-pressed", String(usable.length > 0 && usable.every((item) => effectIsOn(item.show, button.dataset.effect))));
+  });
+  $("[data-effect-clear]").disabled = !targets.some((item) => (item.show.animate || "none") !== "none" || item.show.animateOut || item.show.pulse || item.show.loop);
+  const looping = targets.filter((item) => item.show.pulse || item.show.loop);
+  $("[data-loop-row]").hidden = !looping.length;
+  if (looping.length) $("[data-loop-seconds]").value = looping[0].show.loopSeconds ?? 1.2;
+};
+const applyEffect = (effect) => {
+  const usable = effectTargets().filter((item) => effectApplies(item, effect));
+  if (!usable.length) return;
+  const turnOn = !usable.every((item) => effectIsOn(item.show, effect));
+  const ids = new Set(usable.map((item) => item.id));
+  doc.commit((items) => items.map((item) => (ids.has(item.id)
+    ? { ...item, show: withAnimation(item.show, effectPatch(effect, turnOn)) } : item)));
+};
+const clearEffects = () => {
+  const ids = new Set(effectTargets().map((item) => item.id));
+  doc.commit((items) => items.map((item) => (ids.has(item.id)
+    ? { ...item, show: withAnimation(item.show, { animate: "none", animateOut: "none", pulse: false, loop: undefined }) } : item)));
+};
+const setLoopSeconds = (value) => {
+  const looping = effectTargets().filter((item) => item.show.pulse || item.show.loop);
+  if (!Number.isFinite(value) || value < 0.3 || value > 5 || !looping.length) return renderEffects();
+  const ids = new Set(looping.map((item) => item.id));
+  doc.commit((items) => items.map((item) => (ids.has(item.id) ? { ...item, show: { ...item.show, loopSeconds: value } } : item)));
+};
+const openAnimations = () => {
+  const panel = $("[data-animations]");
+  panel.open = true;
+  panel.scrollIntoView({ block: "nearest" });
+  panel.querySelector("[data-effect]:not(:disabled)")?.focus();
 };
 
 const setTiming = (key, value) => {
@@ -1233,7 +1367,7 @@ const setTiming = (key, value) => {
   if (!item || !Number.isFinite(value)) return renderInspector();
   const show = { ...item.show, [key]: Math.round(clampTime(value) * 1000) / 1000 };
   if (show.to < show.from) show[key === "from" ? "to" : "from"] = show[key];
-  doc.replace({ ...item, show });
+  doc.replace(keepGlide({ ...item, show }, item.show.from));
 };
 
 // ---------------------------------------------------------------------------
@@ -1466,10 +1600,10 @@ const followFromBox = (start, end) => {
   doc.commitDocument((value) => {
     const next = { ...value, tracks: [...(value.tracks || []), track] };
     if (target) {
-      const placed = resolveItem(target, value.tracks || [], frame);
+      const placed = resolveItem(stillHere(target), value.tracks || [], frame);
       itemId = target.id;
       next.items = value.items.map((item) => (item.id === target.id
-        ? { ...item, points: item.points.map((point, index) => (index === 0 ? linkTo(track, placed.points[0], frame) : point)) } : item));
+        ? { ...stillHere(item), points: item.points.map((point, index) => (index === 0 ? linkTo(track, placed.points[0], frame) : point)) } : item));
     } else {
       const ring = newItem("ring", [{ track: track.id, dx: 0, dy: 0 }], {
         from: currentTime(), to: total(), style: toolStyle.ring, geometry: ringGeometry(Math.max(0.008, (x1 - x0) * 0.75), aspect()),
@@ -1501,6 +1635,18 @@ const laneSpans = (first, last) => {
   }
   return found;
 };
+
+// The side a followed player is on, as one undo step ("" takes it away).
+function setTrackTeam(trackId, team) {
+  doc.commitDocument((value) => ({
+    ...value,
+    tracks: (value.tracks || []).map((track) => {
+      if (track.id !== trackId) return track;
+      const { team: _old, ...rest } = track;
+      return team ? { ...rest, team } : rest;
+    }),
+  }));
+}
 
 function renderPlayers() {
   const box = $("[data-players]");
@@ -1546,8 +1692,15 @@ function renderPlayers() {
         if (item) { setTool("select"); select(item.id); }
       };
     }
+    // Which side the player is on: the minimap's dot takes that team's colour.
+    const side = document.createElement("select");
+    side.className = "annotate-row-team";
+    side.setAttribute("aria-label", `${playerName(track)}'s team`);
+    side.title = "Team (colours the minimap dot)";
+    side.append(new Option("No team", "", false, !track.team), new Option("Home", "home", false, track.team === "home"), new Option("Away", "away", false, track.team === "away"));
+    side.onchange = () => setTrackTeam(track.id, side.value);
     const head = Object.assign(document.createElement("span"), { className: "annotate-row-head" });
-    head.append(name, action);
+    head.append(name, side, action);
     row.append(head, lane);
     return row;
   }));
@@ -1927,6 +2080,15 @@ function renderParts() {
   lane.addEventListener("pointercancel", () => { drag = null; renderFreezes(); });
 }
 
+// Drawings moved in time together, as one undo step: each keeps how long it shows.
+function moveDrawings(ids, seconds) {
+  const wanted = new Set(ids);
+  const round = (value) => Math.round(value * 1000) / 1000;
+  doc.commit((items) => items.map((item) => (wanted.has(item.id)
+    ? { ...item, show: { ...item.show, from: round(clampTime(item.show.from + seconds)), to: round(clampTime(item.show.to + seconds)) } } : item)));
+  if (wanted.size > 1) trackStatus(`${wanted.size} drawings moved together. Undo puts them back.`);
+}
+
 {
   const lane = $("[data-drawing-lane]");
   let drag = null;
@@ -1934,25 +2096,88 @@ function renderParts() {
     const rect = lane.getBoundingClientRect();
     return Math.min(total(), Math.max(0, ((event.clientX - rect.left) / rect.width) * total()));
   };
+  // Dragging across the lane draws a box that selects every bar it touches (Shift or Ctrl keeps what is selected);
+  // a plain click seeks. Dragging a selected bar moves every selected drawing together in time.
+  const MOVE_AFTER = 4; // pixels of travel before a press becomes a drag
+  const marqueeBox = (drag, event) => {
+    const rect = lane.getBoundingClientRect();
+    const [x0, x1] = [Math.min(drag.x, event.clientX), Math.max(drag.x, event.clientX)];
+    const [y0, y1] = [Math.min(drag.y, event.clientY), Math.max(drag.y, event.clientY)];
+    return { x0, x1, y0, y1, rect };
+  };
+  const drawMarquee = (drag, event) => {
+    const { x0, x1, y0, y1, rect } = marqueeBox(drag, event);
+    drag.box ??= Object.assign(document.createElement("span"), { className: "annotate-lane-marquee" });
+    if (!drag.box.isConnected) lane.append(drag.box);
+    Object.assign(drag.box.style, { left: `${x0 - rect.left}px`, top: `${y0 - rect.top}px`, width: `${x1 - x0}px`, height: `${y1 - y0}px` });
+  };
+  const barsIn = (drag, event) => {
+    const { x0, x1, y0, y1 } = marqueeBox(drag, event);
+    return [...lane.querySelectorAll("[data-bar]")].filter((bar) => {
+      const box = bar.getBoundingClientRect();
+      return box.right >= x0 && box.left <= x1 && box.bottom >= y0 && box.top <= y1;
+    }).map((bar) => bar.dataset.bar);
+  };
+  const finishLane = (event) => {
+    const current = drag;
+    drag = null;
+    showSnap(null);
+    if (!current) return;
+    if (current.box) current.box.remove();
+    if (current.marquee) {
+      if (current.moved) selectMany([...new Set([...current.keep, ...barsIn(current, event)])]);
+    } else if (current.group) {
+      if (current.moved && current.shift) moveDrawings(current.ids, current.shift);
+      else if (!current.moved && !current.added) selectDrawing(doc.find(current.group)); // a plain click on one of several: just that one
+      else renderDrawingLane();
+    } else if (current.next !== undefined && selectedId === current.item?.id) {
+      const { key, item, next } = current;
+      setTiming(key, key === "from" ? Math.min(next, item.show.to) : Math.max(next, item.show.from));
+    }
+  };
   lane.addEventListener("pointerdown", (event) => {
-    if (!clip) return;
+    if (!clip || event.button !== 0) return;
     const bar = event.target.closest("[data-bar]");
     const grip = event.target.closest("[data-grip]");
     if (grip && bar) {
       drag = { key: grip.dataset.grip, bar, item: doc.find(bar.dataset.bar) };
     } else if (bar) {
       const item = doc.find(bar.dataset.bar);
-      if (item) selectDrawing(item);
-      return;
+      if (!item) return;
+      if (addsToSelection(event)) { toggleSelected(item.id); return; }
+      const chosen = selectedIds.length ? selectedIds : selectedId ? [selectedId] : [];
+      const inGroup = chosen.length > 1 && chosen.includes(item.id);
+      if (!inGroup) selectDrawing(item);
+      const ids = inGroup ? chosen.slice() : [item.id];
+      // Press on a bar: dragging moves its drawings in time (those on boards keep to their board).
+      drag = { group: item.id, ids: ids.filter((id) => doc.find(id)?.on === undefined), x: event.clientX, y: event.clientY, start: timeAt(event), moved: false, added: !inGroup };
     } else {
-      drag = { seek: true };
-      seekOutput(timeAt(event));
+      // Press on empty lane: seek now; moving on turns it into a selection box.
+      const keep = addsToSelection(event) ? (selectedIds.length ? selectedIds.slice() : selectedId ? [selectedId] : []) : [];
+      drag = { marquee: true, x: event.clientX, y: event.clientY, moved: false, keep };
+      if (!addsToSelection(event)) { seekOutput(timeAt(event)); select(null); }
     }
     lane.setPointerCapture(event.pointerId);
   });
   lane.addEventListener("pointermove", (event) => {
     if (!drag) return;
-    if (drag.seek) return seekOutput(timeAt(event));
+    if (drag.marquee || drag.group) {
+      if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < MOVE_AFTER) return;
+      drag.moved = true;
+    }
+    if (drag.marquee) return drawMarquee(drag, event);
+    if (drag.group) {
+      const times = drag.ids.map((id) => doc.find(id)?.show).filter(Boolean);
+      if (!times.length) return;
+      // Everything moves by the same time, held inside the clip.
+      const wanted = timeAt(event) - drag.start;
+      drag.shift = Math.max(-Math.min(...times.map((show) => show.from)), Math.min(total() - Math.max(...times.map((show) => show.to)), wanted));
+      lane.querySelectorAll("[data-bar]").forEach((bar) => {
+        if (!drag.ids.includes(bar.dataset.bar)) return;
+        bar.style.left = `${((doc.find(bar.dataset.bar).show.from + drag.shift) / total()) * 100}%`;
+      });
+      return;
+    }
     drag.next = snapTime(timeAt(event), drag.item.id, event);
     const from = drag.key === "from" ? Math.min(drag.next, drag.item.show.to) : drag.item.show.from;
     const to = drag.key === "to" ? Math.max(drag.next, drag.item.show.from) : drag.item.show.to;
@@ -1960,15 +2185,8 @@ function renderParts() {
     drag.bar.style.width = `${((to - from) / total()) * 100}%`;
     drag.bar.title = `${from.toFixed(2)}–${to.toFixed(2)} s`;
   });
-  lane.addEventListener("pointerup", () => {
-    if (drag?.next !== undefined && selectedId === drag.item.id) {
-      const { key, item, next } = drag;
-      setTiming(key, key === "from" ? Math.min(next, item.show.to) : Math.max(next, item.show.from));
-    }
-    drag = null;
-    showSnap(null);
-  });
-  lane.addEventListener("pointercancel", () => { drag = null; renderDrawingLane(); });
+  lane.addEventListener("pointerup", finishLane);
+  lane.addEventListener("pointercancel", () => { drag?.box?.remove(); drag = null; renderDrawingLane(); });
 }
 
 // ---------------------------------------------------------------------------
@@ -1978,7 +2196,7 @@ function renderParts() {
 // ---------------------------------------------------------------------------
 const SVG = "http://www.w3.org/2000/svg";
 const calibPanel = $("[data-calibrate]");
-// The clip's own pitch (P1): marks kept on one frame, so rings and arrows can lie flat on the grass.
+// The clip's own pitch (P1): marks kept on one frame, so drawings can lie flat on the grass.
 let pitchLines = false;
 const clipTrack = () => (clip ? clipPitchTrack(doc.value, aspect()) : null);
 const pitchHere = () => clipTrack()?.at(frameNow()) || null; // {calibration, state} on the frame on screen
@@ -1988,10 +2206,12 @@ let cameraJob = null; // {id, progress} while the camera is being followed
 // as it is on screen now, for this frame: what the analyst sees is what is saved.
 const rebased = (original) => {
   if (!original || !isFlat(original) || !pitchHere()) return original;
-  const placed = shownItem(original.id);
-  if (!placed) return original;
-  const { projected, ...rest } = placed;
-  return { ...original, points: rest.points, ...(rest.geometry ? { geometry: rest.geometry } : {}), at: frameNow() };
+  const rest = flatPlaced(original); // keeps links to players as links
+  if (rest.offPitch) return original;
+  // Text carried to a zoomed frame is drawn bigger there; laid down again on this frame it keeps that size.
+  const size = rebasedTextSize(rest, pitchHere().calibration);
+  return { ...original, points: rest.points, ...(rest.geometry ? { geometry: rest.geometry } : {}),
+    ...(size ? { style: { ...original.style, size } } : {}), at: frameNow() };
 };
 // Offside lines and measures are read from the pitch: say what is missing rather than draw nothing.
 const pitchToolBlocked = () => {
@@ -2084,7 +2304,7 @@ function savePitch() {
   pitchLines = true;
   renderPitchSaved();
   trackStatus(first
-    ? `Pitch marked on frame ${frame + 1}. Rings and arrows can now lie flat on it: tick "Flat on the pitch" in their settings. Follow the camera to keep them on the grass as it moves.`
+    ? `Pitch marked on frame ${frame + 1}. Drawings can now lie flat on it: tick "Flat on the pitch" in a drawing's settings (rings, arrows, lines, strokes, zones, shapes and text). Follow the camera to keep them on the grass as it moves.`
     : `Pitch marked on frame ${frame + 1} too: the pitch is taken from the nearest marked frames either side.`);
 }
 
@@ -2704,7 +2924,7 @@ const nearBoxCorner = (at) => {
 
 const nearHandle = (item, at) => {
   const [x, y] = toPixels(at);
-  return handlesFor(item).find(({ point }) => {
+  return handlesFor(item, aspect()).find(({ point }) => {
     const [hx, hy] = toPixels(point);
     return Math.hypot(hx - x, hy - y) <= handleRadius() * 1.6;
   });
@@ -2754,12 +2974,12 @@ canvas.addEventListener("pointerdown", (event) => {
     const handleDistance = handle ? Math.hypot(...toPixels(handle.point).map((value, i) => value - toPixels(at)[i])) : Infinity;
     if (corner && corner.distance <= handleDistance) {
       gesture = { type: "resize", trackId: corner.trackId, corner: corner.corner, base: corner.box, box: corner.box.slice() };
-    } else if (handle && !event.shiftKey) {
+    } else if (handle && !addsToSelection(event)) {
       gesture = { type: "handle", id: selected.id, index: handle.index, start: at, moved: false, base: selected, preview: selected };
     } else {
       const hit = itemAt(shown(), x, y, w, h, from, measure);
       const chosen = selectedIds.length ? selectedIds : [];
-      if (event.shiftKey && hit) {
+      if (addsToSelection(event) && hit) {
         toggleSelected(hit.id);
       } else if (hit && chosen.length > 1 && chosen.includes(hit.id)) {
         // Drag one of several selected drawings: they all move together.
@@ -2769,8 +2989,8 @@ canvas.addEventListener("pointerdown", (event) => {
         gesture = { type: "move", id: hit.id, start: at, moved: false, base: hit, preview: hit };
       } else {
         // A drag on empty picture draws a selection box; Shift keeps what is already selected.
-        if (!event.shiftKey) select(null);
-        gesture = { type: "marquee", start: clampPoint(at), end: clampPoint(at), keep: event.shiftKey ? chosen.slice() : [] };
+        if (!addsToSelection(event)) select(null);
+        gesture = { type: "marquee", start: clampPoint(at), end: clampPoint(at), keep: addsToSelection(event) ? chosen.slice() : [] };
       }
     }
   } else if (tool === "follow") {
@@ -2821,8 +3041,9 @@ canvas.addEventListener("pointerdown", (event) => {
   } else {
     const style = toolStyle[tool];
     const geometry = tool === "shape" ? { shape: shapeKind }
-      : tool === "spotlight" ? { ...ringGeometry(0.03, aspect()), h: 0.3 } : ringGeometry(0.03, aspect());
-    const points = tool === "ring" || tool === "spotlight" ? [at] : tool === "freehand" ? [at] : [at, at];
+      : tool === "spotlight" ? { ...ringGeometry(0.03, aspect()), h: 0.3 }
+        : tool === "magnifier" ? roundGeometry(0.06, aspect()) : tool === "vignette" ? tallGeometry(0.1, aspect()) : ringGeometry(0.03, aspect());
+    const points = OVAL_KINDS.has(tool) ? [at] : tool === "freehand" ? [at] : [at, at];
     gesture = { type: "draw", start: at, draft: newItem(tool, points, { from, to: total(), style, geometry }), moved: false };
   }
   canvas.setPointerCapture(event.pointerId);
@@ -2864,7 +3085,8 @@ canvas.addEventListener("pointermove", (event) => {
     gesture.end = clampPoint(at); // where it was dropped: text dropped on a followed player follows them
     gesture.preview = moveItem(item, at[0] - gesture.start[0], at[1] - gesture.start[1]); // `item` is placed for this frame
   } else if (gesture.type === "handle" && item) {
-    gesture.preview = dragHandle(item, gesture.index, at);
+    const calibration = pitchHere()?.calibration;
+    gesture.preview = dragHandle(item, gesture.index, at, aspect(), calibration ? (turn, point) => flatAngle(turn, point, calibration) : null);
   } else if (gesture.type === "box") {
     gesture.end = clampPoint(at);
   } else if (gesture.type === "draw") {
@@ -2872,9 +3094,10 @@ canvas.addEventListener("pointermove", (event) => {
     const dx = (at[0] - gesture.start[0]) * canvas.width;
     const dy = (at[1] - gesture.start[1]) * canvas.height;
     if (Math.hypot(dx, dy) > 4) gesture.moved = true;
-    if (draft.kind === "ring" || draft.kind === "spotlight") {
+    if (OVAL_KINDS.has(draft.kind)) {
       const radius = Math.hypot(dx, dy) / canvas.width;
-      draft.geometry = { ...draft.geometry, ...ringGeometry(Math.max(radius, 0.01), aspect()) };
+      const make = draft.kind === "magnifier" ? roundGeometry : draft.kind === "vignette" ? tallGeometry : ringGeometry;
+      draft.geometry = { ...draft.geometry, ...make(Math.max(radius, draft.kind === "ring" || draft.kind === "spotlight" ? 0.01 : 0.03), aspect()) };
     } else if (draft.kind === "freehand") {
       const last = draft.points[draft.points.length - 1];
       if (Math.hypot((at[0] - last[0]) * canvas.width, (at[1] - last[1]) * canvas.height) >= 2 && draft.points.length < 4000) {
@@ -2948,7 +3171,7 @@ function moveGroup({ bases, previews }) {
     if (!preview) return original;
     if (original.points.some(isLinked)) { skipped += 1; return original; }
     if (isFlat(original)) return { ...rebased(original), points: preview.points };
-    if (original.kind === "token" && original.on !== undefined) return setMove(original, boardSeconds(original), preview.points[0]);
+    if (glides(original)) return glideTo(original, preview.points[0]);
     return { ...original, points: preview.points };
   }));
   if (skipped) trackStatus(`${skipped} drawing${skipped === 1 ? " follows a player, so it stayed" : "s follow players, so they stayed"} with ${skipped === 1 ? "them" : "their players"}.`);
@@ -2963,10 +3186,11 @@ function cursorAt(at) {
   const corner = nearBoxCorner(at);
   if (corner && (!handle || corner.distance <= Math.hypot(...toPixels(handle.point).map((v, i) => v - toPixels(at)[i])))) return CORNER_CURSORS[corner.corner];
   if (handle) {
+    if (handle.index === "rot") return "grab";
     if (handle.index === "r") return "ew-resize";
     if (handle.index === "h") return "ns-resize";
     // The centre of a ring, spotlight or text moves it whole; an end or a corner of a line or zone is a point to place.
-    return ["ring", "spotlight", "text"].includes(selected.kind) ? "move" : "crosshair";
+    return [...OVAL_KINDS, "text"].includes(selected.kind) ? "move" : "crosshair";
   }
   const [x, y] = toPixels(at);
   return itemAt(shown(), x, y, canvas.width, canvas.height, currentTime(), measure) ? "move" : "";
@@ -2978,6 +3202,11 @@ function cursorAt(at) {
 function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
   const original = rebased(doc.find(id));
   if (!original) return;
+  if (original.kind === "text" && glides(original)) {
+    doc.replace(glideTo(original, preview.points[0]));
+    glideStatus(original);
+    return;
+  }
   if (original.kind === "text") { // its one handle moves it too
     // Text that follows a player keeps following: a drag changes where it sits next to them (the player's
     // box is not touched). Unlinked text dropped on a followed player starts following them.
@@ -2990,7 +3219,7 @@ function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
     if (!isLinked(point) && isLinked(next)) trackStatus(`The text now follows ${playerName(trackById(next.track))}. Drag it to change where it sits; Stop following keeps it where it is.`);
     return;
   }
-  if (type === "handle" && (index === "r" || index === "h")) {
+  if (type === "handle" && (index === "r" || index === "h" || index === "rot")) {
     doc.replace({ ...original, geometry: preview.geometry });
     return;
   }
@@ -2998,15 +3227,19 @@ function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
     const point = original.points[index];
     const [dx, dy] = [preview.points[index][0] - base.points[index][0], preview.points[index][1] - base.points[index][1]];
     if (isLinked(point)) return correctTrack(point.track, dx, dy);
+    if (index === 0 && glides(original) && original.points.length === 1) { // a marker's centre: it glides there
+      doc.replace(glideTo(original, preview.points[0]));
+      glideStatus(original);
+      return;
+    }
     const snapped = PITCH_KINDS.has(original.kind) ? preview.points[index] : snapPoint(preview.points[index]); // on the grass, never on a player
     doc.replace({ ...original, points: original.points.map((each, i) => (i === index ? snapped : each)) });
     return;
   }
   const linked = [...linkedTracks(original)];
-  if (original.kind === "token" && original.on !== undefined) {
-    const seconds = boardSeconds(original);
-    doc.replace(setMove(original, seconds, preview.points[0]));
-    if (seconds >= 0.05) trackStatus(`Move set at ${seconds.toFixed(1)} s into the board: the token glides there. Drag it at the board's start to change where it begins.`);
+  if (!linked.length && glides(original)) {
+    doc.replace(glideTo(original, preview.points[0]));
+    glideStatus(original);
   } else if (!linked.length) {
     doc.replace({ ...original, points: preview.points });
   } else if (linked.length === 1 && original.points.every(isLinked)) {
@@ -3034,7 +3267,7 @@ canvas.addEventListener("dblclick", (event) => {
 // ---------------------------------------------------------------------------
 // Keyboard
 // ---------------------------------------------------------------------------
-const TOOL_KEYS = { v: "select", r: "ring", s: "spotlight", a: "arrow", l: "line", f: "freehand", t: "text", z: "zone", p: "follow", k: "token", g: "shape", o: "offside", m: "measure", n: "minimap" };
+const TOOL_KEYS = { v: "select", r: "ring", s: "spotlight", i: "vignette", e: "magnifier", a: "arrow", l: "line", f: "freehand", t: "text", z: "zone", p: "follow", k: "token", g: "shape", o: "offside", m: "measure", n: "minimap" };
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") setMenu(false);
   if (!clip) return;
@@ -3093,7 +3326,7 @@ const screenshot = async (button) => {
   if (board?.background.kind === "picture") await picturesReady([board.background.id]);
   if (board) drawBoard(context, shot.width, shot.height, board.background, pictureOf);
   else context.drawImage(video, 0, 0, shot.width, shot.height);
-  drawItems(context, projectItems(shown(), board ? null : pitchHere()?.calibration), shot.width, shot.height, currentTime());
+  drawItems(context, projectItems(shown(), board ? null : pitchHere()?.calibration), shot.width, shot.height, currentTime(), board ? null : video);
   const type = format === "jpeg" ? "image/jpeg" : "image/png";
   const blob = await new Promise((resolve) => shot.toBlob(resolve, type, 0.92));
   const name = `${clip.name} frame ${frameNow() + 1}.${format === "jpeg" ? "jpg" : "png"}`;
@@ -3137,7 +3370,7 @@ const overlayKey = (value, n, pitch = null, record = clip) => {
   const shown = [];
   itemsAt(value, cut, t).forEach((item) => {
     const state = animation(item, t);
-    let placed = state && placeFlat(resolveItem(placedAt(value, cut, item, t), value.tracks || [], frame), pitch, frame);
+    let placed = state && resolveItem(placeFlat(placedAt(value, cut, item, t), pitch, frame), value.tracks || [], frame);
     if (placed?.kind === "minimap") placed = withMinimap(placed, value.tracks || [], pitch?.at(frame)?.calibration || null, frame);
     if (placed && !placed.offPitch) shown.push(placed, state);
   });
@@ -3150,10 +3383,11 @@ const overlayKey = (value, n, pitch = null, record = clip) => {
 const BATCH_BYTES = 8_000_000;
 const BATCH_FRAMES = 150;
 const sendBatch = async (sessionId, entries) => {
+  // `lenses`: the magnifiers from this frame on, which the engine draws (it holds the video).
   // A patch lists the tiles that changed over the overlay before it; a crop is a whole new overlay.
-  const header = new TextEncoder().encode(JSON.stringify(entries.map(({ frame, crop, tiles }) => (tiles
-    ? { frame, tiles: tiles.map((tile) => [tile.x, tile.y, tile.w, tile.h]) }
-    : { frame, box: crop ? [crop.x, crop.y, crop.w, crop.h] : null }))));
+  const header = new TextEncoder().encode(JSON.stringify(entries.map(({ frame, crop, tiles, lenses }) => ({
+    frame, lenses, ...(tiles ? { tiles: tiles.map((tile) => [tile.x, tile.y, tile.w, tile.h]) } : { box: crop ? [crop.x, crop.y, crop.w, crop.h] : null }),
+  }))));
   const size = new Uint8Array(4);
   new DataView(size.buffer).setUint32(0, header.length);
   const body = new Blob([size, header, ...entries.flatMap((entry) => (entry.tiles ? entry.tiles.map((tile) => tile.pixels) : entry.crop ? [entry.crop.pixels] : []))]);
@@ -3207,6 +3441,7 @@ const drawOverlays = async (record, value, session, run, report) => {
     sheet.height = height;
     const context = sheet.getContext("2d", { willReadFrequently: true });
     let previous = null;
+    let previousLens = "[]";
     let held = null; // the whole overlay the engine holds now (RGBA), for patches; null when clear
     let batch = [];
     let batchBytes = 0;
@@ -3222,6 +3457,8 @@ const drawOverlays = async (record, value, session, run, report) => {
     for (let n = 0; n < frames; n += 1) {
       if (run.cancelled) return false;
       const { board, shown, key, frame } = overlayKey(value, n, exportPitch, record);
+      const lenses = board ? [] : lensSpecs(shown, width, height);
+      const lensKey = JSON.stringify(lenses);
       if (key !== previous) {
         previous = key;
         let entry = { frame: n, crop: null };
@@ -3238,7 +3475,10 @@ const drawOverlays = async (record, value, session, run, report) => {
         } else {
           held = null;
         }
+        if (!entry && lensKey !== previousLens) entry = { frame: n, tiles: [{ x: 0, y: 0, w: 1, h: 1, pixels: held.slice(0, 4) }] }; // the lens moved but no pixel did: patch one pixel with its own value
         if (entry) {
+          entry.lenses = lenses;
+          previousLens = lensKey;
           batch.push(entry);
           batchBytes += entry.tiles ? entry.tiles.reduce((sum, tile) => sum + tile.pixels.length, 0) : entry.crop ? entry.crop.pixels.length : 0;
         }
@@ -3394,6 +3634,10 @@ const wire = () => {
   };
   $("[data-ease]").onchange = (event) => setAnimation({ ease: event.target.value });
   $("[data-pulse]").onchange = (event) => setAnimation({ pulse: event.target.checked });
+  document.querySelectorAll("[data-effect]").forEach((button) => { button.onclick = () => applyEffect(button.dataset.effect); });
+  $("[data-effect-clear]").onclick = clearEffects;
+  $("[data-loop-seconds]").onchange = (event) => setLoopSeconds(Number(event.target.value));
+  $("[data-animations-open]").onclick = openAnimations;
   $("[data-play]").onclick = togglePlay;
   const scrub = $("[data-scrub]");
   scrub.oninput = () => seekSequence(Number(scrub.value));
