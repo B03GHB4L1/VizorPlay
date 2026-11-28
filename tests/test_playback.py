@@ -126,7 +126,7 @@ class ProbeTests(unittest.TestCase):
             (info(mp4, "h264", "mp3"), ".mov", "direct"),
             (info(mp4, "h264"), ".m4v", "direct"),
             (info(mp4, "hevc", "aac", tag="hvc1", pix="yuv420p10le", profile="Main 10"), ".mov", "direct"),
-            (info(mp4, "hevc", "aac", tag="hev1"), ".mp4", "remux"),       # WebKit wants hvc1
+            (info(mp4, "hevc", "aac", tag="hev1"), ".mp4", "transcode"),   # failed to decode in Safari when retagged
             (info(mp4, "h264", "ac3"), ".mp4", "remux"),                    # sound WebKit may not play
             (info("matroska,webm", "h264", "aac"), ".mkv", "remux"),
             (info("mpegts", "h264", "mp2"), ".ts", "remux"),
@@ -234,13 +234,35 @@ class SessionTests(unittest.TestCase):
         self.assertIsNone(loudness(hls))
 
     @unittest.skipUnless(encoder_exists("libx265"), "this FFmpeg has no HEVC encoder")
-    def test_hevc_tagged_hev1_is_retagged_not_reencoded(self):
+    def test_hevc_tagged_hev1_is_converted_with_sound(self):
         video = self.make("hev1.mp4", *picture(), *tone(), "-pix_fmt", "yuv420p", "-c:v", "libx265", "-preset", "ultrafast",
                           "-tag:v", "hev1", "-c:a", "aac", "-x265-params", "log-level=error")
         session, hls = self.play(video)
+        self.assertEqual(session.tier, "transcode")
+        self.assertGreater(loudness(hls), -40)
+
+    def test_broadcast_ts_with_aac_sound_is_copied_whole(self):
+        # AAC in MPEG-TS has ADTS headers; copied into MP4 pieces unchanged, the producer stopped after one.
+        video = self.make("iptv.ts", *picture(), *tone(), "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset",
+                          "ultrafast", "-g", "50", "-c:a", "aac")
+        session, hls = self.play(video)
+        self.assertEqual(session.tier, "remux")
+        self.assertEqual(frame_hashes(hls), frame_hashes(video))
+        self.assertGreater(loudness(hls), -40)
+
+    @unittest.skipUnless(encoder_exists("libx265"), "this FFmpeg has no HEVC encoder")
+    def test_hevc_from_mkv_is_copied_and_from_broadcast_ts_converted(self):
+        hevc = ["-pix_fmt", "yuv420p", "-c:v", "libx265", "-preset", "ultrafast", "-c:a", "aac", "-x265-params", "log-level=error"]
+        mkv = self.make("hevc.mkv", *picture(), *tone(), *hevc)
+        session, hls = self.play(mkv)
         self.assertEqual(session.tier, "remux")
         self.assertIn("hvc1", session.command(0, self.root))
-        self.assertEqual(frame_hashes(hls), frame_hashes(video))
+        self.assertEqual(frame_hashes(hls), frame_hashes(mkv))
+        self.assertGreater(loudness(hls), -40)
+        ts = self.make("hevc.ts", *picture(), *tone(), *hevc)
+        session, hls = self.play(ts)
+        self.assertEqual(session.tier, "transcode")
+        self.assertEqual(len(frame_steps(hls)) + 1, SECONDS * 25, "every frame once")
         self.assertGreater(loudness(hls), -40)
 
     def test_codecs_webkit_cannot_decode_are_converted_with_sound(self):

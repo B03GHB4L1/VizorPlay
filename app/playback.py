@@ -129,12 +129,15 @@ def choose_tier(info: dict, suffix: str) -> str:
     video = info.get("video")
     if video is None:
         return "direct"  # nothing to show: leave it to the player, as before
-    if not picture_copies(video):
+    # HEVC tagged hev1 (parameter sets allowed in the picture data): copied into HLS with the hvc1
+    # tag it failed to decode in Safari ("Media failed to decode"), while the same HEVC from an MKV
+    # streamed fine, so it is converted. Most HEVC from phones and cameras is hvc1 and plays as is.
+    # HEVC in MPEG-TS lost the end of each restarted run at its open-GOP keyframes: converted too.
+    if not picture_copies(video) or video.get("tag") == "hev1" or (video.get("codec") == "hevc" and info.get("format") == "mpegts"):
         return "transcode" if info.get("duration") else "direct"
     audio = info.get("audio")
     sound_plays = audio is None or audio.get("codec") in DIRECT_AUDIO
-    if (suffix.lower() in DIRECT_SUFFIXES and info.get("format") == MP4_FORMAT and sound_plays
-            and video.get("tag") != "hev1"):  # WebKit only takes HEVC tagged hvc1
+    if suffix.lower() in DIRECT_SUFFIXES and info.get("format") == MP4_FORMAT and sound_plays:
         return "direct"
     return "remux"
 
@@ -437,7 +440,7 @@ class Session:
             command += ["-c:v", "copy"]
             if video["codec"] == "hevc":
                 command += ["-tag:v", "hvc1"]
-            command += self._sound(audio)
+            command += self._sound(audio, mp4_pieces=True)
             command += ["-sn", "-dn", "-output_ts_offset", f"{TS_OFFSET}", "-avoid_negative_ts", "disabled",
                         "-f", "hls", "-hls_time", "0.001", "-hls_segment_type", "fmp4",
                         "-hls_segment_options", "movflags=+frag_discont", "-hls_flags", "temp_file",
@@ -466,10 +469,14 @@ class Session:
         return command
 
     @staticmethod
-    def _sound(audio: dict | None) -> list[str]:
+    def _sound(audio: dict | None, mp4_pieces: bool = False) -> list[str]:
         if not audio:
             return []
         if audio.get("codec") in COPY_AUDIO:
+            # AAC from MPEG-TS carries ADTS headers, which MP4 pieces cannot hold: without this the
+            # producer stops at the first piece. AAC already in MP4/MKV form passes through untouched.
+            if mp4_pieces and audio.get("codec") == "aac":
+                return ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"]
             return ["-c:a", "copy"]
         return ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
 
