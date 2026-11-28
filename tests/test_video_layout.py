@@ -193,6 +193,7 @@ class PrepareApiTests(unittest.TestCase):
     def tearDown(self):
         self.threshold.stop()
         self.server.shutdown()
+        self.server.playback.close()
         self.server.server_close()
         self.thread.join(timeout=2)
         self.temporary.cleanup()
@@ -243,11 +244,28 @@ class PrepareApiTests(unittest.TestCase):
     def test_the_player_is_refused_while_the_file_is_being_swapped(self):
         project = self.request("/api/projects", {})["project"]
         self.request(f"/api/projects/{project['id']}", {"video_path": str(self.video)})
+        self.server.playback.platform = "win32"  # played directly
         url = self.request("/api/files/reopen", {"match_id": project["id"]})["file"]["url"]
+        self.assertTrue(url.startswith("/api/media/"), url)
         with patch.object(self.server.preparations, "busy", return_value=True):
             self.assertEqual(self.error(url)[0], 409)
         with urlopen(Request(self.url + url, headers={"Range": "bytes=0-15"}), timeout=5) as response:
             self.assertEqual(response.status, 206)
+
+    def test_the_mac_player_is_refused_and_stopped_while_the_file_is_being_swapped(self):
+        project = self.request("/api/projects", {})["project"]
+        self.request(f"/api/projects/{project['id']}", {"video_path": str(self.video)})
+        self.server.playback.platform = "darwin"  # 4:4:4 H.264: converted for the Mac player
+        url = self.request("/api/files/reopen", {"match_id": project["id"]})["file"]["url"]
+        self.assertTrue(url.startswith("/api/hls/"), url)
+        with patch.object(self.server.preparations, "busy", return_value=True):
+            self.assertEqual(self.error(url)[0], 409)
+        with urlopen(Request(self.url + url), timeout=60) as response:
+            self.assertIn(b"#EXTM3U", response.read())
+        self.assertEqual(len(self.server.playback.sessions), 1)
+        with patch.object(self.server.preparations, "start", return_value={"id": "job", "status": "running"}):
+            self.request("/api/files/prepare", {"match_id": project["id"]})
+        self.assertEqual(self.server.playback.sessions, {}, "the HLS session still had the file open")
 
 
 if __name__ == "__main__":

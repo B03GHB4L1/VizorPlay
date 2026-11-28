@@ -2983,6 +2983,10 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if media_path is None or not media_path.is_file():
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "Video is no longer available"})
             return
+        if self.server.preparations.busy(media_path):  # type: ignore[attr-defined]
+            # FFmpeg reading it now would hold the file open while the prepared copy replaces it.
+            self.send_json(HTTPStatus.CONFLICT, {"error": "This video is being prepared for fast loading."})
+            return
         name = match.group(2)
         try:
             session = self.server.playback.session(media_path)  # type: ignore[attr-defined]
@@ -3430,6 +3434,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                     raise ValueError("No video is chosen for this match yet. Choose it on Intake.")
                 if not video_needs_preparing(Path(saved_path)):
                     raise ValueError("This video already loads quickly.")
+                self.server.playback.forget(Path(saved_path))  # type: ignore[attr-defined]
                 job = self.server.preparations.start(Path(saved_path).resolve())  # type: ignore[attr-defined]
                 self.send_json(HTTPStatus.OK, {"job": job})
                 return

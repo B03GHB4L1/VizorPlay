@@ -3,8 +3,9 @@
 Safari uses the same WebKit and media stack as the Mac app's webview, so this is
 the closest hosted check of app/playback.py. For each format it records how long
 the player took to know the video's length, whether it played, whether a seek
-worked, and WebKit's own counters of decoded picture frames and sound bytes, so
-"plays but silent" fails.
+worked, how many picture frames were drawn and how many sound tracks Safari
+found, so "plays but silent" fails. (Whether the sound itself is right is checked
+on the produced pieces in tests/test_playback.py.)
 
 It is not the packaged app and the runner is a virtual machine: it proves the
 formats decode in WebKit, not how smooth playback feels on a given Mac.
@@ -47,6 +48,9 @@ FORMATS = [
      "hls", True),
     ("tenbit.mp4", [*PICTURE, *SOUND, "-pix_fmt", "yuv420p10le", "-c:v", "libx264", "-preset", "ultrafast",
                     "-c:a", "aac"], "hls", True),
+    # Plays directly: if this fails too, the runner cannot decode HEVC at all (some virtual Macs).
+    ("hvc1.mp4", [*PICTURE, *SOUND, "-pix_fmt", "yuv420p", "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+                  "-x265-params", "log-level=error", "-c:a", "aac"], "direct", True),
     ("hev1.mp4", [*PICTURE, *SOUND, "-pix_fmt", "yuv420p", "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hev1",
                   "-x265-params", "log-level=error", "-c:a", "aac"], "hls", True),
 ]
@@ -63,7 +67,13 @@ const until = (test, ms) => new Promise((resolve, reject) => {
   const check = () => test() ? resolve() : performance.now() > limit ? reject(new Error("timed out")) : setTimeout(check, 50);
   check();
 });
-const counts = () => ({ frames: video.webkitDecodedFrameCount ?? null, sound_bytes: video.webkitAudioDecodedByteCount ?? null });
+const counts = () => ({
+  frames: video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality().totalVideoFrames : (video.webkitDecodedFrameCount ?? null),
+  sound_tracks: video.audioTracks ? video.audioTracks.length : null,
+  sound_bytes: video.webkitAudioDecodedByteCount ?? null,
+});
+const limit = (promise, ms, what) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(what + " timed out")), ms))]);
+result.can_play = video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') || "no";
 (async () => {
   try {
     video.addEventListener("error", () => { result.media_error = video.error && [video.error.code, video.error.message]; });
@@ -72,7 +82,7 @@ const counts = () => ({ frames: video.webkitDecodedFrameCount ?? null, sound_byt
     if (result.media_error) throw new Error("media error");
     result.metadata_ms = Math.round(performance.now() - started);
     result.duration = video.duration;
-    await video.play();
+    await limit(video.play(), 30000, "play()");
     await until(() => video.currentTime > 2 || result.media_error, 30000);
     result.first_play_ms = Math.round(performance.now() - started);
     result.after_play = counts();
@@ -157,15 +167,23 @@ def main() -> int:
             project = call(base + "/api/projects", {})["project"]
             call(f"{base}/api/projects/{project['id']}", {"video_path": str(path)})
             opened = call(base + "/api/files/reopen", {"match_id": project["id"]})["file"]
-            played = call(f"{webdriver}/session/{session}/execute/async", {"script": PLAY, "args": [opened["url"]]},
-                          timeout=180)["value"]
+            try:
+                played = call(f"{webdriver}/session/{session}/execute/async", {"script": PLAY, "args": [opened["url"]]},
+                              timeout=180)["value"]
+            except (URLError, OSError) as error:  # one stuck video must not hide the others
+                played = {"ok": False, "failure": f"WebDriver: {error}"}
             row = {"file": name, "playback": opened["playback"], "expected": expected, "sound": sound, **played}
             results.append(row)
             print(json.dumps(row))
         control = next((row for row in results if row["file"] == "control.mp4"), None)
-        sound_counter_works = bool(control and control.get("ok") and (control.get("after_seek") or {}).get("sound_bytes"))
+        sound_counter_works = bool(control and control.get("ok") and (control.get("after_seek") or {}).get("sound_tracks"))
+        hevc = next((row for row in results if row["file"] == "hvc1.mp4"), None)
+        no_hevc = bool(hevc and not hevc.get("ok"))
         for row in results:
             problems = []
+            if no_hevc and row["file"] in ("hvc1.mp4", "hev1.mp4"):
+                row["unverified"] = "this runner cannot play HEVC even directly"
+                continue
             if row["playback"] != row["expected"]:
                 problems.append(f"served {row['playback']}, expected {row['expected']}")
             if not row.get("ok"):
@@ -175,15 +193,20 @@ def main() -> int:
                     problems.append(f"duration {row.get('duration')}")
                 if (row.get("after_seek") or {}).get("frames", 1) == 0:
                     problems.append("no picture frames decoded")
-                if row["sound"] and sound_counter_works and not (row.get("after_seek") or {}).get("sound_bytes"):
-                    problems.append("no sound decoded")
+                tracks = (row.get("after_seek") or {}).get("sound_tracks")
+                if row["sound"] and sound_counter_works and not tracks:
+                    problems.append("no sound track")
+                if not row["sound"] and tracks:
+                    problems.append("a sound track appeared in a silent video")
             if problems:
                 failures.append(f"{row['file']}: " + "; ".join(problems))
-        summary = {"results": results, "failures": failures, "sound_counter_works": sound_counter_works,
+        summary = {"results": results, "failures": failures, "sound_counter_works": sound_counter_works, "no_hevc": no_hevc,
                    "macos": subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip()}
         (args.evidence / "playback.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         if not sound_counter_works:
-            print("WARNING: WebKit's sound counter stayed at 0 for the control MP4, so sound could not be checked here.")
+            print("WARNING: Safari listed no sound track for the control MP4, so sound tracks could not be checked here.")
+        if no_hevc:
+            print("WARNING: this runner cannot play HEVC even as a plain MP4, so the HEVC conversion is unverified here.")
     finally:
         if session:
             try:

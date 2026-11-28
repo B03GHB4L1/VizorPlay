@@ -732,6 +732,14 @@ class Playback:
         for session in closing:
             session.close()
 
+    def forget(self, path: Path) -> None:
+        """Stop any session reading this video, before something rewrites it in place."""
+        key = os.path.normcase(str(path.resolve()))
+        with self.lock:
+            cached = self.sessions.pop(key, None)
+        if cached:
+            cached[1].close()
+
     def close(self) -> None:
         with self.lock:
             closing = [session for _, session in self.sessions.values()]
