@@ -2964,6 +2964,56 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def footage_file(self, token: str, selected: Path) -> dict[str, Any]:
+        """A match video for the player. On a Mac, formats WebKit cannot open play as HLS (app/playback.py)."""
+        url = self.server.playback.url(token, selected)  # type: ignore[attr-defined]
+        return {
+            "name": selected.name,
+            "path": str(selected),
+            "size": selected.stat().st_size,
+            "url": url,
+            "playback": "hls" if url.startswith("/api/hls/") else "direct",
+            "needs_preparing": video_needs_preparing(selected),
+        }
+
+    def send_hls(self, path: str) -> None:
+        """/api/hls/<token>/<index.m3u8|init.mp4|sN.m4s|sN.ts>: only the pieces of a video the user chose."""
+        match = re.fullmatch(r"/api/hls/([0-9a-f]{32})/(index\.m3u8|init\.mp4|s(\d{1,6})\.(m4s|ts))", path)
+        media_path = self.media_files.get(match.group(1)) if match else None
+        if media_path is None or not media_path.is_file():
+            self.send_json(HTTPStatus.NOT_FOUND, {"error": "Video is no longer available"})
+            return
+        name = match.group(2)
+        try:
+            session = self.server.playback.session(media_path)  # type: ignore[attr-defined]
+            if name == "index.m3u8":
+                data, kind = session.playlist().encode("utf-8"), "application/vnd.apple.mpegurl"
+            elif name == "init.mp4":
+                data, kind = session.init_segment(), "video/mp4"
+            elif match.group(4) != session.extension:
+                raise LookupError("No such piece of this video.")
+            else:
+                data = session.segment(int(match.group(3)))
+                kind = "video/mp4" if session.extension == "m4s" else "video/mp2t"
+        except LookupError as error:
+            self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
+            return
+        except TimeoutError as error:
+            self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(error)})
+            return
+        except (RuntimeError, ValueError, OSError) as error:
+            self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(error)})
+            return
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except ConnectionError:
+            self.close_connection = True
+
     def send_media(self, token: str) -> None:
         media_path = self.media_files.get(token)
         if media_path is None or not media_path.is_file():
@@ -3125,6 +3175,9 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             return
         if path.startswith("/api/media/"):
             self.send_media(path.rsplit("/", 1)[-1])
+            return
+        if path.startswith("/api/hls/"):
+            self.send_hls(path)
             return
         if path.startswith("/api/editor-sessions/"):
             self.editor_sessions(path, None)
@@ -3364,18 +3417,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                     raise ValueError("Choose a video file (MP4, MKV, MOV, AVI, WebM, M4V or TS).")
                 token = uuid.uuid4().hex
                 self.media_files[token] = selected
-                self.send_json(
-                    HTTPStatus.OK,
-                    {
-                        "file": {
-                            "name": selected.name,
-                            "path": str(selected),
-                            "size": selected.stat().st_size,
-                            "url": f"/api/media/{token}",
-                            "needs_preparing": video_needs_preparing(selected),
-                        }
-                    },
-                )
+                self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected)})
                 return
             if path == "/api/files/prepare":
                 # Only a saved match's own video: the browser never names a file path here.
@@ -3416,18 +3458,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                                      "not connected. Find it again on Intake.")
                 token = uuid.uuid4().hex
                 self.media_files[token] = selected
-                self.send_json(
-                    HTTPStatus.OK,
-                    {
-                        "file": {
-                            "name": selected.name,
-                            "path": str(selected),
-                            "size": selected.stat().st_size,
-                            "url": f"/api/media/{token}",
-                            "needs_preparing": video_needs_preparing(selected),
-                        }
-                    },
-                )
+                self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected)})
                 return
             if path == "/api/folders/output":
                 selected = choose_output_folder(str(body.get("initial_dir") or ""))
@@ -3679,6 +3710,8 @@ def create_server(host: str, port: int, data_dir: Path) -> ThreadingHTTPServer:
     server.editor_clips = EditorClips(data_dir, _find_ffmpeg)  # type: ignore[attr-defined]
     import video_layout
     server.preparations = video_layout.Preparations(_find_ffmpeg)  # type: ignore[attr-defined]
+    import playback
+    server.playback = playback.Playback(data_dir / "playback", _find_ffmpeg)  # type: ignore[attr-defined]
     server.tracking_jobs = None  # type: ignore[attr-defined]  # see Handler.tracking_jobs
     server.tracking_lock = threading.Lock()  # type: ignore[attr-defined]
     server.editor_exports = None  # type: ignore[attr-defined]  # see Handler.editor_exports
@@ -3741,6 +3774,7 @@ def main() -> int:
         pass
     finally:
         server.live.close()  # its segments stay on disk and can be saved next time
+        server.playback.close()  # stops its FFmpeg runs and removes their temporary pieces
         if not server.jobs.close():
             print("Export workers did not finish within the shutdown deadline", file=sys.stderr)
         server.server_close()

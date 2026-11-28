@@ -452,7 +452,7 @@ let videoUrl;
 // Where to put the playhead once a reloaded period video is ready.
 let pendingSeek = null;
 
-const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow }, save = true) => {
+const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow, playback }, save = true) => {
   if (videoUrl?.startsWith("blob:")) URL.revokeObjectURL(videoUrl);
   videoUrl = url;
   matchVideo.src = videoUrl;
@@ -472,7 +472,10 @@ const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow }, sav
     activeMatch.video_path = path || "";
   }
   if (save) persistIntake();
-  showToast("Footage is used where it is. It is not copied and never leaves this device.");
+  // On a Mac, formats its player cannot open are converted a few seconds at a time as they play.
+  showToast(playback === "hls"
+    ? "Footage is used where it is and never leaves this device. This format is converted for the Mac player as it plays."
+    : "Footage is used where it is. It is not copied and never leaves this device.");
 };
 
 // A video saved from a web stream in thousands of pieces takes the player many seconds to
