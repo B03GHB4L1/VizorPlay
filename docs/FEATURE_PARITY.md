@@ -93,12 +93,14 @@ file dialogs, and dependency setup rather than different analytical algorithms.
 | Scoresway and WhoScored | Existing source adapters | Source-validation tests; fresh live-provider regression still required |
 | Batch scrape | Collapsed batch control, one project per URL, partial failure report | Needs live multi-URL acceptance |
 | Imported match CSV | Streamed local import with column validation | HTTP import regression |
-| Event data table / search / period filters | Intake preview and full dialog | Existing implementation retained; browser check required after each change |
+| Event data table / search / period filters | Intake preview and full dialog; only the rows in view are drawn (a full match was ~170,000 cells) | Browser smoke (search, periods, dialog count); manual scroll and width check |
 | Full match playback / keyboard seek | Local media tokens and HTTP ranges | Range regression; video smoke test |
 | Kickoffs for 1H / 2H / ET1 / ET2 / shootout | Explicit marker inputs and use-playhead action | Marker validation and project adapter tests |
 | Scrubbing must not change saved kickoffs | Separate playhead and marker state | Browser regression required |
 | Separate second-half / extra-time / shootout files | Per-project video references, render source selection | Mapping tests and individual extra-time source/pixel smoke; full ET2/PEN real-match acceptance pending |
 | Mac browser-safe video and CSV import | No tkinter video picker on macOS | Source and HTTP tests; native macOS acceptance pending |
+| Mac playback of any video format | MP4/MOV with H.264, HEVC (hvc1) and AAC play directly; other files are remuxed (picture copied, sound to AAC) or converted to HLS as they play (app/playback.py) | Frame-identical remux, sound loudness and API tests on every runner; Safari on a hosted Mac (mac-safari-playback job); real-Mac acceptance pending |
+| Smoothness on lower-end Macs | Frosted glass and the live football reduced only on computers measured to stutter (ui/perf.js); live football on Apple GPUs only after a smooth run; report on Ctrl+Shift+P | Decision-rule and record tests; browser check of both modes; real MacBook Air reports pending |
 | Linux without tkinter | Browser import fallback and typed export directory | Native Linux acceptance pending |
 | Teams / multiple players / period / action types | Full shared filtering workspace | Existing focused API regressions |
 | Non-AI action qualifier catalog | 64 definitions, data-aware availability, ANY/ALL logic | Focused qualifier regressions; exhaustive per-flag acceptance pending |

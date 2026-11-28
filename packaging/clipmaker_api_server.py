@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import mimetypes
 import os
 import queue
@@ -73,6 +74,38 @@ def atomic_json(path: Path, value: Any) -> None:
     finally:
         if os.path.exists(temporary_name):
             os.unlink(temporary_name)
+
+
+PERFORMANCE_LOG = 40
+_PERFORMANCE_PAGE = re.compile(r"^[a-z0-9-]{1,32}$")
+
+
+def clean_performance(value: Any) -> dict[str, Any]:
+    """The smoothness record ui/perf.js keeps (performance.json): fixed fields only, bounded."""
+    if not isinstance(value, dict):
+        raise ValueError("Performance record must be an object.")
+
+    def number(item: Any, high: float) -> float:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+            return 0
+        return round(min(max(float(item), 0.0), high), 1)
+
+    choice = value.get("choice")
+    log = []
+    for visit in value.get("log") if isinstance(value.get("log"), list) else []:
+        if not isinstance(visit, dict) or not _PERFORMANCE_PAGE.match(str(visit.get("page") or "")):
+            continue
+        log.append({"page": str(visit["page"]), "at": int(number(visit.get("at"), 1e14)),
+                    **{key: number(visit.get(key), 600_000) for key in ("ready", "loaded", "worst", "frame")},
+                    **{key: int(number(visit.get(key), 10_000)) for key in ("checks", "stutters", "slow_frames")}})
+    windows = value.get("windows") if isinstance(value.get("windows"), list) else []
+    return {
+        "choice": choice if choice in {"auto", "full", "reduced"} else "auto",
+        "slow": value.get("slow") is True,
+        "ball": value.get("ball") is True,
+        "windows": [1 if type(item) is int and item == 1 else 0 for item in windows][-PERFORMANCE_LOG:],
+        "log": log[-PERFORMANCE_LOG:],
+    }
 
 
 ANALYSIS_STATE_LIMIT = 20_000
@@ -3115,6 +3148,13 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if path == "/api/folders/output/default":
             self.send_json(HTTPStatus.OK, {"path": str(self.server.default_export_dir or "")})  # type: ignore[attr-defined]
             return
+        if path == "/api/performance":
+            try:
+                record = clean_performance(json.loads((self.store.data_dir / "performance.json").read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                record = clean_performance({})
+            self.send_json(HTTPStatus.OK, record)
+            return
         if path == "/api/update":
             self.send_json(HTTPStatus.OK, {"update": self.server.update_status.get()})  # type: ignore[attr-defined]
             return
@@ -3240,6 +3280,11 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             body = self.read_json()
             if path == "/api/open-site":
                 self.send_json(HTTPStatus.OK, {"opened": update_check.open_source_site(str(body.get("site") or ""))})
+                return
+            if path == "/api/performance":
+                record = clean_performance(body)
+                atomic_json(self.store.data_dir / "performance.json", record)
+                self.send_json(HTTPStatus.OK, record)
                 return
             if path == "/api/update/open-release":
                 self.send_json(HTTPStatus.OK, {"opened": update_check.open_release_page()})
