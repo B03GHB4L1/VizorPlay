@@ -213,7 +213,13 @@ def main() -> int:
             else:
                 if abs(float(row.get("duration") or 0) - SECONDS) > 0.6:
                     problems.append(f"duration {row.get('duration')}")
+                # Pictures shown by either of Safari's counters: requestVideoFrameCallback can be throttled
+                # on a busy runner (1 callback while 59 frames were decoded and playback ran on past the seek),
+                # and getVideoPlaybackQuality has read 0 for a playing video. Either one alone proves the picture.
                 shown = row.get("frames_presented")
+                decoded = max((row.get("after_play") or {}).get("frames") or 0, (row.get("after_seek") or {}).get("frames") or 0)
+                if shown is not None:
+                    shown = max(shown, decoded)
                 if shown is not None and shown < 25:
                     problems.append(f"only {shown} pictures shown")
                 tracks = (row.get("after_seek") or {}).get("sound_tracks")

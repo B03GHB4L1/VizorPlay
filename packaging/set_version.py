@@ -34,7 +34,6 @@ FILES = (
     "ui/code.html",
     "tests/native_smoke.py",
     "tests/homebrew_upgrade.py",
-    "tests/windows_update.py",
     "tests/test_ui.py",
     "tests/test_e2e_contracts.py",
     "tests/test_release_candidate.py",
