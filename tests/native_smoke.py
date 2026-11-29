@@ -21,6 +21,18 @@ from smoke_test import fixture_csv, request
 from process_owner import wait_for_process_exit
 
 
+def installed_licence_folder(listing):
+    """Where the package puts VizorPlay's own LICENSE.txt, from `dpkg-deb --contents` lines.
+
+    The bundled engine carries other projects' LICENSE.txt files (plotly's, under backend/_internal), so take
+    the one nearest the top of the tree, not the first listed. Entries read "usr/lib/..." or "./usr/lib/..."."""
+    paths = [line.split()[-1] for line in listing if line.endswith("/LICENSE.txt")]
+    paths = [path[2:] if path.startswith("./") else path.lstrip("/") for path in paths]
+    if not paths:
+        return Path("/usr/lib/VizorPlay")
+    return (Path("/") / min(paths, key=lambda path: (path.count("/"), path))).parent
+
+
 def export_finished(driver):
     # WebDriver .text applies CSS text-transform; textContent is the actual label.
     label = driver.find_element("css selector", "[data-job-state]").get_attribute("textContent").strip()
@@ -321,9 +333,7 @@ def main():
                         else:  # read the package's own file list rather than guess its folder
                             listing = subprocess.run(["dpkg-deb", "--contents", str(args.package)], check=True,
                                                      capture_output=True, text=True, timeout=30).stdout.splitlines()
-                            # Entries read "usr/lib/..." or "./usr/lib/..."; the installed file is under /.
-                            licence = [line.split()[-1].lstrip("./") for line in listing if line.endswith("/LICENSE.txt")]
-                            resources = (Path("/") / licence[0]).parent if licence else Path("/usr/lib/VizorPlay")
+                            resources = installed_licence_folder(listing)
                         missing = [name for name in INSTALLED_LICENCES if not (resources / name).is_file()]
                         shown = [line for line in listing if "_internal" not in line]
                         assert not missing, f"Installed app is missing licence files: {missing} in {resources}; package has {shown}"

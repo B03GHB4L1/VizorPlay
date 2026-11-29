@@ -221,5 +221,25 @@ class ReleaseCandidateTests(unittest.TestCase):
             record_receipt("Windows", payload, [], self.receipts, self.commit)
 
 
+class ReleaseNotesTests(unittest.TestCase):
+    """The release page shows the reviewed notes file for the tag, not GitHub's pull request list."""
+
+    def test_the_published_tag_has_finished_notes_and_the_workflow_uses_them(self):
+        import re
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("body_path: source/docs/release-notes/${{ github.ref_name }}.md", workflow)
+        self.assertNotIn("generate_release_notes", workflow)
+        tag = re.search(r"github\.ref == 'refs/tags/(v[\d.]+)'", workflow).group(1)
+        notes = (root / "docs/release-notes" / f"{tag}.md").read_text(encoding="utf-8")
+        self.assertNotIn("X.Y.Z", notes)
+        version = tag[1:]
+        for name in (f"VizorPlay_{version}_x64-setup.exe", f"VizorPlay_{version}_aarch64.dmg",
+                     f"VizorPlay_{version}_x64.dmg", f"VizorPlay_{version}_amd64.deb"):
+            self.assertIn(f"/releases/download/{tag}/{name}", notes)
+        for heading in ("## Download", "Other files on this page"):
+            self.assertIn(heading, notes)
+
+
 if __name__ == "__main__":
     unittest.main()

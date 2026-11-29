@@ -87,6 +87,17 @@ jobs:
       - name: Verify candidate checksums before publication
         working-directory: release-artifacts
         run: sha256sum --check SHA256SUMS
+      # The release text is the reviewed notes file for this tag (docs/release-notes/README.md),
+      # not GitHub's list of merged pull requests.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: docs/release-notes
+          path: source
+      - name: Check the release notes for this tag
+        run: |
+          notes="source/docs/release-notes/${GITHUB_REF_NAME}.md"
+          test -s "$notes" || { echo "::error::Missing $notes"; exit 1; }
+          if grep -n 'X\.Y\.Z' "$notes"; then echo "::error::$notes still has X.Y.Z placeholders"; exit 1; fi
       - uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -102,7 +113,7 @@ jobs:
             release-artifacts/receipt-*.json
             release-artifacts/INSTALL.md
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          body_path: source/docs/release-notes/${{ github.ref_name }}.md
           # Installed copies read their update feed from the Latest release. VizorPlay's
           # v1.0.0 tag sorts below ClipMaker's old v1.2, so mark it Latest explicitly.
           make_latest: 'true'

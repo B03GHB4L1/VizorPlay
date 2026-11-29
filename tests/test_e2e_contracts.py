@@ -328,6 +328,20 @@ class AutomationContracts(unittest.TestCase):
             with self.subTest(failure=failure), self.assertRaises(AssertionError):
                 export_finished(driver)
 
+    def test_installed_licences_are_looked_for_beside_vizorplays_own_licence(self):
+        from tests.native_smoke import installed_licence_folder
+        # The order dpkg-deb printed on CI: a bundled library's LICENSE.txt came before VizorPlay's.
+        listing = [
+            "drwxr-xr-x 0/0 0 2026-11-29 13:08 ./usr/lib/VizorPlay/backend/_internal/plotly-6.6.0.dist-info/licenses/",
+            "-rw-r--r-- 0/0 1081 2026-11-29 13:08 ./usr/lib/VizorPlay/backend/_internal/plotly-6.6.0.dist-info/licenses/LICENSE.txt",
+            "-rw-r--r-- 0/0 1481 2026-11-29 13:08 ./usr/lib/VizorPlay/LICENSE-MIT-EARLIER.txt",
+            "-rw-r--r-- 0/0 4722 2026-11-29 13:08 ./usr/lib/VizorPlay/LICENSE.txt",
+        ]
+        self.assertEqual(installed_licence_folder(listing).as_posix(), "/usr/lib/VizorPlay")
+        self.assertEqual(installed_licence_folder([line.replace("./usr", "usr") for line in listing]).as_posix(),
+                         "/usr/lib/VizorPlay")
+        self.assertEqual(installed_licence_folder([]).as_posix(), "/usr/lib/VizorPlay")
+
     def test_native_lookup_scrolls_before_testing_reveal_visibility(self):
         from tests.native_smoke import ready_element
         driver = Mock()
