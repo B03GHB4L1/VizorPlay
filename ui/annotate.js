@@ -18,7 +18,7 @@ import { fitBox } from "./annotate/fit.js";
 import { editorUrl, showLibrary } from "./annotate/library.js";
 import { cardName, clipSeconds, drawTextCard, entryAt, showSequence } from "./annotate/sequence.js";
 import { REVIEW, LOST, boxAt, flaggedRuns, isLinked, lastFrame, linkTo, linkedTracks, mergeRows, newTrack, pruneTracks,
-  resolveItem, resolvePoint, setKeyframe, spanEnd, BODY_KINDS, bodyLink } from "./annotate/tracks.js";
+  resolveItem, resolvePoint, setKeyframe, spanEnd, BODY_KINDS, bodyLink, bodyScale } from "./annotate/tracks.js";
 
 const $ = (selector) => document.querySelector(selector);
 const params = new URLSearchParams(location.search);
@@ -547,8 +547,8 @@ const HINTS = {
   select: "Click a drawing to edit it, or drag round several to select them all. Shift+click adds one.",
   ring: "Drag from a player's feet outwards to size the ring.",
   spotlight: "Drag from a player's feet outwards; drag the top handle to change the beam.",
-  vignette: "Drag from the middle of a player outwards: everything outside the oval darkens. Started on a followed player, it stays on them; or use Follow player.",
-  magnifier: "Drag from the middle of a player outwards to size the lens. Started on a followed player, it stays on them; or use Follow player. The zoom is in the settings.",
+  vignette: "Drag from the middle of a player outwards: everything outside the oval darkens. Started on a followed player, it stays on them and grows with them. Drag its side or top handle to change its shape.",
+  magnifier: "Drag from the middle of a player outwards to size the lens. Started on a followed player, it stays on them and grows with them. The zoom is in the settings.",
   arrow: "Drag from where the arrow starts to where it points.",
   line: "Drag to draw a line.",
   freehand: "Hold and draw.",
@@ -613,6 +613,7 @@ const FIELDS = {
   fillOpacity: { label: "Fill strength", type: "range", min: 0, max: 1, step: 0.05, show: (v) => `${Math.round(v * 100)}%` },
   size: { label: "Text size", type: "range", min: 12, max: 120, step: 2, show: (v) => `${v}` },
   softness: { label: "Soft edge", type: "range", min: 0, max: 1, step: 0.05, show: (v) => `${Math.round(v * 100)}%` },
+  outline: { label: "Shape", type: "select", options: { oval: "Oval", box: "Box" } },
   zoom: { label: "Zoom", type: "range", min: 1.2, max: 6, step: 0.1, show: (v) => `${Number(v).toFixed(1)}×` },
   dashed: { label: "Dashed", type: "checkbox" },
   flat: { label: "Flat on the pitch", type: "checkbox" },
@@ -1590,7 +1591,9 @@ const followSelected = (action) => {
   if (action === "stop") {
     cancelTracking(track.id, true);
     const placed = resolveItem(item, tracks(), frame);
-    doc.commitDocument((value) => pruneTracks({ ...value, items: value.items.map((each) => (each.id === item.id ? { ...each, points: placed.points.map((p) => p.map((v) => Math.round(v * 1e5) / 1e5)) } : each)) }));
+    const geometry = placed.geometry && { ...placed.geometry, rx: Math.round(placed.geometry.rx * 1e5) / 1e5, ry: Math.round(placed.geometry.ry * 1e5) / 1e5 };
+    doc.commitDocument((value) => pruneTracks({ ...value, items: value.items.map((each) => (each.id === item.id ? { ...each,
+      ...(geometry ? { geometry } : {}), points: placed.points.map((p) => p.map((v) => Math.round(v * 1e5) / 1e5)) } : each)) }));
     trackStatus(`${playerName(track)} no longer followed by this drawing.`);
   }
 };
@@ -1617,7 +1620,7 @@ const followFromBox = (start, end) => {
       itemId = target.id;
       next.items = value.items.map((item) => (item.id === target.id
         ? { ...stillHere(item), points: item.points.map((point, index) => (index !== 0 ? point
-          : BODY_KINDS.has(item.kind) ? bodyLink(track) : linkTo(track, placed.points[0], frame))) } : item));
+          : BODY_KINDS.has(item.kind) ? bodyLink(track, frame) : linkTo(track, placed.points[0], frame))) } : item));
     } else {
       const ring = newItem("ring", [{ track: track.id, dx: 0, dy: 0 }], {
         from: currentTime(), to: total(), style: toolStyle.ring, geometry: ringGeometry(Math.max(0.008, (x1 - x0) * 0.75), aspect()),
@@ -3145,7 +3148,7 @@ const endGesture = () => {
       // A measure's ends dropped on followed players' feet follow them, so its distance updates as they move.
       // A vignette or magnifier started on a followed player sits over their whole body and follows them.
       const onPlayer = BODY_KINDS.has(draft.kind) && playerAt(draft.points[0]);
-      const points = onPlayer ? [bodyLink(onPlayer)]
+      const points = onPlayer ? [bodyLink(onPlayer, frameNow())]
         : ["freehand", "shape"].includes(draft.kind) ? draft.points : draft.points.map(snapPoint);
       const item = placeNew(newItem(draft.kind, points, { from: draft.show.from, to: draft.show.to, style: draft.style, geometry: draft.geometry }));
       if (isFlat(item)) item.at = frameNow();
@@ -3205,7 +3208,7 @@ function cursorAt(at) {
   if (handle) {
     if (handle.index === "rot") return "grab";
     if (handle.index === "r") return "ew-resize";
-    if (handle.index === "h") return "ns-resize";
+    if (handle.index === "h" || handle.index === "ry") return "ns-resize";
     // The centre of a ring, spotlight or text moves it whole; an end or a corner of a line or zone is a point to place.
     return [...OVAL_KINDS, "text"].includes(selected.kind) ? "move" : "crosshair";
   }
@@ -3236,8 +3239,13 @@ function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
     if (!isLinked(point) && isLinked(next)) trackStatus(`The text now follows ${playerName(trackById(next.track))}. Drag it to change where it sits; Stop following keeps it where it is.`);
     return;
   }
-  if (type === "handle" && (index === "r" || index === "h" || index === "rot")) {
-    doc.replace({ ...original, geometry: preview.geometry });
+  // A vignette or magnifier on a player's body is drawn larger as the player grows: its stored size and offset are
+  // for the player's height when it was linked, so a change made on this frame is divided back to that.
+  const grown = BODY_KINDS.has(original.kind) ? bodyScale(original.points[0], tracks(), frameNow()) : 1;
+  if (type === "handle" && (index === "r" || index === "ry" || index === "h" || index === "rot")) {
+    const geometry = grown === 1 ? preview.geometry
+      : { ...preview.geometry, rx: Math.round((preview.geometry.rx / grown) * 1e5) / 1e5, ry: Math.round((preview.geometry.ry / grown) * 1e5) / 1e5 };
+    doc.replace({ ...original, geometry });
     return;
   }
   if (BODY_KINDS.has(original.kind)) {
@@ -3247,7 +3255,7 @@ function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
     const point = original.points[0];
     const dropped = !isLinked(point) && playerAt(pointerAt || preview.points[0]);
     const next = isLinked(point)
-      ? { ...point, dx: Math.round((point.dx + dx) * 1e5) / 1e5, dy: Math.round((point.dy + dy) * 1e5) / 1e5 }
+      ? { ...point, dx: Math.round((point.dx + dx / grown) * 1e5) / 1e5, dy: Math.round((point.dy + dy / grown) * 1e5) / 1e5 }
       : dropped ? linkTo(dropped, preview.points[0], frameNow(), "body") : preview.points[0];
     doc.replace({ ...original, points: [next] });
     if (dropped) trackStatus(`It now follows ${playerName(dropped)}. Drag it to change where it sits on them; Stop following keeps it where it is.`);

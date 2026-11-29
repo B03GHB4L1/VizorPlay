@@ -46,9 +46,11 @@ export const dragHandle = (item, index, point, aspect = 16 / 9, flatAngle = null
     if (!angle) delete next.geometry.angle;
   } else if (index === "r") {
     const rx = clamp(Math.abs(x - item.points[0][0]), 0.004, 0.5);
-    // Keep the ring's shape as it grows.
     next.geometry.rx = round(rx);
-    next.geometry.ry = round(clamp((rx * item.geometry.ry) / item.geometry.rx, 0.002, 0.5));
+    // Keep the ring's shape as it grows; a vignette's width and height are set apart.
+    if (item.kind !== "vignette") next.geometry.ry = round(clamp((rx * item.geometry.ry) / item.geometry.rx, 0.002, 0.5));
+  } else if (index === "ry") {
+    next.geometry.ry = round(clamp(Math.abs(y - item.points[0][1]), 0.002, 0.5));
   } else if (index === "h") {
     next.geometry.h = round(clamp(item.points[0][1] - y, 0.02, 1));
   } else {

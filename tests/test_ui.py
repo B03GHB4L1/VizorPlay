@@ -430,7 +430,7 @@ class SharedUiTests(unittest.TestCase):
         # Two-headed arrows on size handles and box corners, the four-headed move arrow on a drawing.
         self.assertIn('const CORNER_CURSORS = { nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize" };', script)
         self.assertIn('if (handle.index === "r") return "ew-resize";', script)
-        self.assertIn('if (handle.index === "h") return "ns-resize";', script)
+        self.assertIn('if (handle.index === "h" || handle.index === "ry") return "ns-resize";', script)
         self.assertIn("canvas.style.cursor = cursorAt(at);", script)
 
     def test_annotate_text_follows_players(self):
