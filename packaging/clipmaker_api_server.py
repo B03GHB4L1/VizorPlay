@@ -3144,7 +3144,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                                            "analysis_state": project.get("analysis_state", {})})
             return
         if path == "/api/health":
-            self.send_json(HTTPStatus.OK, {"status": "ok", "version": "1.0.1", "pid": os.getpid(), "parent_pid": os.getppid(),
+            self.send_json(HTTPStatus.OK, {"status": "ok", "version": "1.0.2", "pid": os.getpid(), "parent_pid": os.getppid(),
                 "desktop_owner_pid": getattr(self.server, "desktop_owner_pid", None)})
             return
         if path == "/api/folders/output/default":

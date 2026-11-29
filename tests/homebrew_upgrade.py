@@ -72,7 +72,7 @@ def main():
             shutil.copyfile(args.candidate.resolve(), formula)
             subprocess.run(["brew", "upgrade", "--build-from-source", "local/vizorplay/vizorplay"],
                            check=True, timeout=600)
-            assert_active_version(args.launcher, "1.0.1")
+            assert_active_version(args.launcher, "1.0.2")
             assert project_path.read_bytes() == preserved, "Homebrew upgrade changed the project"
             with backend(command, data, evidence / "after", startup_timeout=180) as base:
                 reopened = request(base, f"/api/projects/{project_id}")["project"]
@@ -81,7 +81,7 @@ def main():
                 windows = request(base, "/api/previews", {"match_id": project_id,
                                   "options": saved["filter_settings"]})["windows"]
                 assert len(windows) == 1 and windows[0]["start"] == 4, windows
-            result.update(status="passed", installed_versions=["0.9.0", "1.0.1"],
+            result.update(status="passed", installed_versions=["0.9.0", "1.0.2"],
                           project_sha256=hashlib.sha256(preserved).hexdigest())
     except BaseException as error:
         result.update(status="failed", error=str(error))

@@ -46,6 +46,11 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(set_version.replace_in(text, "1.0.0", "1.0.1", "x.toml"),
                          'version = "1.0.1"\nLicense: PolyForm Strict 1.0.0\nother = "11.0.0"\n')
 
+    def test_the_readme_history_keeps_each_release_heading(self):
+        text = "Download `VizorPlay_1.0.1_x64-setup.exe`\n### VizorPlay 1.0.1\n- Mac playback\n"
+        self.assertEqual(set_version.replace_in(text, "1.0.1", "1.0.2", "README.md"),
+                         "Download `VizorPlay_1.0.2_x64-setup.exe`\n### VizorPlay 1.0.1\n- Mac playback\n")
+
 
 if __name__ == "__main__":
     unittest.main()

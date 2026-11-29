@@ -30,7 +30,7 @@ Do not advertise `winget install` or `winget upgrade` as available yet.
 3. Run `sudo apt install ./` followed by the downloaded filename. For example:
 
 ```sh
-sudo apt install ./VizorPlay_1.0.1_amd64.deb
+sudo apt install ./VizorPlay_1.0.2_amd64.deb
 ```
 
 4. Open VizorPlay from your applications menu.
