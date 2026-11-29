@@ -78,12 +78,16 @@ def _number(value: Any, low: float, high: float, what: str) -> float:
 
 
 def _point(value: Any, what: str, tracks: set[str]) -> list[float] | dict[str, Any]:
-    """A fixed [x, y], or a point linked to a tracked player: {"track", "dx", "dy"}."""
+    """A fixed [x, y], or a point linked to a tracked player: {"track", "dx", "dy"}, an offset from their feet,
+    or with "on": "body", from the middle of their box."""
     if isinstance(value, dict):
-        if set(value) != {"track", "dx", "dy"} or value["track"] not in tracks:
+        if set(value) - {"on"} != {"track", "dx", "dy"} or value["track"] not in tracks:
             raise ValueError(f"{what} is linked to a player that is not tracked.")
-        return {"track": value["track"], "dx": round(_number(value["dx"], -OFFSET, OFFSET, what), 5),
-                "dy": round(_number(value["dy"], -OFFSET, OFFSET, what), 5)}
+        if "on" in value and value["on"] != "body":
+            raise ValueError(f"{what} can only link to a player's feet or body.")
+        point = {"track": value["track"], "dx": round(_number(value["dx"], -OFFSET, OFFSET, what), 5),
+                 "dy": round(_number(value["dy"], -OFFSET, OFFSET, what), 5)}
+        return {**point, "on": "body"} if "on" in value else point
     if not isinstance(value, list) or len(value) != 2:
         raise ValueError(f"{what} must be an [x, y] pair.")
     return [round(_number(v, COORD_MIN, COORD_MAX, what), 5) for v in value]

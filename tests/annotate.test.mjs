@@ -172,7 +172,7 @@ test("draw-on traces the first part of a path by length", () => {
 // ---------------------------------------------------------------------------
 // M3: followed players and linked points
 // ---------------------------------------------------------------------------
-import { boxAt, flaggedRuns, linkTo, mergeRows, newTrack, pruneTracks, resolveItem, setKeyframe, spanEnd } from "../ui/annotate/tracks.js";
+import { BODY_KINDS, bodyLink, boxAt, flaggedRuns, linkTo, mergeRows, newTrack, pruneTracks, resolveItem, setKeyframe, spanEnd } from "../ui/annotate/tracks.js";
 
 const row = (fx, state = 0) => [fx, 0.8, 0.02, 0.1, 0.9, state];
 
@@ -220,6 +220,23 @@ test("linked points follow their player; fixed points stay put", () => {
   assert.equal(resolveItem(ring(), [track], 1).points[0][0], 0.5); // nothing linked: unchanged
   const moved = moveItem(zone, 0.1, 0);
   assert.deepEqual([moved.points[0], moved.points[1]], [zone.points[0], [1, 0.9]]); // only fixed points move
+});
+
+test("a vignette or magnifier on a followed player stays on the middle of their body as they grow on screen", () => {
+  // The player walks towards the camera: their box doubles in height between frame 0 and frame 10.
+  const track = setKeyframe(newTrack(0, [0.3, 0.8, 0.04, 0.2]), 10, [0.5, 0.9, 0.08, 0.4]);
+  assert.ok(BODY_KINDS.has("vignette") && BODY_KINDS.has("magnifier") && !BODY_KINDS.has("ring"));
+  const lens = newItem("magnifier", [bodyLink(track)], { from: 0, to: 1, geometry: { rx: 0.05, ry: 0.09 } });
+  const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-9);
+  assert.ok(near(resolveItem(lens, [track], 0).points[0], [0.3, 0.7])); // feet 0.8, box 0.2 tall: middle at 0.7
+  assert.ok(near(resolveItem(lens, [track], 10).points[0], [0.5, 0.7])); // feet 0.9, box 0.4 tall: middle at 0.7
+  // Moved a little over the player: the offset is from the middle of the box, and the box itself is unchanged.
+  const link = linkTo(track, [0.31, 0.68], 0, "body");
+  assert.deepEqual(link, { track: track.id, dx: 0.01, dy: -0.02, on: "body" });
+  assert.ok(near(resolveItem({ ...lens, points: [link] }, [track], 10).points[0], [0.51, 0.68]));
+  assert.deepEqual(track.keyframes["0"], [0.3, 0.8, 0.04, 0.2]);
+  // A link without "on" is still from the feet.
+  assert.ok(near(resolveItem({ ...lens, points: [linkTo(track, [0.3, 0.7], 0)] }, [track], 10).points[0], [0.5, 0.8]));
 });
 
 test("players nothing follows any more are dropped", () => {

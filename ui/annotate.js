@@ -18,7 +18,7 @@ import { fitBox } from "./annotate/fit.js";
 import { editorUrl, showLibrary } from "./annotate/library.js";
 import { cardName, clipSeconds, drawTextCard, entryAt, showSequence } from "./annotate/sequence.js";
 import { REVIEW, LOST, boxAt, flaggedRuns, isLinked, lastFrame, linkTo, linkedTracks, mergeRows, newTrack, pruneTracks,
-  resolveItem, resolvePoint, setKeyframe, spanEnd } from "./annotate/tracks.js";
+  resolveItem, resolvePoint, setKeyframe, spanEnd, BODY_KINDS, bodyLink } from "./annotate/tracks.js";
 
 const $ = (selector) => document.querySelector(selector);
 const params = new URLSearchParams(location.search);
@@ -326,6 +326,19 @@ const snapPoint = (point) => {
 
 // Text placed or dropped with the pointer on a followed player (inside their box, or on their feet) follows them,
 // keeping its place beside them: the link to `point` from that player on this frame, or null.
+// The followed player whose box (with a little margin) holds `point` on this frame, or null.
+const playerAt = (point) => {
+  if (boardNow() || !point) return null;
+  const [x, y] = toPixels(point);
+  const margin = handleRadius() * 1.5;
+  for (const track of [...tracks()].reverse()) {
+    const at = boxAt(track, frameNow());
+    if (!at) continue;
+    const [bx, by, bw, bh] = boxPixels(at.box);
+    if (x >= bx - margin && x <= bx + bw + margin && y >= by - margin && y <= by + bh + margin) return track;
+  }
+  return null;
+};
 const linkToPlayerAt = (point, pointerAt = point) => {
   if (boardNow() || !pointerAt) return null;
   const [x, y] = toPixels(pointerAt);
@@ -534,8 +547,8 @@ const HINTS = {
   select: "Click a drawing to edit it, or drag round several to select them all. Shift+click adds one.",
   ring: "Drag from a player's feet outwards to size the ring.",
   spotlight: "Drag from a player's feet outwards; drag the top handle to change the beam.",
-  vignette: "Drag from the middle of a player outwards: everything outside the oval darkens. Use Follow player to keep it on them.",
-  magnifier: "Drag from the middle of a player outwards to size the lens. Use Follow player to keep it on them; the zoom is in the settings.",
+  vignette: "Drag from the middle of a player outwards: everything outside the oval darkens. Started on a followed player, it stays on them; or use Follow player.",
+  magnifier: "Drag from the middle of a player outwards to size the lens. Started on a followed player, it stays on them; or use Follow player. The zoom is in the settings.",
   arrow: "Drag from where the arrow starts to where it points.",
   line: "Drag to draw a line.",
   freehand: "Hold and draw.",
@@ -1603,7 +1616,8 @@ const followFromBox = (start, end) => {
       const placed = resolveItem(stillHere(target), value.tracks || [], frame);
       itemId = target.id;
       next.items = value.items.map((item) => (item.id === target.id
-        ? { ...stillHere(item), points: item.points.map((point, index) => (index === 0 ? linkTo(track, placed.points[0], frame) : point)) } : item));
+        ? { ...stillHere(item), points: item.points.map((point, index) => (index !== 0 ? point
+          : BODY_KINDS.has(item.kind) ? bodyLink(track) : linkTo(track, placed.points[0], frame))) } : item));
     } else {
       const ring = newItem("ring", [{ track: track.id, dx: 0, dy: 0 }], {
         from: currentTime(), to: total(), style: toolStyle.ring, geometry: ringGeometry(Math.max(0.008, (x1 - x0) * 0.75), aspect()),
@@ -3129,7 +3143,10 @@ const endGesture = () => {
       }
       // Ring, spotlight, arrow and line ends dropped on a followed player's feet follow that player.
       // A measure's ends dropped on followed players' feet follow them, so its distance updates as they move.
-      const points = ["freehand", "shape"].includes(draft.kind) ? draft.points : draft.points.map(snapPoint);
+      // A vignette or magnifier started on a followed player sits over their whole body and follows them.
+      const onPlayer = BODY_KINDS.has(draft.kind) && playerAt(draft.points[0]);
+      const points = onPlayer ? [bodyLink(onPlayer)]
+        : ["freehand", "shape"].includes(draft.kind) ? draft.points : draft.points.map(snapPoint);
       const item = placeNew(newItem(draft.kind, points, { from: draft.show.from, to: draft.show.to, style: draft.style, geometry: draft.geometry }));
       if (isFlat(item)) item.at = frameNow();
       doc.add(item);
@@ -3221,6 +3238,19 @@ function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
   }
   if (type === "handle" && (index === "r" || index === "h" || index === "rot")) {
     doc.replace({ ...original, geometry: preview.geometry });
+    return;
+  }
+  if (BODY_KINDS.has(original.kind)) {
+    // A vignette or magnifier that follows a player keeps following: a drag moves it over them (the player's box
+    // is not touched). One dropped on a followed player starts following them, where it was dropped.
+    const [dx, dy] = [preview.points[0][0] - base.points[0][0], preview.points[0][1] - base.points[0][1]];
+    const point = original.points[0];
+    const dropped = !isLinked(point) && playerAt(pointerAt || preview.points[0]);
+    const next = isLinked(point)
+      ? { ...point, dx: Math.round((point.dx + dx) * 1e5) / 1e5, dy: Math.round((point.dy + dy) * 1e5) / 1e5 }
+      : dropped ? linkTo(dropped, preview.points[0], frameNow(), "body") : preview.points[0];
+    doc.replace({ ...original, points: [next] });
+    if (dropped) trackStatus(`It now follows ${playerName(dropped)}. Drag it to change where it sits on them; Stop following keeps it where it is.`);
     return;
   }
   if (type === "handle") {

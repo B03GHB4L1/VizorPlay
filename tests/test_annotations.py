@@ -226,6 +226,19 @@ class DocumentTests(unittest.TestCase):
             annotations.clean_document({**document({**offside, "points": [{"track": "t1", "dx": 0, "dy": 0}]}),
                                         "tracks": []}, duration=2, frames=50)
 
+    def test_a_vignette_or_magnifier_can_follow_the_middle_of_a_player(self):
+        track = {"id": "t1", "keyframes": {"0": [0.3, 0.8, 0.05, 0.2]}, "from": 0, "boxes": []}
+        for kind, style in (("vignette", {"fill": "#000000", "fillOpacity": 0.6, "softness": 0.5}),
+                            ("magnifier", {"stroke": "#ffffff", "width": 4, "zoom": 2})):
+            item = {"id": kind, "kind": kind, "points": [{"track": "t1", "dx": 0.01, "dy": -0.02, "on": "body"}],
+                    "style": style, "show": {"from": 0, "to": 1}, "geometry": {"rx": 0.05, "ry": 0.09}}
+            with self.subTest(kind=kind):
+                cleaned = annotations.clean_document({**document(item), "tracks": [track]}, duration=2, frames=50)
+                self.assertEqual(cleaned["items"][0]["points"][0], {"track": "t1", "dx": 0.01, "dy": -0.02, "on": "body"})
+                for bad in ({"track": "t1", "dx": 0, "dy": 0, "on": "head"}, {"track": "t1", "dx": 0, "dy": 0, "at": "body"}):
+                    with self.assertRaises(ValueError):
+                        annotations.clean_document({**document({**item, "points": [bad]}), "tracks": [track]}, duration=2, frames=50)
+
     def test_a_measure_can_follow_players(self):
         # Its ends dropped on followed players' feet are links; the distance is read again on every frame.
         track = {"id": "t1", "keyframes": {"0": [0.3, 0.8, 0.05, 0.2]}, "from": 0, "boxes": []}

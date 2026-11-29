@@ -3,7 +3,8 @@
 // A track: {id, label?, keyframes: {"<frame>": [footX, footY, w, h]}, from, boxes: [row | null]}
 // where a row is [footX, footY, w, h, confidence, state] for frame `from + index`
 // (states: 0 tracked, 1 keyframe, 2 review, 3 lost; see app/telestration/segments.py).
-// A drawing point is fixed [x, y] or linked {track, dx, dy}: an offset from the player's feet.
+// A drawing point is fixed [x, y] or linked {track, dx, dy}: an offset from the player's feet, or, with on: "body",
+// from the middle of their box (a vignette or magnifier stays on the whole player as they grow or shrink on screen).
 
 export const TRACKED = 0;
 export const KEYFRAME = 1;
@@ -45,7 +46,8 @@ export const resolvePoint = (point, tracks, frame) => {
   if (!isLinked(point)) return point;
   const track = trackMap(tracks).get(point.track);
   const at = track && boxAt(track, frame);
-  return at ? [at.box[0] + point.dx, at.box[1] + point.dy] : [0.5 + point.dx, 0.5 + point.dy];
+  if (!at) return [0.5 + point.dx, 0.5 + point.dy];
+  return [at.box[0] + point.dx, at.box[1] - (point.on === "body" ? at.box[3] / 2 : 0) + point.dy];
 };
 
 /** The item with every linked point placed for `frame` (the same item when nothing is linked). */
@@ -55,11 +57,18 @@ export const resolveItem = (item, tracks, frame) => {
   return { ...item, points: item.points.map((point) => resolvePoint(point, map, frame)) };
 };
 
-/** The link from a fixed point to a player's feet on `frame`. */
-export const linkTo = (track, point, frame) => {
+/** The link from a fixed point to a player's feet on `frame` (on "body": to the middle of their box). */
+export const linkTo = (track, point, frame, on) => {
   const at = boxAt(track, frame);
+  if (on === "body") return { track: track.id, dx: round(point[0] - at.box[0]), dy: round(point[1] - (at.box[1] - at.box[3] / 2)), on };
   return { track: track.id, dx: round(point[0] - at.box[0]), dy: round(point[1] - at.box[1]) };
 };
+
+/** Kinds that sit over a whole player when they follow one: their centre links to the middle of the player's box. */
+export const BODY_KINDS = new Set(["vignette", "magnifier"]);
+
+/** A link to the middle of the player's box. */
+export const bodyLink = (track) => ({ track: track.id, dx: 0, dy: 0, on: "body" });
 
 export const newTrack = (frame, box, label = "") => ({
   id: newTrackId(), ...(label ? { label } : {}), keyframes: { [String(frame)]: box.map(round) }, from: frame, boxes: [],
