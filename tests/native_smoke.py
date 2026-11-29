@@ -221,7 +221,9 @@ def main():
                     if not (launch == 0 and args.upgrade_from):
                         # The predecessor build may predate the wordmark; check it only on this build.
                         assert driver.execute_script("const img = document.querySelector('.cm-logo img'); return !!img && img.complete && img.naturalWidth > 0 && img.src.endsWith('/assets/brand/vizorplay-wordmark.svg')")
-                    assert "Version 1.0" in driver.find_element(By.CSS_SELECTOR, 'footer').text
+                    footer = driver.find_element(By.CSS_SELECTOR, 'footer').text
+                    # The predecessor's footer predates the full version number.
+                    assert ("Version " in footer) if launch == 0 and args.upgrade_from else ("Version 1.0.1" in footer), footer
                     if launch == 0:
                         stage(evidence, "create and seed isolated project")
                         previous_url = driver.current_url

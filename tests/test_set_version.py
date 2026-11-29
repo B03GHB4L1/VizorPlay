@@ -17,6 +17,8 @@ class VersionTests(unittest.TestCase):
         self.assertIn(f'CURRENT_VERSION = "{version}"', (ROOT / "packaging/update_check.py").read_text(encoding="utf-8"))
         self.assertIn(f'"version": "{version}"', (ROOT / "packaging/clipmaker_api_server.py").read_text(encoding="utf-8"))
         self.assertIn(f"refs/tags/v{version}'", (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+        for page in ("index", "filters", "analysis", "annotate", "code"):
+            self.assertIn(f"<span>Version {version}</span>", (ROOT / f"ui/{page}.html").read_text(encoding="utf-8"), page)
         notes = ROOT / "docs/release-notes" / f"v{version}.md"
         self.assertTrue(notes.is_file(), f"{notes.name} is missing")
 

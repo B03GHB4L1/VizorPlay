@@ -21,7 +21,7 @@ class SharedUiTests(unittest.TestCase):
             # The brand panel shows the wordmark; the button's label names it.
             self.assertIn('<span class="cm-logo" aria-hidden="true"><img src="assets/brand/vizorplay-wordmark.svg" alt=""', source)
             self.assertIn('<link rel="icon" href="assets/brand/vizorplay-mark.svg" type="image/svg+xml" />', source)
-            self.assertIn('<span>VizorPlay</span><span>Version 1.0</span>', source)
+            self.assertIn('<span>VizorPlay</span><span>Version 1.0.1</span>', source)
             self.assertNotIn("ClipMaker", source)
             self.assertNotIn("<sup>", source)
             title = re.search(r"<title>(.*?)</title>", source).group(1)
@@ -301,7 +301,7 @@ class SharedUiTests(unittest.TestCase):
         for name in ("index.html", "filters.html", "analysis.html", "annotate.html"):
             source = (UI / name).read_text(encoding="utf-8")
             self.assertIn('class="app-footer"', source)
-            self.assertIn("Version 1.0", source)
+            self.assertIn("Version 1.0.1", source)
             versions.append(re.findall(r'href="((?:styles|compact|design)\.css\?v=\d+)"', source))
         for other in versions[1:]:
             self.assertEqual(versions[0], other)
