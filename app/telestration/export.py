@@ -347,8 +347,11 @@ def has_audio(ffmpeg: str, video: Path) -> bool:
 def write_audio(ffmpeg: str, video: Path, record: dict[str, Any], freezes: list[dict[str, Any]], target: Path,
                 cancel: threading.Event | None = None, parts: list[dict[str, int]] | None = None) -> None:
     """The clip's sound as a WAV file: its parts in order, with silence inserted under every freeze."""
+    import video_encoder as encoders
+
     raw = target.with_suffix(".pcm")
-    command = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(video), "-vn",
+    command = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(video),
+               *encoders.sound_map(ffmpeg, video), "-vn",
                "-ac", str(AUDIO_CHANNELS), "-ar", str(AUDIO_RATE), "-f", "s16le", str(raw)]
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
                             timeout=600, creationflags=_flags())

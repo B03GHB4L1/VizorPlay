@@ -1473,11 +1473,13 @@ def render_preview_clip(
     output_dir.mkdir(parents=True, exist_ok=True)
     output = output_dir / f"preview-{uuid.uuid4().hex[:12]}.mp4"
 
+    sound = encoders.sound_map(ffmpeg, source)
+
     def run(chosen: str) -> subprocess.CompletedProcess:
         before, video = encoders.video_args(chosen, ffmpeg, crf, encoder_preset)
         command = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-nostdin", *before,
                    "-ss", str(start), "-i", str(source), "-t", str(duration),
-                   "-map", "0:v:0", "-map", "0:a:0?", *video, "-c:a", "aac", "-b:a", audio_bitrate,
+                   "-map", "0:v:0", *sound, *video, "-c:a", "aac", "-b:a", audio_bitrate,
                    "-movflags", "+faststart", str(output)]
         return subprocess.run(command, capture_output=True, text=True, timeout=180)
 
