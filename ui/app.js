@@ -1,4 +1,3 @@
-import * as THREE from "./vendor/three.module.js";
 import { saveProject, flushProject, newProject, rememberProject, projectRequest, beginProjectOperation, deleteButton } from "./projects.js";
 
 const body = document.body;
@@ -53,50 +52,168 @@ const setEngineState = (label, connected) => {
 
 // Every column of the event CSV (the API sends {columns, rows, periods}); the table
 // scrolls sideways with the match clock pinned on the left.
-const renderEvents = (
-  table,
-  eventBody = document.querySelector("[data-event-body]"),
-  eventHead = document.querySelector("[data-event-head]"),
-) => {
-  const columns = Array.isArray(table?.columns) ? table.columns : [];
-  const rows = Array.isArray(table?.rows) ? table.rows : [];
-  const minute = columns.indexOf("minute");
-  const second = columns.indexOf("second");
-  const typeColumn = columns.indexOf("type");
-  const headRow = document.createElement("tr");
-  ["Time", ...columns].forEach((name) => {
-    const cell = document.createElement("th");
-    cell.scope = "col";
-    cell.textContent = name;
-    headRow.appendChild(cell);
-  });
-  eventHead.replaceChildren(...(columns.length ? [headRow] : []));
-  eventBody.replaceChildren(
-    ...rows.map((values, index) => {
-      const row = document.createElement("tr");
-      row.dataset.period = String(table.periods?.[index] ?? "");
-      const clock = (column) => String(Number(values[column] || 0)).padStart(2, "0");
-      const time = minute >= 0 ? `${clock(minute)}:${second >= 0 ? clock(second) : "00"}` : "—";
-      [time, ...values].forEach((value, column) => {
-        const cell = document.createElement(column === 0 ? "th" : "td");
-        if (column === 0) cell.scope = "row";
-        if (column - 1 === typeColumn && value) {
-          const pill = document.createElement("span");
-          pill.className = "event-pill";
-          pill.textContent = String(value);
-          cell.appendChild(pill);
-        } else if (value === true) {
-          cell.textContent = "✓";
-          cell.className = "event-flag";
-        } else if (value !== null && value !== false) {
-          cell.textContent = String(value);
-        }
-        row.appendChild(cell);
+// A full match is ~2,000 events by ~90 columns (about 170,000 cells) and every clock cell is
+// sticky: building and painting them all took 1-3 s and was redone on each visit to Intake.
+// So only the rows in view, plus a few either side, are in the page; empty rows above and below
+// keep the scroll bar true. One invisible zero-height row holds the longest value of each column
+// so the columns stay as wide as the full table and do not jump while scrolling.
+const ROW_SPARE = 12;
+const shownValue = (value) => (value === true ? "✓" : value === null || value === false || value === undefined ? "" : String(value));
+class EventTable {
+  constructor(body, head) {
+    this.body = body;
+    this.head = head;
+    this.scroller = body.closest(".event-table-wrap");
+    this.rowHeight = 38; // styles.css; corrected from a drawn row
+    this.scroller.addEventListener("scroll", () => this.schedule(), { passive: true });
+    new ResizeObserver(() => this.schedule()).observe(this.scroller);
+    this.set(null);
+  }
+
+  set(table) {
+    this.columns = Array.isArray(table?.columns) ? table.columns : [];
+    this.rows = Array.isArray(table?.rows) ? table.rows : [];
+    this.periods = Array.isArray(table?.periods) ? table.periods : [];
+    this.minute = this.columns.indexOf("minute");
+    this.second = this.columns.indexOf("second");
+    this.type = this.columns.indexOf("type");
+    this.texts = new Array(this.rows.length);
+    this.shown = this.rows.map((_, index) => index);
+    const headRow = document.createElement("tr");
+    ["Time", ...this.columns].forEach((name) => {
+      const cell = document.createElement("th");
+      cell.scope = "col";
+      cell.textContent = name;
+      headRow.appendChild(cell);
+    });
+    this.head.replaceChildren(...(this.columns.length ? [headRow] : []));
+    this.sizer = this.columns.length && this.rows.length ? this.sizerRow() : null;
+    this.redraw(true);
+  }
+
+  values(index) {
+    const values = this.rows[index] || [];
+    const clock = (column) => String(Number(values[column] || 0)).padStart(2, "0");
+    const time = this.minute >= 0 ? `${clock(this.minute)}:${this.second >= 0 ? clock(this.second) : "00"}` : "—";
+    return [time, ...values];
+  }
+
+  // A row's cells as shown, kept apart so a search never matches across two cells.
+  text(index) {
+    if (this.texts[index] === undefined) this.texts[index] = this.values(index).map(shownValue).join("\u0001").toLowerCase();
+    return this.texts[index];
+  }
+
+  // Returns how many rows match.
+  filter(query, period) {
+    const wanted = query.trim().toLowerCase();
+    this.shown = [];
+    for (let index = 0; index < this.rows.length; index += 1) {
+      if ((period === "all" || String(this.periods[index] ?? "") === period) && (!wanted || this.text(index).includes(wanted))) {
+        this.shown.push(index);
+      }
+    }
+    this.redraw(true);
+    return this.shown.length;
+  }
+
+  cell(value, column, tag) {
+    const cell = document.createElement(tag);
+    if (column - 1 === this.type && value) {
+      const pill = document.createElement("span");
+      pill.className = "event-pill";
+      pill.textContent = String(value);
+      cell.appendChild(pill);
+    } else if (value === true) {
+      cell.textContent = "✓";
+      cell.className = "event-flag";
+    } else {
+      cell.textContent = shownValue(value);
+    }
+    return cell;
+  }
+
+  row(index) {
+    const row = document.createElement("tr");
+    row.dataset.period = String(this.periods[index] ?? "");
+    this.values(index).forEach((value, column) => {
+      const cell = this.cell(value, column, column === 0 ? "th" : "td");
+      if (column === 0) cell.scope = "row";
+      row.appendChild(cell);
+    });
+    return row;
+  }
+
+  sizerRow() {
+    const widest = this.values(0).map(() => "");
+    for (let index = 0; index < this.rows.length; index += 1) {
+      this.values(index).forEach((value, column) => {
+        const shown = shownValue(value);
+        if (shown.length > widest[column].length) widest[column] = value === true ? true : shown;
       });
-      return row;
-    }),
-  );
+    }
+    const row = document.createElement("tr");
+    row.className = "event-sizer";
+    row.setAttribute("aria-hidden", "true");
+    widest.forEach((value, column) => row.appendChild(this.cell(value, column, "td")));
+    return row;
+  }
+
+  spacer(height) {
+    const row = document.createElement("tr");
+    row.className = "event-spacer";
+    row.setAttribute("aria-hidden", "true");
+    const cell = document.createElement("td");
+    cell.colSpan = this.columns.length + 1;
+    cell.style.height = `${height}px`;
+    row.appendChild(cell);
+    return row;
+  }
+
+  schedule() {
+    if (this.pending) return;
+    this.pending = requestAnimationFrame(() => { this.pending = 0; this.draw(); });
+  }
+
+  redraw(toTop) {
+    if (toTop) this.scroller.scrollTop = 0;
+    this.drawn = null;
+    this.draw();
+  }
+
+  draw() {
+    const view = this.scroller.clientHeight;
+    if (!this.shown.length || !view) {
+      // Nothing matches, or the section is closed: no rows in the page.
+      if (this.drawn !== "empty") this.body.replaceChildren();
+      this.drawn = "empty";
+      return;
+    }
+    const top = Math.max(0, this.scroller.scrollTop - this.head.offsetHeight);
+    const first = Math.max(0, Math.floor(top / this.rowHeight) - ROW_SPARE);
+    const last = Math.min(this.shown.length, Math.ceil((top + view) / this.rowHeight) + ROW_SPARE);
+    if (this.drawn && this.drawn.first === first && this.drawn.last === last) return;
+    const parts = [this.sizer];
+    if (first > 0) parts.push(this.spacer(first * this.rowHeight));
+    for (let position = first; position < last; position += 1) parts.push(this.row(this.shown[position]));
+    if (last < this.shown.length) parts.push(this.spacer((this.shown.length - last) * this.rowHeight));
+    this.body.replaceChildren(...parts);
+    this.drawn = { first, last };
+    const measured = parts[first > 0 ? 2 : 1].getBoundingClientRect().height;
+    if (measured > 0 && Math.abs(measured - this.rowHeight) > 0.5) {
+      this.rowHeight = measured;
+      this.redraw(false);
+    }
+  }
+}
+
+const intakeTable = new EventTable(document.querySelector("[data-event-body]"), document.querySelector("[data-event-head]"));
+const eventBrowser = document.querySelector(".event-browser");
+const showEvents = (table) => {
+  intakeTable.set(table);
+  filterEvents();
 };
+eventBrowser.addEventListener("toggle", () => intakeTable.schedule());
 
 const shortTeamName = (name = "") =>
   name
@@ -225,7 +342,7 @@ const renderMatch = (match) => {
   document.querySelector("[data-row-count]").textContent = `${count} rows`;
   document.querySelector(".ticket-foot span:last-child").textContent = match.csv_path ? "Data saved locally" : "No match loaded";
   document.querySelector(".event-footer span").textContent = match.csv_path ? `${count} saved rows` : "No event data";
-  if (match.events) renderEvents(match.events);
+  if (match.events) showEvents(match.events);
   if (match.markers) {
     document
       .querySelectorAll(".period-selector [data-period]")
@@ -452,7 +569,7 @@ let videoUrl;
 // Where to put the playhead once a reloaded period video is ready.
 let pendingSeek = null;
 
-const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow }, save = true) => {
+const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow, playback }, save = true) => {
   if (videoUrl?.startsWith("blob:")) URL.revokeObjectURL(videoUrl);
   videoUrl = url;
   matchVideo.src = videoUrl;
@@ -472,7 +589,10 @@ const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow }, sav
     activeMatch.video_path = path || "";
   }
   if (save) persistIntake();
-  showToast("Footage is used where it is. It is not copied and never leaves this device.");
+  // On a Mac, formats its player cannot open are converted a few seconds at a time as they play.
+  showToast(playback === "hls"
+    ? "Footage is used where it is and never leaves this device. This format is converted for the Mac player as it plays."
+    : "Footage is used where it is. It is not copied and never leaves this device.");
 };
 
 // A video saved from a web stream in thousands of pieces takes the player many seconds to
@@ -710,7 +830,7 @@ const persistIntake = () => {
 
 const openProject = async (project) => {
   clearFootage();
-  renderEvents(null);
+  showEvents(null);
   document.querySelector("[data-event-search]").value = "";
   document.querySelector("[data-period-filter]").value = "all";
   document.querySelector(".event-footer span").textContent = "No event data";
@@ -725,7 +845,7 @@ const openProject = async (project) => {
   if (project.csv_path) {
     try {
       const result = await apiRequest("/api/events", { method: "POST", body: JSON.stringify({ csv_path: project.csv_path }) });
-      renderEvents(result.events);
+      showEvents(result.events);
       document.querySelector(".event-footer span").textContent = `${result.event_count.toLocaleString()} saved rows`;
       if (Number.isInteger(result.home_score) && Number.isInteger(result.away_score)
           && (result.home_score !== Number(project.home_score || 0) || result.away_score !== Number(project.away_score || 0))) {
@@ -1142,17 +1262,7 @@ document
   });
 
 const filterEvents = () => {
-  const query = document
-    .querySelector("[data-event-search]")
-    .value.trim()
-    .toLowerCase();
-  const period = document.querySelector("[data-period-filter]").value;
-  document.querySelectorAll("[data-event-body] tr").forEach((row) => {
-    row.hidden = !(
-      (period === "all" || row.dataset.period === period) &&
-      row.textContent.toLowerCase().includes(query)
-    );
-  });
+  intakeTable.filter(document.querySelector("[data-event-search]").value, document.querySelector("[data-period-filter]").value);
 };
 document
   .querySelector("[data-event-search]")
@@ -1162,23 +1272,11 @@ document
   .addEventListener("change", filterEvents);
 
 const eventDialog = document.querySelector("[data-event-dialog]");
-const fullEventBody = document.querySelector("[data-full-event-body]");
+const fullTable = new EventTable(document.querySelector("[data-full-event-body]"), document.querySelector("[data-full-event-head]"));
 const filterFullEvents = () => {
-  const query = document
-    .querySelector("[data-full-event-search]")
-    .value.trim()
-    .toLowerCase();
-  const period = document.querySelector("[data-full-period-filter]").value;
-  let visible = 0;
-  fullEventBody.querySelectorAll("tr").forEach((row) => {
-    row.hidden = !(
-      (period === "all" || row.dataset.period === period) &&
-      row.textContent.toLowerCase().includes(query)
-    );
-    if (!row.hidden) visible += 1;
-  });
-  document.querySelector("[data-full-row-count]").textContent =
-    `${visible.toLocaleString()} rows shown`;
+  const visible = fullTable.filter(document.querySelector("[data-full-event-search]").value,
+    document.querySelector("[data-full-period-filter]").value);
+  document.querySelector("[data-full-row-count]").textContent = `${visible.toLocaleString()} rows shown`;
 };
 
 document
@@ -1193,13 +1291,13 @@ document
       `${activeMatch.home_team} vs ${activeMatch.away_team}`;
     document.querySelector("[data-full-row-count]").textContent =
       "Loading events…";
-    fullEventBody.replaceChildren();
+    fullTable.set(null);
     try {
       const result = await apiRequest("/api/events", {
         method: "POST",
         body: JSON.stringify({ csv_path: activeMatch.csv_path }),
       });
-      renderEvents(result.events, fullEventBody, document.querySelector("[data-full-event-head]"));
+      fullTable.set(result.events);
       filterFullEvents();
       if (result.truncated) showToast("Showing the first 5,000 events");
     } catch (error) {
@@ -1225,13 +1323,34 @@ eventDialog.addEventListener("click", (event) => {
 
 const heroBall = document.querySelector("[data-hero-ball]");
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+// Apple silicon Macs (an Apple GPU behind the webview) keep the supplied still picture of the
+// ball until this Mac has drawn the app smoothly for a while (ui/perf.js): the live 3D version
+// made the interface lag on fanless MacBook Airs. Only Apple hardware reports an Apple GPU.
+const usesAppleGpu = () => {
+  try {
+    if (!/Mac/i.test(navigator.platform || "")) return false;
+    const gl = document.createElement("canvas").getContext("webgl");
+    const info = gl?.getExtension("WEBGL_debug_renderer_info");
+    const name = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : "";
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+    return /Apple/i.test(name) && !/Intel|AMD|Radeon/i.test(name);
+  } catch {
+    return false;
+  }
+};
 const initializeBall = async () => {
   // The supplied still is also the low-cost, accessible reduced-motion view.
   if (reducedMotion.matches) return;
+  await window.vizorEffects?.ready;
+  const effects = window.vizorEffects;
+  if (effects && effects.mode() === "reduced") return;
+  if (usesAppleGpu() && !effects?.liveBall()) return;
   let renderer;
   let environment;
   try {
-    const [{ GLTFLoader }, { RoomEnvironment }] = await Promise.all([
+    // three.js (about 2 MB) loads only when the live ball is drawn, after the page is up.
+    const [THREE, { GLTFLoader }, { RoomEnvironment }] = await Promise.all([
+      import("./vendor/three.module.js"),
       import("./vendor/loaders/GLTFLoader.js"),
       import("./vendor/environments/RoomEnvironment.js"),
     ]);
@@ -1290,6 +1409,15 @@ const initializeBall = async () => {
       heroBall.classList.remove("model-ready");
       renderer.setAnimationLoop(null);
     });
+    // Effects reduced while the page is open: back to the still picture.
+    window.addEventListener("vizorplay-effects", (event) => {
+      if (event.detail?.mode !== "reduced") return;
+      renderer.setAnimationLoop(null);
+      heroBall.classList.remove("model-ready");
+      renderer.domElement.remove();
+      renderer.dispose();
+      environment?.dispose();
+    });
   } catch (error) {
     renderer?.dispose();
     environment?.dispose();
@@ -1298,7 +1426,7 @@ const initializeBall = async () => {
 };
 renderMatch({ home_team: "", away_team: "", event_count: 0, markers: {} });
 renderHistory([]);
-renderEvents(null);
+showEvents(null);
 document.querySelector(".event-footer span").textContent = "No event data";
 document.querySelector(".ticket-meta span:first-child").textContent = "No match loaded";
 document.querySelector(".ticket-meta span:last-child").textContent = "";

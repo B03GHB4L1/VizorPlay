@@ -39,3 +39,90 @@ test("a new shape keeps which shape it is, and draws in by default like a zone",
   assert.equal(item.style.fill, "#ffffff");
   assert.equal(newItem("shape", [[0.1, 0.1], [0.3, 0.4]], { from: 0, to: 2 }).geometry.shape, "rect");
 });
+
+// Turning a drawn shape: a handle above it, an angle kept in its geometry, drawn and hit as turned.
+import { angleFor, handlesFor as shapeHandles, hitTest as shapeHit, rotationHandle, shapePolygon } from "../ui/annotate/shapes.js";
+import { dragHandle as dragShapeHandle, newItem as newShape } from "../ui/annotate/document.js";
+
+test("a shape's turn handle sits above its box and turning moves its corners", () => {
+  const rect = newShape("shape", [[0.2, 0.3], [0.6, 0.5]], { from: 0, to: 2, geometry: { shape: "rect" } });
+  const [w, h] = [1600, 900];
+  const handle = shapeHandles(rect, w / h).find(({ index }) => index === "rot");
+  assert.ok(handle, "a shape has a turn handle");
+  assert.ok(handle.point[1] < 0.3, "above the top edge");
+  assert.ok(Math.abs(handle.point[0] - 0.4) < 1e-9, "over the middle");
+  // Drag the handle out to the right of the middle: a quarter turn clockwise.
+  const turned = dragShapeHandle(rect, "rot", [0.4 + 0.2, 0.4], w / h);
+  assert.equal(turned.geometry.angle, 90);
+  assert.equal(rect.geometry.angle, undefined, "the original is not changed");
+  const flat = shapePolygon(rect, [[0.2 * w, 0.3 * h], [0.6 * w, 0.5 * h]]);
+  const quarter = shapePolygon(turned, [[0.2 * w, 0.3 * h], [0.6 * w, 0.5 * h]]);
+  const extent = (points, axis) => Math.max(...points.map((p) => p[axis])) - Math.min(...points.map((p) => p[axis]));
+  assert.ok(Math.abs(extent(flat, 0) - extent(quarter, 1)) < 1e-6, "its width becomes its height");
+  assert.ok(Math.abs(extent(flat, 1) - extent(quarter, 0)) < 1e-6, "and its height its width");
+  // A point that is inside the box only after the turn is hit.
+  const [cx, cy] = [0.4 * w, 0.4 * h];
+  const inside = [cx, cy - extent(flat, 0) / 2 + 10];
+  assert.ok(!shapeHit(rect, inside[0], inside[1], w, h, 0));
+  assert.ok(shapeHit(turned, inside[0], inside[1], w, h, 0));
+  // The handle follows the turn; dragging it back to straight removes the angle.
+  const after = rotationHandle(turned, w / h);
+  assert.ok(after[0] > 0.45 && Math.abs(after[1] - 0.4) < 1e-9, "now out to the right of the middle");
+  assert.equal(angleFor(turned, [0.4, 0.1], w / h), 0);
+  assert.equal(dragShapeHandle(turned, "rot", [0.4, 0.1], w / h).geometry.angle, undefined);
+});
+
+// ---- Vignette and magnifier ----
+import { OVAL_KINDS, drawItem, handlesFor, lensSpecs } from "../ui/annotate/shapes.js";
+import { animation } from "../ui/annotate/timeline.js";
+import { roundGeometry, tallGeometry } from "../ui/annotate/document.js";
+
+const lens = (kind, extra = {}) => newItem(kind, [[0.5, 0.5]], { from: 0, to: 2, geometry: kind === "magnifier" ? roundGeometry(0.06, 16 / 9) : tallGeometry(0.1, 16 / 9), ...extra });
+
+test("a lens is a circle on screen and a vignette is a taller oval", () => {
+  const round = roundGeometry(0.06, 16 / 9);
+  assert.ok(Math.abs(round.rx * 1600 - round.ry * 900) < 2, "equal pixels across both ways");
+  const tall = tallGeometry(0.1, 16 / 9);
+  assert.ok(tall.ry * 900 > tall.rx * 1600);
+});
+
+test("both are ovals: hit inside, sized by the handle on the right", () => {
+  for (const kind of ["vignette", "magnifier"]) {
+    const item = lens(kind);
+    assert.ok(OVAL_KINDS.has(kind));
+    assert.ok(hitTest(item, 800, 450, 1600, 900));
+    assert.ok(!hitTest(item, 100, 100, 1600, 900));
+    const handle = handlesFor(item).find((entry) => entry.index === "r");
+    assert.ok(handle && Math.abs(handle.point[0] - (0.5 + item.geometry.rx)) < 1e-9);
+  }
+});
+
+test("a magnifier shows the video under it enlarged, a vignette needs no video", () => {
+  const calls = [];
+  const gradient = { addColorStop() {} };
+  const ctx = new Proxy({}, { get: (_, name) => (name === "createRadialGradient" ? () => gradient : (...args) => calls.push([name, args])), set: () => true });
+  const source = { videoWidth: 1600, videoHeight: 900 };
+  drawItem(ctx, lens("magnifier", { style: { zoom: 2 } }), 1600, 900, undefined, source);
+  const image = calls.find(([name]) => name === "drawImage");
+  assert.ok(image, "the picture under the lens is drawn");
+  const [, sx, sy, sw, sh, dx, dy, dw, dh] = image[1];
+  assert.ok(Math.abs(sw * 2 - dw) < 1e-6 && Math.abs(sh * 2 - dh) < 1e-6, "twice as large as the part it reads");
+  assert.ok(Math.abs(sx + sw / 2 - 800) < 1e-6 && Math.abs(dx + dw / 2 - 800) < 1e-6, "about the same centre");
+  calls.length = 0;
+  drawItem(ctx, lens("magnifier"), 1600, 900);
+  assert.ok(!calls.some(([name]) => name === "drawImage"), "without video only the rim is drawn");
+  calls.length = 0;
+  drawItem(ctx, lens("vignette"), 1600, 900);
+  assert.ok(calls.some(([name]) => name === "fillRect") && !calls.some(([name]) => name === "drawImage"));
+});
+
+test("the engine is told where each visible magnifier is, in output pixels", () => {
+  const item = lens("magnifier", { style: { zoom: 3 } });
+  const state = animation(item, 1);
+  const [spec] = lensSpecs([item, state, lens("vignette"), animation(lens("vignette"), 1)], 1600, 900);
+  assert.equal(spec.length, 6);
+  assert.deepEqual([spec[0], spec[1]], [800, 450]);
+  assert.equal(spec[4], 3);
+  assert.equal(spec[5], 1);
+  assert.deepEqual(lensSpecs([item, null], 1600, 900), [], "not shown: no lens");
+});

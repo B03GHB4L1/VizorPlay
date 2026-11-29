@@ -4,6 +4,8 @@
 
 export const PULSE_SECONDS = 1.2;
 export const SLIDE_DISTANCE = 0.04;
+export const BOUNCE_HEIGHT = 0.03;
+export const BLINK_LOW = 0.25;
 export const DEFAULT_ANIM_SECONDS = 0.5;
 const EPS = 1e-6;
 
@@ -72,10 +74,28 @@ export const animation = (item, t) => {
       break;
     case "grow": state.scale = coming; break;
     case "slide": state.offsetY = (1 - coming) * SLIDE_DISTANCE; state.alpha *= coming; break;
+    case "pop": {
+      // Overshoots its size, then settles back: an ease-out-back curve on the raw progress.
+      const raw = seconds > 0 ? clamp((t - show.from) / seconds, 0, 1) : 1;
+      state.scale = 1 + 2.70158 * (raw - 1) ** 3 + 1.70158 * (raw - 1) ** 2;
+      state.alpha *= Math.min(1, raw * 4);
+      break;
+    }
     default: break;
   }
-  if ((show.animateOut || "none") === "fade") state.alpha *= progress(show.to - t);
-  if (show.pulse) state.pulse = ((((t - show.from) % PULSE_SECONDS) + PULSE_SECONDS) % PULSE_SECONDS) / PULSE_SECONDS;
+  const going = show.animateOut || "none";
+  if (going === "fade") state.alpha *= progress(show.to - t);
+  else if (going === "shrink") state.scale *= progress(show.to - t);
+  else if (going === "slide") {
+    const leaving = progress(show.to - t);
+    state.offsetY += (1 - leaving) * SLIDE_DISTANCE;
+    state.alpha *= leaving;
+  }
+  const loopSeconds = show.loopSeconds || PULSE_SECONDS;
+  const phase = ((((t - show.from) % loopSeconds) + loopSeconds) % loopSeconds) / loopSeconds;
+  if (show.pulse) state.pulse = phase;
+  if (show.loop === "blink") state.alpha *= BLINK_LOW + (1 - BLINK_LOW) * (0.5 + 0.5 * Math.cos(2 * Math.PI * phase));
+  else if (show.loop === "bounce") state.offsetY -= BOUNCE_HEIGHT * Math.abs(Math.sin(Math.PI * phase));
   return state;
 };
 
@@ -83,10 +103,29 @@ export const animation = (item, t) => {
 // Changing freezes. Drawing times are output seconds, so a freeze change moves
 // every time after it; drawings stay on the same picture.
 // ---------------------------------------------------------------------------
-const retime = (value, items, map, total) => items.map((item) => ({
+const retime = (value, items, map, total) => items.map((item) => shiftMoves({
   ...item,
   show: { ...item.show, from: Math.round(clamp(map(item.show.from), 0, total) * 1000) / 1000, to: Math.round(clamp(map(item.show.to), 0, total) * 1000) / 1000 },
-}));
+}, item.show.from, map));
+
+/**
+ * A drawing on the video that glides (its moves count from its show-from time), after that time went from `oldFrom`
+ * to `item.show.from` and every output time t to `map(t)`: the glide keeps to the same moments, so it stays on its
+ * freeze frame. Keys pressed together (a freeze that shrank) keep the later place; keys at or before the new start go.
+ */
+export const shiftMoves = (item, oldFrom, map = (t) => t) => {
+  if (!item.moves?.length || item.on !== undefined) return item;
+  const moves = [];
+  for (const [seconds, x, y] of item.moves) {
+    const at = Math.round((map(oldFrom + seconds) - item.show.from) * 1000) / 1000;
+    if (at <= 0) continue;
+    if (moves.length && at <= moves[moves.length - 1][0]) moves[moves.length - 1] = [moves[moves.length - 1][0], x, y];
+    else moves.push([at, x, y]);
+  }
+  const next = { ...item, moves };
+  if (!moves.length) delete next.moves;
+  return next;
+};
 
 /** The document with the freeze on `frame` set to `seconds` (0 removes it). */
 export const setFreeze = (doc, clip, frame, seconds) => {

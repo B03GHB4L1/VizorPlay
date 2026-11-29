@@ -42,6 +42,8 @@ jobs:
       - run: node --check ui/analysis/tabs/tactical.js
       - run: node --check ui/annotate.js
       - run: node --check ui/code.js
+      - run: node --check ui/theme.js
+      - run: node --check ui/perf.js
       - run: node --test tests/projects.test.mjs
       - run: node --test tests/gif_animation.test.mjs
       - run: node --test tests/annotate.test.mjs
@@ -62,6 +64,7 @@ jobs:
       - run: node --test tests/picture_insert.test.mjs
       - run: node --test tests/speed_chart.test.mjs
       - run: node --test tests/sequence.test.mjs
+      - run: node --test tests/perf.test.mjs
       - run: python packaging/clipmaker_api_server.py --help
       - uses: ./.github/actions/ubuntu-mirror
       - run: python -m playwright install --with-deps chromium
@@ -72,6 +75,27 @@ jobs:
         with:
           name: browser-evidence-${{ runner.os }}
           path: build/browser-evidence/
+          if-no-files-found: ignore
+
+  mac-safari-playback:
+    # Every video format through the engine into Safari (same WebKit as the Mac app's player):
+    # each must play, seek, decode picture and decode sound. tests/macos_safari_playback.py
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: sudo safaridriver --enable
+      - run: python tests/macos_safari_playback.py --evidence build/safari-playback
+        timeout-minutes: 15
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: safari-playback-evidence
+          path: build/safari-playback/
           if-no-files-found: ignore
 
   packaged-backend:

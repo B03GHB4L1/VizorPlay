@@ -1999,3 +1999,71 @@ input:focus {
     animation: none;
   }
 }
+
+/* Event tables draw only the rows in view (app.js EventTable). The sizer row holds the longest
+   value of each column so widths stay put; it takes no height and is never seen. */
+.event-table-wrap :is(.event-sizer, .event-spacer) { visibility: hidden; }
+.event-table-wrap .event-sizer > * {
+  height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-top: 0;
+  border-bottom: 0;
+  line-height: 0;
+  visibility: hidden;
+}
+.event-table-wrap .event-sizer .event-pill { padding-top: 0; padding-bottom: 0; line-height: 0; }
+.event-table-wrap .event-spacer > td { padding: 0; border: 0; background: transparent; }
+
+/* Reduced effects (theme.js / perf.js): set only on computers measured to stutter, or chosen in
+   the performance report. Frosted glass is redrawn behind every change underneath it, so the
+   panels become plain; the opening screen fades instead of peeling. The system "reduce
+   transparency" setting removes the frosting too. */
+:root[data-effects="reduced"] *,
+:root[data-effects="reduced"] *::backdrop {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+@media (prefers-reduced-transparency: reduce) {
+  *,
+  *::backdrop {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+:root[data-effects="reduced"] .page-wipe {
+  transition: opacity 0.25s ease 0.1s, visibility 0s linear 0.35s;
+  will-change: auto;
+}
+:root[data-effects="reduced"] .is-loaded .page-wipe {
+  transform: none;
+  border-radius: 0;
+  opacity: 0;
+}
+.effects-switch[hidden] { display: none; }
+
+.perf-report {
+  width: min(760px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+  border-radius: 8px;
+  background: Canvas;
+  color: CanvasText;
+}
+.perf-report::backdrop { background: rgba(17, 19, 15, 0.45); }
+.perf-report form { display: grid; gap: 12px; padding: 16px 20px 18px; }
+.perf-report header, .perf-report footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.perf-report footer { justify-content: flex-end; }
+.perf-report h2 { margin: 0; font-size: 16px; }
+.perf-report p { margin: 0; font-size: 12px; opacity: 0.75; }
+.perf-report label { display: grid; gap: 6px; font-size: 12px; }
+.perf-report select, .perf-report button { min-height: 32px; padding: 0 10px; font: inherit; font-size: 12px; }
+.perf-report textarea {
+  width: 100%;
+  min-height: 220px;
+  font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre;
+  overflow: auto;
+  resize: vertical;
+}

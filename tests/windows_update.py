@@ -2,7 +2,7 @@
 
 The feed is served over HTTPS on 127.0.0.1 with a throwaway certificate
 authority trusted only on the disposable runner. The "update" is the tested
-installer itself, announced as 1.0.1 and signed with VizorPlay's updater key.
+installer itself, announced as the next patch version and signed with VizorPlay's updater key.
 The test proves, through the real footer button in the installed window:
 an update signed for different bytes is refused and the app keeps working;
 the genuine update is downloaded, verified and installed, VizorPlay reopens
@@ -33,6 +33,10 @@ from smoke_test import request
 from process_owner import wait_for_process_exit
 from native_smoke import ready_element, stage, wait_for_driver
 
+# The installed version is the app's own; the feed announces the next patch, so it is always newer.
+INSTALLED = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"]
+_major, _minor, _patch = map(int, INSTALLED.split("."))
+ANNOUNCED = f"{_major}.{_minor}.{_patch + 1}"
 OLD_TIME = 978307200  # 2001-01-01: the installer must replace files carrying this time.
 
 
@@ -76,7 +80,7 @@ def serve(directory, cert, key):
 
 
 def write_feed(directory, port, installer_name, signature):
-    feed = {"version": "1.0.1", "notes": "Acceptance-test update", "pub_date": "2026-11-14T00:00:00Z",
+    feed = {"version": ANNOUNCED, "notes": "Acceptance-test update", "pub_date": "2026-11-14T00:00:00Z",
             "platforms": {"windows-x86_64": {"signature": signature,
                                              "url": f"https://127.0.0.1:{port}/{installer_name}"}}}
     (directory / "latest.json").write_text(json.dumps(feed), encoding="utf-8")
@@ -110,7 +114,7 @@ def wait_until(condition, timeout, message):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--installer", required=True, type=Path, help="The tested NSIS installer (1.0.0)")
+    parser.add_argument("--installer", required=True, type=Path, help="The tested NSIS installer")
     parser.add_argument("--evidence", type=Path, default=ROOT / "build/update-evidence")
     args = parser.parse_args()
     if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
@@ -132,22 +136,22 @@ def main():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         root = Path(directory)
         try:
-            stage(evidence, "install the tested 1.0.0 package")
+            stage(evidence, f"install the tested {INSTALLED} package")
             destination = root / "installed"
             run([str(args.installer.resolve()), "/S", f"/D={destination}"])
             app = destination / "vizorplay.exe"
             assert app.is_file(), "Installer did not install vizorplay.exe"
             os.utime(app, (OLD_TIME, OLD_TIME))
 
-            stage(evidence, "serve a signed 1.0.1 feed over trusted local HTTPS")
+            stage(evidence, f"serve a signed {ANNOUNCED} feed over trusted local HTTPS")
             feed_dir = root / "feed"
             feed_dir.mkdir()
-            installer_name = "VizorPlay_1.0.1_x64-setup.exe"
+            installer_name = f"VizorPlay_{ANNOUNCED}_x64-setup.exe"
             shutil.copy2(args.installer, feed_dir / installer_name)
-            good_signature = sign(feed_dir / installer_name, "1.0.1")
+            good_signature = sign(feed_dir / installer_name, ANNOUNCED)
             other = root / "other-file.exe"
             other.write_bytes(b"not the installer")
-            bad_signature = sign(other, "1.0.1")
+            bad_signature = sign(other, ANNOUNCED)
             cert, key = make_certificate(root)
             server = serve(feed_dir, cert, key)
             feed_port = server.server_address[1]
@@ -184,9 +188,9 @@ def main():
             project_file = Path(projects_dir) / project["id"] / "project.json"
             saved = project_file.read_bytes()
 
-            stage(evidence, "the footer offers 1.0.1; an update signed for other bytes is refused")
+            stage(evidence, f"the footer offers {ANNOUNCED}; an update signed for other bytes is refused")
             update = request(base, "/api/update")["update"]
-            assert update["available"] and update["latest"] == "1.0.1" and update["install"] == "in-app", update
+            assert update["available"] and update["latest"] == ANNOUNCED and update["install"] == "in-app", update
             notice = "[data-update-notice]"
             ready_element(driver, wait, f"{notice} button").click()
             wait.until(lambda current: "did not install" in current.find_element(By.CSS_SELECTOR, notice).text)
@@ -225,7 +229,7 @@ def main():
             assert project_file.read_bytes() == saved, "Updating changed the saved project"
             result = {"status": "passed", "update_installed": True, "bad_signature_rejected": True,
                       "reopened_automatically": True, "project_preserved": True,
-                      "feed": "local HTTPS feed announcing 1.0.1, signed with the release updater key",
+                      "feed": f"local HTTPS feed announcing {ANNOUNCED}, signed with the release updater key",
                       "refusal_message": refusal}
         except BaseException:
             print(traceback.format_exc(), flush=True)

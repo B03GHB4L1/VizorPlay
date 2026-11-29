@@ -34,6 +34,37 @@ class HardwareEncodeError(RuntimeError):
     """A hardware encode failed; the caller should redo the work with x264."""
 
 
+_sound_cache: dict[tuple, Optional[str]] = {}
+
+
+def sound_map(ffmpeg: str, source: str | os.PathLike) -> list[str]:
+    """`-map` arguments for the sound track the player plays: the one marked default, else the first.
+
+    MKV files often hold several tracks (a silent or commentary track first, the main one flagged default);
+    "0:a:0" would export the first, so a clip the app plays with sound could export silent. Empty when the
+    file has no sound."""
+    from playback import parse_probe
+
+    path = os.path.abspath(str(source))
+    try:
+        stat = os.stat(path)
+        key: tuple = (path, stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        key = (path,)
+    with _lock:
+        if key in _sound_cache:
+            track = _sound_cache[key]
+            return ["-map", track] if track else []
+    result = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-i", path], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, errors="replace", timeout=60,
+                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    audio = parse_probe(result.stderr or "")["audio"]
+    track = f"0:{audio['index']}" if audio else None
+    with _lock:
+        _sound_cache[key] = track
+    return ["-map", track] if track else []
+
+
 def find_ffmpeg() -> str:
     """The FFmpeg every cut uses: the bundled, tested build first, then PATH.
 

@@ -1135,27 +1135,11 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
         audio_bitrate = str(config.get("audio_bitrate", "128k") or "128k")
         import video_encoder as _video_encoder
         encoder_state = {"name": _video_encoder.SOFTWARE}
-        audio_stream_cache = {}
         output_ext = str(config.get("output_format", ".mp4") or ".mp4").strip().lower()
         if output_ext not in {".mp4", ".mov", ".mkv"}:
             output_ext = ".mp4"
         if not output_ext.startswith("."):
             output_ext = f".{output_ext}"
-
-        def source_has_audio(ffmpeg_bin, src_path):
-            import re, subprocess
-            cache_key = os.path.abspath(str(src_path))
-            if cache_key in audio_stream_cache:
-                return audio_stream_cache[cache_key]
-            result = subprocess.run(
-                [ffmpeg_bin, "-hide_banner", "-i", src_path],
-                capture_output=True,
-                text=True,
-            )
-            output = (result.stdout or "") + (result.stderr or "")
-            has_audio = bool(re.search(r"Stream #\d+:\d+.*Audio:", output))
-            audio_stream_cache[cache_key] = has_audio
-            return has_audio
 
         def run_ffmpeg_cancellable(cmd, error_label):
             import subprocess, tempfile
@@ -1188,14 +1172,15 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
             encoder = encoder or encoder_state["name"]
             before_input, video_codec = _video_encoder.video_args(encoder, ffmpeg_bin, int(video_crf), encoder_preset)
             duration = max(0.0, end - start)
-            if source_has_audio(ffmpeg_bin, src_path):
+            sound = _video_encoder.sound_map(ffmpeg_bin, src_path)
+            if sound:
                 cmd = [
                     ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
                     *before_input,
                     "-ss", str(start),
                     "-i", src_path,
                     "-t", str(duration),
-                    "-map", "0:v:0", "-map", "0:a:0?",
+                    "-map", "0:v:0", *sound,
                     *video_codec,
                     "-c:a", "aac", "-b:a", audio_bitrate,
                     "-avoid_negative_ts", "make_zero",

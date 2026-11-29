@@ -47,6 +47,7 @@ hiddenimports = [
     "coding.to_events",
     "coding.templates",
     "live",
+    "playback",
     "live.recorder",
     "live.devices",
     "cv2",

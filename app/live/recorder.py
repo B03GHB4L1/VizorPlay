@@ -186,10 +186,28 @@ def read_playlist(part: Path) -> list[tuple[str, float]]:
     return out
 
 
+def settle_playlist(part: Path, tries: int = 20) -> None:
+    """After a part's FFmpeg has exited: put its last playlist in place if FFmpeg could not.
+    FFmpeg writes live.m3u8.tmp and renames it over live.m3u8; on Windows that rename fails while
+    anything is reading live.m3u8 (the page asks for the status several times a second), and a
+    failed last rename lost the part's final segment from the saved video."""
+    pending = part / "live.m3u8.tmp"
+    for _ in range(tries):
+        if not pending.exists():
+            return
+        try:
+            os.replace(pending, part / "live.m3u8")
+            return
+        except OSError:
+            time.sleep(0.05)  # being read this moment: try again
+
+
 def parts_of(folder: Path) -> list[Path]:
-    if not folder.is_dir():
+    # Saving deletes the folder once the video is joined, possibly while the page asks for the status.
+    try:
+        return sorted(path for path in folder.iterdir() if path.is_dir() and PART.match(path.name))
+    except OSError:
         return []
-    return sorted(path for path in folder.iterdir() if path.is_dir() and PART.match(path.name))
 
 
 def segments(folder: Path) -> list[dict[str, Any]]:
@@ -398,6 +416,7 @@ class Recording:
                         outcome = "transcode"
                         process.kill()
         process.wait()
+        settle_playlist(part)
         for pipe in (process.stdin, process.stderr):
             try:
                 pipe.close()

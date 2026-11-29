@@ -236,6 +236,8 @@ body.annotate-page { overflow-y: auto; height: auto; min-height: 100vh; }
   position: absolute; height: 6px; min-width: 4px; border-radius: 3px; background: #a9ada2; cursor: pointer;
 }
 .annotate-lane-drawing.is-selected { z-index: 2; height: 8px; background: var(--cm-ink); }
+.annotate-lane-marquee { position: absolute; z-index: 5; pointer-events: none; border: 1px dashed var(--cm-ink); background: rgba(111, 98, 168, 0.14); }
+.annotate-lane-drawing.is-selected { cursor: grab; }
 .annotate-lane-drawing .annotate-lane-grip { position: absolute; top: -5px; bottom: -5px; width: 10px; cursor: ew-resize; }
 .annotate-lane-drawing .annotate-lane-grip[data-grip="from"] { left: -5px; }
 .annotate-lane-drawing .annotate-lane-grip[data-grip="to"] { right: -5px; }
@@ -286,6 +288,11 @@ body.annotate-page { overflow-y: auto; height: auto; min-height: 100vh; }
 .annotate-fields input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var(--cm-ink); }
 .annotate-fields label.annotate-check, .annotate-check { display: inline-flex; justify-content: flex-start; gap: 6px; color: var(--cm-ink); }
 .annotate-pair { display: inline-flex; gap: 4px; }
+.annotate-effects-title { margin: 6px 0 0; font-size: 12px; font-weight: 600; color: var(--cm-muted); }
+.annotate-effects { display: flex; flex-wrap: wrap; gap: 4px; }
+.annotate-effect { padding: 4px 8px; border-radius: 999px; font-size: 12px; }
+.annotate-effect[aria-pressed="true"] { background: var(--cm-ink); border-color: var(--cm-ink); color: #fff; }
+.annotate-effect:disabled { opacity: 0.45; cursor: not-allowed; }
 .annotate-fields > .annotate-pair { display: grid; grid-template-columns: 1fr 1fr; }
 .annotate-main .annotate-pair button { height: 28px; padding: 0 8px; }
 .annotate-main .annotate-primary { height: 34px; border-color: var(--cm-accent); background: var(--cm-accent); font-weight: 600; }
@@ -457,6 +464,7 @@ body.annotate-page { overflow-y: auto; height: auto; min-height: 100vh; }
 .annotate-row-head { position: sticky; left: 0; z-index: 3; display: flex; align-items: center; gap: 6px; min-width: 0; box-sizing: border-box; padding: 0 8px 0 10px;
   border-right: 1px solid var(--cm-rule); background: var(--annotate-panel); color: var(--cm-muted); }
 .annotate-row-head .annotate-row-name { min-width: 0; flex: 1; }
+.annotate-row-head .annotate-row-team { flex: none; width: 54px; height: 22px; padding: 0 2px; font-size: 10.5px; }
 .annotate-row-head .annotate-row-action { flex: none; height: 22px; padding: 0 6px; }
 .annotate-timeline .annotate-lane { height: 32px; border-radius: 0; background: var(--tl-lane); }
 .annotate-timeline .annotate-player .annotate-lane { height: 26px; }

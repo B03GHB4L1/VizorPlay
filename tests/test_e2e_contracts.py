@@ -268,12 +268,12 @@ class AutomationContracts(unittest.TestCase):
     def test_homebrew_upgrade_checks_linked_keg_even_if_old_version_is_retained(self):
         from tests.homebrew_upgrade import assert_active_version
         launcher = Mock()
-        launcher.resolve.return_value = Path("Cellar/vizorplay/1.0.0/bin/vizorplay")
-        with patch("tests.homebrew_upgrade.brew_version", return_value=["0.9.0", "1.0.0"]):
-            assert_active_version(launcher, "1.0.0")
+        launcher.resolve.return_value = Path("Cellar/vizorplay/1.0.1/bin/vizorplay")
+        with patch("tests.homebrew_upgrade.brew_version", return_value=["0.9.0", "1.0.1"]):
+            assert_active_version(launcher, "1.0.1")
             launcher.resolve.return_value = Path("Cellar/vizorplay/0.9.0/bin/vizorplay")
             with self.assertRaises(AssertionError):
-                assert_active_version(launcher, "1.0.0")
+                assert_active_version(launcher, "1.0.1")
 
     def test_homebrew_upgrade_uses_stable_launcher_not_predecessor_cellar_path(self):
         from tests.homebrew_upgrade import launcher_command
@@ -327,6 +327,20 @@ class AutomationContracts(unittest.TestCase):
             label.get_attribute.return_value = failure
             with self.subTest(failure=failure), self.assertRaises(AssertionError):
                 export_finished(driver)
+
+    def test_installed_licences_are_looked_for_beside_vizorplays_own_licence(self):
+        from tests.native_smoke import installed_licence_folder
+        # The order dpkg-deb printed on CI: a bundled library's LICENSE.txt came before VizorPlay's.
+        listing = [
+            "drwxr-xr-x 0/0 0 2026-11-29 13:08 ./usr/lib/VizorPlay/backend/_internal/plotly-6.6.0.dist-info/licenses/",
+            "-rw-r--r-- 0/0 1081 2026-11-29 13:08 ./usr/lib/VizorPlay/backend/_internal/plotly-6.6.0.dist-info/licenses/LICENSE.txt",
+            "-rw-r--r-- 0/0 1481 2026-11-29 13:08 ./usr/lib/VizorPlay/LICENSE-MIT-EARLIER.txt",
+            "-rw-r--r-- 0/0 4722 2026-11-29 13:08 ./usr/lib/VizorPlay/LICENSE.txt",
+        ]
+        self.assertEqual(installed_licence_folder(listing).as_posix(), "/usr/lib/VizorPlay")
+        self.assertEqual(installed_licence_folder([line.replace("./usr", "usr") for line in listing]).as_posix(),
+                         "/usr/lib/VizorPlay")
+        self.assertEqual(installed_licence_folder([]).as_posix(), "/usr/lib/VizorPlay")
 
     def test_native_lookup_scrolls_before_testing_reveal_visibility(self):
         from tests.native_smoke import ready_element
@@ -413,11 +427,11 @@ class AutomationContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "vizorplay.rb"
             command = [sys.executable, str(ROOT / "packaging/render_homebrew_formula.py"),
-                       "--version", "1.0.0", "--sha256", "a" * 64, "--output", str(target)]
+                       "--version", "1.0.1", "--sha256", "a" * 64, "--output", str(target)]
             subprocess.run([*command, "--source-url", "file:///tmp/vizorplay.tar.gz"], check=True, capture_output=True)
             source = target.read_text()
             self.assertIn('url "file:///tmp/vizorplay.tar.gz"', source)
-            self.assertIn('version "1.0.0"', source)
+            self.assertIn('version "1.0.1"', source)
             self.assertIn('homepage "https://github.com/B03GHB4L1/VizorPlay"', source)
             rejected = subprocess.run([*command, "--source-url", 'file:///tmp/a"; system("bad")'], capture_output=True)
             self.assertNotEqual(rejected.returncode, 0)
@@ -472,7 +486,7 @@ class AutomationContracts(unittest.TestCase):
             self.assertIn("workflow_call", on.get("on", on.get(True)))
         self.assertNotIn("build", release["jobs"], "Never rebuild installers after acceptance")
         self.assertEqual(release["jobs"]["publish"]["needs"], "candidate")
-        self.assertEqual(release["jobs"]["publish"]["if"], "github.ref == 'refs/tags/v1.0.0'")
+        self.assertEqual(release["jobs"]["publish"]["if"], "github.ref == 'refs/tags/v1.0.1'")
         self.assertIn("tested-package-*", json.dumps(release["jobs"]["candidate"]))
         self.assertIn("--upgrade-from 0.9.0", source)
         self.assertIn("tests/homebrew_upgrade.py", source)
@@ -481,8 +495,8 @@ class AutomationContracts(unittest.TestCase):
         from tests.native_smoke import installed_version
         with patch("tests.native_smoke.sys.platform", "linux"), \
              patch("tests.native_smoke.subprocess.run") as run:
-            run.side_effect = [Mock(stdout="vizorplay\n"), Mock(stdout="1.0.0")]
-            self.assertEqual(installed_version(Path("/usr/bin/clipmaker"), Path("/tmp/app.deb")), "1.0.0")
+            run.side_effect = [Mock(stdout="vizorplay\n"), Mock(stdout="1.0.1")]
+            self.assertEqual(installed_version(Path("/usr/bin/clipmaker"), Path("/tmp/app.deb")), "1.0.1")
             self.assertEqual(run.call_args.args[0], ["dpkg-query", "--show", "--showformat=${Version}", "vizorplay"])
 
     def test_installed_windows_version_accepts_quoted_nsis_install_location(self):

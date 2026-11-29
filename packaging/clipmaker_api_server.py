@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import mimetypes
 import os
 import queue
@@ -73,6 +74,38 @@ def atomic_json(path: Path, value: Any) -> None:
     finally:
         if os.path.exists(temporary_name):
             os.unlink(temporary_name)
+
+
+PERFORMANCE_LOG = 40
+_PERFORMANCE_PAGE = re.compile(r"^[a-z0-9-]{1,32}$")
+
+
+def clean_performance(value: Any) -> dict[str, Any]:
+    """The smoothness record ui/perf.js keeps (performance.json): fixed fields only, bounded."""
+    if not isinstance(value, dict):
+        raise ValueError("Performance record must be an object.")
+
+    def number(item: Any, high: float) -> float:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+            return 0
+        return round(min(max(float(item), 0.0), high), 1)
+
+    choice = value.get("choice")
+    log = []
+    for visit in value.get("log") if isinstance(value.get("log"), list) else []:
+        if not isinstance(visit, dict) or not _PERFORMANCE_PAGE.match(str(visit.get("page") or "")):
+            continue
+        log.append({"page": str(visit["page"]), "at": int(number(visit.get("at"), 1e14)),
+                    **{key: number(visit.get(key), 600_000) for key in ("ready", "loaded", "worst", "frame")},
+                    **{key: int(number(visit.get(key), 10_000)) for key in ("checks", "stutters", "slow_frames")}})
+    windows = value.get("windows") if isinstance(value.get("windows"), list) else []
+    return {
+        "choice": choice if choice in {"auto", "full", "reduced"} else "auto",
+        "slow": value.get("slow") is True,
+        "ball": value.get("ball") is True,
+        "windows": [1 if type(item) is int and item == 1 else 0 for item in windows][-PERFORMANCE_LOG:],
+        "log": log[-PERFORMANCE_LOG:],
+    }
 
 
 ANALYSIS_STATE_LIMIT = 20_000
@@ -1440,11 +1473,13 @@ def render_preview_clip(
     output_dir.mkdir(parents=True, exist_ok=True)
     output = output_dir / f"preview-{uuid.uuid4().hex[:12]}.mp4"
 
+    sound = encoders.sound_map(ffmpeg, source)
+
     def run(chosen: str) -> subprocess.CompletedProcess:
         before, video = encoders.video_args(chosen, ffmpeg, crf, encoder_preset)
         command = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-nostdin", *before,
                    "-ss", str(start), "-i", str(source), "-t", str(duration),
-                   "-map", "0:v:0", "-map", "0:a:0?", *video, "-c:a", "aac", "-b:a", audio_bitrate,
+                   "-map", "0:v:0", *sound, *video, "-c:a", "aac", "-b:a", audio_bitrate,
                    "-movflags", "+faststart", str(output)]
         return subprocess.run(command, capture_output=True, text=True, timeout=180)
 
@@ -2964,6 +2999,60 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def footage_file(self, token: str, selected: Path) -> dict[str, Any]:
+        """A match video for the player. On a Mac, formats WebKit cannot open play as HLS (app/playback.py)."""
+        url = self.server.playback.url(token, selected)  # type: ignore[attr-defined]
+        return {
+            "name": selected.name,
+            "path": str(selected),
+            "size": selected.stat().st_size,
+            "url": url,
+            "playback": "hls" if url.startswith("/api/hls/") else "direct",
+            "needs_preparing": video_needs_preparing(selected),
+        }
+
+    def send_hls(self, path: str) -> None:
+        """/api/hls/<token>/<index.m3u8|init.mp4|sN.m4s|sN.ts>: only the pieces of a video the user chose."""
+        match = re.fullmatch(r"/api/hls/([0-9a-f]{32})/(index\.m3u8|init\.mp4|s(\d{1,6})\.(m4s|ts))", path)
+        media_path = self.media_files.get(match.group(1)) if match else None
+        if media_path is None or not media_path.is_file():
+            self.send_json(HTTPStatus.NOT_FOUND, {"error": "Video is no longer available"})
+            return
+        if self.server.preparations.busy(media_path):  # type: ignore[attr-defined]
+            # FFmpeg reading it now would hold the file open while the prepared copy replaces it.
+            self.send_json(HTTPStatus.CONFLICT, {"error": "This video is being prepared for fast loading."})
+            return
+        name = match.group(2)
+        try:
+            session = self.server.playback.session(media_path)  # type: ignore[attr-defined]
+            if name == "index.m3u8":
+                data, kind = session.playlist().encode("utf-8"), "application/vnd.apple.mpegurl"
+            elif name == "init.mp4":
+                data, kind = session.init_segment(), "video/mp4"
+            elif match.group(4) != session.extension:
+                raise LookupError("No such piece of this video.")
+            else:
+                data = session.segment(int(match.group(3)))
+                kind = "video/mp4" if session.extension == "m4s" else "video/mp2t"
+        except LookupError as error:
+            self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
+            return
+        except TimeoutError as error:
+            self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(error)})
+            return
+        except (RuntimeError, ValueError, OSError) as error:
+            self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(error)})
+            return
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except ConnectionError:
+            self.close_connection = True
+
     def send_media(self, token: str) -> None:
         media_path = self.media_files.get(token)
         if media_path is None or not media_path.is_file():
@@ -3055,11 +3144,18 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                                            "analysis_state": project.get("analysis_state", {})})
             return
         if path == "/api/health":
-            self.send_json(HTTPStatus.OK, {"status": "ok", "version": "1.0.0", "pid": os.getpid(), "parent_pid": os.getppid(),
+            self.send_json(HTTPStatus.OK, {"status": "ok", "version": "1.0.1", "pid": os.getpid(), "parent_pid": os.getppid(),
                 "desktop_owner_pid": getattr(self.server, "desktop_owner_pid", None)})
             return
         if path == "/api/folders/output/default":
             self.send_json(HTTPStatus.OK, {"path": str(self.server.default_export_dir or "")})  # type: ignore[attr-defined]
+            return
+        if path == "/api/performance":
+            try:
+                record = clean_performance(json.loads((self.store.data_dir / "performance.json").read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                record = clean_performance({})
+            self.send_json(HTTPStatus.OK, record)
             return
         if path == "/api/update":
             self.send_json(HTTPStatus.OK, {"update": self.server.update_status.get()})  # type: ignore[attr-defined]
@@ -3126,6 +3222,9 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if path.startswith("/api/media/"):
             self.send_media(path.rsplit("/", 1)[-1])
             return
+        if path.startswith("/api/hls/"):
+            self.send_hls(path)
+            return
         if path.startswith("/api/editor-sessions/"):
             self.editor_sessions(path, None)
             return
@@ -3183,6 +3282,11 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             body = self.read_json()
             if path == "/api/open-site":
                 self.send_json(HTTPStatus.OK, {"opened": update_check.open_source_site(str(body.get("site") or ""))})
+                return
+            if path == "/api/performance":
+                record = clean_performance(body)
+                atomic_json(self.store.data_dir / "performance.json", record)
+                self.send_json(HTTPStatus.OK, record)
                 return
             if path == "/api/update/open-release":
                 self.send_json(HTTPStatus.OK, {"opened": update_check.open_release_page()})
@@ -3364,18 +3468,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                     raise ValueError("Choose a video file (MP4, MKV, MOV, AVI, WebM, M4V or TS).")
                 token = uuid.uuid4().hex
                 self.media_files[token] = selected
-                self.send_json(
-                    HTTPStatus.OK,
-                    {
-                        "file": {
-                            "name": selected.name,
-                            "path": str(selected),
-                            "size": selected.stat().st_size,
-                            "url": f"/api/media/{token}",
-                            "needs_preparing": video_needs_preparing(selected),
-                        }
-                    },
-                )
+                self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected)})
                 return
             if path == "/api/files/prepare":
                 # Only a saved match's own video: the browser never names a file path here.
@@ -3388,6 +3481,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                     raise ValueError("No video is chosen for this match yet. Choose it on Intake.")
                 if not video_needs_preparing(Path(saved_path)):
                     raise ValueError("This video already loads quickly.")
+                self.server.playback.forget(Path(saved_path))  # type: ignore[attr-defined]
                 job = self.server.preparations.start(Path(saved_path).resolve())  # type: ignore[attr-defined]
                 self.send_json(HTTPStatus.OK, {"job": job})
                 return
@@ -3416,18 +3510,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                                      "not connected. Find it again on Intake.")
                 token = uuid.uuid4().hex
                 self.media_files[token] = selected
-                self.send_json(
-                    HTTPStatus.OK,
-                    {
-                        "file": {
-                            "name": selected.name,
-                            "path": str(selected),
-                            "size": selected.stat().st_size,
-                            "url": f"/api/media/{token}",
-                            "needs_preparing": video_needs_preparing(selected),
-                        }
-                    },
-                )
+                self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected)})
                 return
             if path == "/api/folders/output":
                 selected = choose_output_folder(str(body.get("initial_dir") or ""))
@@ -3679,6 +3762,8 @@ def create_server(host: str, port: int, data_dir: Path) -> ThreadingHTTPServer:
     server.editor_clips = EditorClips(data_dir, _find_ffmpeg)  # type: ignore[attr-defined]
     import video_layout
     server.preparations = video_layout.Preparations(_find_ffmpeg)  # type: ignore[attr-defined]
+    import playback
+    server.playback = playback.Playback(data_dir / "playback", _find_ffmpeg)  # type: ignore[attr-defined]
     server.tracking_jobs = None  # type: ignore[attr-defined]  # see Handler.tracking_jobs
     server.tracking_lock = threading.Lock()  # type: ignore[attr-defined]
     server.editor_exports = None  # type: ignore[attr-defined]  # see Handler.editor_exports
@@ -3741,6 +3826,7 @@ def main() -> int:
         pass
     finally:
         server.live.close()  # its segments stay on disk and can be saved next time
+        server.playback.close()  # stops its FFmpeg runs and removes their temporary pieces
         if not server.jobs.close():
             print("Export workers did not finish within the shutdown deadline", file=sys.stderr)
         server.server_close()

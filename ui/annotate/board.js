@@ -3,7 +3,7 @@
 // Drawings made on a board carry `on: atFrame` and show only on that board;
 // the clip's own drawings are hidden while a board is on screen.
 import { LINES, boardLayout, viewFor } from "./pitch.js";
-import { outputToSource, freezeStart, setFreeze } from "./timeline.js";
+import { outputToSource, freezeStart, setFreeze, shiftMoves } from "./timeline.js";
 import { newId } from "./document.js";
 
 export const THEMES = {
@@ -236,11 +236,56 @@ export const positionAt = (item, seconds) => {
   return keys[keys.length - 1].slice(1);
 };
 
-/** The drawing as it stands at output time `t`: board tokens that move are placed for that moment. */
+/** The markers that can glide from one place to another (on a board, or on a freeze frame of the video). */
+export const MOVABLE = new Set(["token", "ring", "spotlight", "text"]);
+/** Whether `item` may be given moves: a marker held in one place (not following a player, not flat on the pitch). */
+export const canMove = (item) => MOVABLE.has(item.kind) && !item.style?.flat
+  && !item.points.some((point) => !Array.isArray(point));
+
+/** The drawing as it stands at output time `t`: markers that move are placed for that moment. A board's moves
+ *  count from the board's start; those on the video from the drawing's own show-from time. A drawing on the
+ *  video also carries `path`, the places it passes, so the editor can draw where it goes. */
 export const placedAt = (value, clip, item, t) => {
-  if (!item.moves?.length || item.on === undefined) return item;
+  if (!item.moves?.length) return item;
+  if (item.on === undefined) {
+    // The trail grows behind it as it goes: nothing before the glide starts, so the place it is heading for
+    // is not given away before the freeze.
+    const seconds = t - item.show.from;
+    const here = positionAt(item, seconds);
+    const path = [...keysOf(item).filter(([at]) => at <= seconds).map(([, x, y]) => [x, y]), here]
+      .filter((point, index, all) => index === 0 || Math.hypot(point[0] - all[index - 1][0], point[1] - all[index - 1][1]) > 1e-6);
+    return path.length > 1 ? { ...item, points: [here], path } : { ...item, points: [here] };
+  }
   const seconds = t - freezeStart(item.on, clip, value.freezes || []);
   return { ...item, points: [positionAt(item, seconds)] };
+};
+
+/**
+ * Drag a marker to `point` at output time `t`. On a board that is `setMove` against the board's start. On the
+ * video the moves count from the drawing's show-from time; the first move of a drawing that began before a
+ * freeze frame first holds it still until that freeze starts, so it does not drift while the clip plays.
+ * `freezeAt` is the output time the freeze under `t` begins (omitted when `t` is not in a freeze).
+ */
+export const dragMove = (item, t, point, freezeAt) => {
+  if (item.on !== undefined) return item; // boards: use setMove with the board's own clock
+  const seconds = t - item.show.from;
+  if (seconds < 0.05) return { ...item, points: [point.map(round5)] };
+  let base = item;
+  const hold = freezeAt === undefined ? 0 : freezeAt - item.show.from;
+  const lastKey = item.moves?.length ? item.moves[item.moves.length - 1][0] : 0;
+  if (hold >= 0.05 && hold > lastKey + 0.05 && hold < seconds - 0.05) { // also for a second freeze later on
+    base = { ...item, moves: [...(item.moves || []), [round3(hold), ...positionAt(item, hold).map(round5)]] };
+  }
+  return setMove(base, seconds, point);
+};
+
+/** A drawing on the video whose show-from time was just set from `oldFrom` to `item.show.from` (a trim): its glide
+ *  stays on the same moments, and it starts where it was at the new start. */
+export const keepGlide = (item, oldFrom) => {
+  if (!item.moves?.length || item.on !== undefined || item.show.from === oldFrom) return item;
+  const skipped = item.show.from - oldFrom;
+  const start = skipped > 0 ? positionAt(item, skipped).map(round5) : item.points[0];
+  return shiftMoves({ ...item, points: [start] }, oldFrom);
 };
 
 /** The token with its place `seconds` into the board set to `point`: the start, or a key there. */

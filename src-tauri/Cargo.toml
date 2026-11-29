@@ -1,6 +1,6 @@
 [package]
 name = "vizorplay"
-version = "1.0.0"
+version = "1.0.1"
 description = "Football video clipping and analysis workstation"
 authors = ["B4L1"]
 edition = "2021"

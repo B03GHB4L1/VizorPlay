@@ -244,5 +244,90 @@ class FallbackMediaTests(unittest.TestCase):
         self.assertAlmostEqual(self.duration(reel), 4.0, delta=0.3)
 
 
+class SoundTrackTests(unittest.TestCase):
+    """An MKV with a silent first track and the commentary flagged default (common in recordings): the app plays
+    the default track, so every export must take that one, not the first."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.temporary.name)
+        cls.ffmpeg = ve.find_ffmpeg()
+        picture = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=12"]
+        silence = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+        tone = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12"]
+
+        def make(name, inputs, extra):
+            path = cls.root / name
+            subprocess.run([cls.ffmpeg, "-y", "-v", "error", *inputs, *extra, "-t", "12", "-c:v", "libx264",
+                            "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(path)],
+                           check=True, capture_output=True, timeout=60)
+            return path
+        cls.two = make("two-tracks.mkv", picture + silence + tone,
+                       ["-map", "0", "-map", "1", "-map", "2", "-c:a", "ac3",
+                        "-disposition:a:0", "0", "-disposition:a:1", "default"])
+        cls.unflagged = make("unflagged.mkv", picture + tone + silence,
+                             ["-map", "0", "-map", "1", "-map", "2", "-c:a", "ac3",
+                              "-disposition:a:0", "0", "-disposition:a:1", "0"])
+        cls.mute = make("no-sound.mkv", picture, [])
+        cls.csv = cls.root / "match.csv"
+        cls.csv.write_text("minute,second,type,period,team\n0,2,Goal,1,Home\n0,8,Goal,1,Away\n", encoding="utf-8")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    def setUp(self):
+        ve._sound_cache.clear()
+
+    def loudness(self, path):
+        probe = subprocess.run([self.ffmpeg, "-hide_banner", "-i", str(path), "-af", "volumedetect", "-f", "null", "-"],
+                               capture_output=True, text=True, timeout=60)
+        found = re.search(r"mean_volume: (-?[\d.]+) dB", probe.stderr)
+        self.assertIsNotNone(found, f"{path.name} has no sound: {probe.stderr[-400:]}")
+        return float(found.group(1))
+
+    def test_the_default_track_is_chosen_else_the_first(self):
+        self.assertEqual(ve.sound_map(self.ffmpeg, self.two), ["-map", "0:2"])
+        self.assertEqual(ve.sound_map(self.ffmpeg, self.unflagged), ["-map", "0:1"])
+        self.assertEqual(ve.sound_map(self.ffmpeg, self.mute), [])
+
+    def test_a_replaced_file_is_probed_again(self):
+        import os
+        copy = self.root / "replaced.mkv"
+        copy.write_bytes(self.two.read_bytes())
+        self.assertEqual(ve.sound_map(self.ffmpeg, copy), ["-map", "0:2"])
+        copy.write_bytes(self.unflagged.read_bytes())
+        os.utime(copy, (1, 1))
+        self.assertEqual(ve.sound_map(self.ffmpeg, copy), ["-map", "0:1"])
+
+    def test_a_watched_clip_keeps_the_sound_the_app_plays(self):
+        preview = render_preview_clip(str(self.two), 2, 6, self.root / "previews", 20, "ultrafast", "128k", ve.SOFTWARE)
+        self.assertGreater(self.loudness(preview), -40)
+
+    def test_reel_and_individual_clips_keep_the_sound_the_app_plays(self):
+        for individual in (False, True):
+            out = self.root / f"export-{individual}"
+            match = {"id": "m", "csv_path": str(self.csv), "video_path": str(self.two),
+                     "markers": {"1H": "00:00:00", "2H": "00:00:00"}}
+            config = build_clip_config(match, {
+                "dry_run": False, "individual_clips": individual, "video_encoder": "software",
+                "output_dir": str(out), "output_filename": "Reel", "encoder_preset": "ultrafast",
+                "clip_windows": [{"start": 1, "end": 3, "period": 1}, {"start": 6, "end": 9, "period": 1}]},
+                self.root)
+            messages = queue.Queue()
+            core.run_clip_maker(config, messages, queue.Queue())
+            files = sorted(out.glob("*.mp4"))
+            self.assertTrue(files, [m.get("msg") for m in messages.queue])
+            for path in files:
+                self.assertGreater(self.loudness(path), -40, path.name)
+
+    def test_annotate_reads_the_sound_the_app_plays(self):
+        from telestration import export
+        wav = self.root / "annotate.wav"
+        export.write_audio(self.ffmpeg, self.two, {"fps": 25.0, "frames": 300}, [], wav)
+        self.assertGreater(self.loudness(wav), -40)
+
+
 if __name__ == "__main__":
     unittest.main()

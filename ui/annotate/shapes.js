@@ -11,19 +11,25 @@ export const TEXT_FONT = '"Segoe UI", "Helvetica Neue", Arial, system-ui, sans-s
 export const DEFAULT_STYLE = {
   ring: { stroke: "#ffd400", width: 4, flat: false },
   spotlight: { fill: "#ffffff", fillOpacity: 0.3, stroke: "#ffffff", width: 3 },
+  // A vignette darkens everything outside a soft oval round a player; a magnifier shows what is under it larger.
+  vignette: { fill: "#000000", fillOpacity: 0.6, softness: 0.5 },
+  magnifier: { stroke: "#ffffff", width: 4, zoom: 2 },
   arrow: { stroke: "#ffd400", width: 5, dashed: false, flat: false },
-  line: { stroke: "#ffffff", width: 4, dashed: true },
-  freehand: { stroke: "#ff4d4d", width: 5 },
-  text: { color: "#ffffff", background: "#171817", size: 40, bold: false },
-  zone: { stroke: "#2f80ed", width: 3, fill: "#2f80ed", pattern: "solid", fillOpacity: 0.25 },
-  shape: { stroke: "#ffffff", width: 3, fill: "#ffffff", pattern: "solid", fillOpacity: 0.15, dashed: false },
+  line: { stroke: "#ffffff", width: 4, dashed: true, flat: false },
+  freehand: { stroke: "#ff4d4d", width: 5, flat: false },
+  text: { color: "#ffffff", background: "#171817", size: 40, bold: false, flat: false },
+  zone: { stroke: "#2f80ed", width: 3, fill: "#2f80ed", pattern: "solid", fillOpacity: 0.25, flat: false },
+  shape: { stroke: "#ffffff", width: 3, fill: "#ffffff", pattern: "solid", fillOpacity: 0.15, dashed: false, flat: false },
   token: { fill: "#d6262e", color: "#ffffff", stroke: "#ffffff", size: 34, width: 2 },
   // P3: always on the pitch (flat), so they are read through the clip's calibration.
   offside: { stroke: "#ffd400", width: 4, dashed: false, flat: true },
   measure: { stroke: "#ffffff", width: 4, dashed: false, flat: true },
   // P3b: a small pitch in a corner of the picture with the followed players on it; `size` is its width in tens of pixels.
-  minimap: { stroke: "#ffffff", width: 2, fill: "#1f6f3a", fillOpacity: 0.85, color: "#ffd400", size: 60 },
+  minimap: { stroke: "#ffffff", width: 2, fill: "#1f6f3a", fillOpacity: 0.85, color: "#ffd400", home: "#d6262e", away: "#1f5fd1", size: 60 },
 };
+
+/** Kinds drawn as an oval on the picture, sized by geometry rx and ry (fractions of the frame's width and height). */
+export const OVAL_KINDS = new Set(["ring", "spotlight", "vignette", "magnifier"]);
 
 const MINIMAP_MARGIN = 4; // metres of grass drawn round the pitch's lines
 /** A minimap's box in pixels on a w×h canvas: {x, y, width, height}; the point is its top-left corner. */
@@ -48,7 +54,7 @@ const around = (count, radius = () => 1) => fitBox(Array.from({ length: count },
   const angle = -Math.PI / 2 + (Math.PI * 2 * i) / count; // from the top, clockwise
   return [Math.cos(angle) * radius(i), Math.sin(angle) * radius(i)];
 }));
-const UNIT_OUTLINES = {
+export const UNIT_OUTLINES = {
   rect: [[0, 0], [1, 0], [1, 1], [0, 1]],
   ellipse: around(72),
   triangle: [[0.5, 0], [1, 1], [0, 1]],
@@ -63,6 +69,47 @@ export const shapeOutline = (name, a, b) => {
   const [x0, x1] = [Math.min(a[0], b[0]), Math.max(a[0], b[0])];
   const [y0, y1] = [Math.min(a[1], b[1]), Math.max(a[1], b[1])];
   return (UNIT_OUTLINES[name] || UNIT_OUTLINES.rect).map(([u, v]) => [x0 + u * (x1 - x0), y0 + v * (y1 - y0)]);
+};
+
+/** Points turned `degrees` clockwise about `centre` (all in the same units; use pixels so a turn does not skew). */
+const turned = (points, centre, degrees) => {
+  const [sin, cos] = [Math.sin((degrees * Math.PI) / 180), Math.cos((degrees * Math.PI) / 180)];
+  return points.map(([x, y]) => [centre[0] + (x - centre[0]) * cos - (y - centre[1]) * sin, centre[1] + (x - centre[0]) * sin + (y - centre[1]) * cos]);
+};
+
+/** A shape item's outline between its two corner `points` (pixels), turned by its `geometry.angle` about the box's middle. */
+export const shapePolygon = (item, points) => {
+  const outline = shapeOutline(item.geometry?.shape, points[0], points[1]);
+  const angle = item.geometry?.angle || 0;
+  return angle ? turned(outline, [(points[0][0] + points[1][0]) / 2, (points[0][1] + points[1][1]) / 2], angle) : outline;
+};
+
+const ROTATE_REACH = 0.05; // the turn handle floats this far (fractions of the frame height) above the shape's box
+
+/**
+ * Where the turn handle of a shape sits (frame fractions): above the top edge of its box, turned with it.
+ * `aspect` is the frame's width over its height, so the turn is a true one on screen.
+ */
+export const rotationHandle = (item, aspect = 16 / 9) => {
+  if (item.projected?.handle) return item.projected.handle; // flat on the pitch: above the top edge of the box on the grass
+  const [a, b] = item.points;
+  const mid = [((a[0] + b[0]) / 2) * aspect, (a[1] + b[1]) / 2];
+  const reach = Math.abs(a[1] - b[1]) / 2 + ROTATE_REACH;
+  const [turnedPoint] = turned([[mid[0], mid[1] - reach]], mid, item.geometry?.angle || 0);
+  return [turnedPoint[0] / aspect, turnedPoint[1]];
+};
+
+/** The angle in degrees a shape turns to when its turn handle is dragged to `point` (frame fractions). */
+export const angleFor = (item, point, aspect = 16 / 9, flatAngle = null) => {
+  if (item.projected?.turn && flatAngle) {
+    const angle = flatAngle(item.projected.turn, point);
+    if (angle !== null) return angle;
+  }
+  const [a, b] = item.points;
+  const mid = [((a[0] + b[0]) / 2) * aspect, (a[1] + b[1]) / 2];
+  let degrees = (Math.atan2(point[1] - mid[1], point[0] * aspect - mid[0]) * 180) / Math.PI + 90;
+  degrees = ((degrees + 540) % 360) - 180; // -180..180
+  return Math.round(degrees * 10) / 10;
 };
 
 /** Zone fills: a wash of colour, or lines across the zone (hatching). */
@@ -118,6 +165,34 @@ export const textBox = (item, w, h, measure) => {
   return { x, y, width: widest + pad * 2, height: lines.length * size * 1.25 + pad * 2, pad, size, font };
 };
 
+/**
+ * The matrix that lays text on the grass, [a, b, c, d, e, f] for ctx.transform with the box's top-left as the
+ * origin: its lines run along the pitch axis that heads right on screen, one metre-per-pixel scale both ways.
+ * Null when the text is not flat or its corners are off the picture.
+ */
+export const flatTextMatrix = (item, w, h, box) => {
+  const flat = item.projected?.text;
+  if (!flat) return null;
+  const perPixel = flat.metresPerWidth / w;
+  const corner = (dx, dy) => {
+    const there = flat.toFrame([flat.origin[0] + (flat.along[0] * dx + flat.across[0] * dy) * perPixel, flat.origin[1] + (flat.along[1] * dx + flat.across[1] * dy) * perPixel]);
+    return there && Number.isFinite(there[0]) && Number.isFinite(there[1]) ? [there[0] * w, there[1] * h] : null;
+  };
+  const [tl, tr, bl] = [corner(0, 0), corner(box.width, 0), corner(0, box.height)];
+  if (!tl || !tr || !bl) return null;
+  return [(tr[0] - tl[0]) / box.width, (tr[1] - tl[1]) / box.width, (bl[0] - tl[0]) / box.height, (bl[1] - tl[1]) / box.height, tl[0], tl[1]];
+};
+
+/** A text drawing's pixel bounds [left, top, right, bottom], laid on the grass when it is flat. */
+export const textBounds = (item, w, h, measure) => {
+  const box = textBox(item, w, h, measure);
+  const matrix = flatTextMatrix(item, w, h, box);
+  if (!matrix) return [box.x, box.y, box.x + box.width, box.y + box.height];
+  const [a, b, c, d, e, f] = matrix;
+  const corners = [[0, 0], [box.width, 0], [0, box.height], [box.width, box.height]].map(([x, y]) => [a * x + c * y + e, b * x + d * y + f]);
+  return [Math.min(...corners.map((p) => p[0])), Math.min(...corners.map((p) => p[1])), Math.max(...corners.map((p) => p[0])), Math.max(...corners.map((p) => p[1]))];
+};
+
 const arrowHead = (ctx, from, to, size) => {
   const angle = Math.atan2(to[1] - from[1], to[0] - from[0]);
   ctx.beginPath();
@@ -157,7 +232,7 @@ const tracePath = (ctx, points) => {
 
 /** The pixel point a drawing grows from and pulses around. */
 const anchorOf = (item, points, w, h, measure) => {
-  if (item.kind === "ring" || item.kind === "spotlight") return points[0];
+  if (OVAL_KINDS.has(item.kind)) return points[0];
   if (item.kind === "text") {
     const box = textBox(item, w, h, measure);
     return [box.x + box.width / 2, box.y + box.height / 2];
@@ -165,8 +240,34 @@ const anchorOf = (item, points, w, h, measure) => {
   return [points.reduce((sum, p) => sum + p[0], 0) / points.length, points.reduce((sum, p) => sum + p[1], 0) / points.length];
 };
 
+/** Where a marker that glides goes: a faint dashed line through its places with an arrowhead at the last. */
+const drawTrail = (ctx, path, colour, scale) => {
+  const last = path[path.length - 1];
+  const before = [...path].reverse().find((point) => Math.hypot(last[0] - point[0], last[1] - point[1]) >= 4);
+  if (!before) return;
+  ctx.save();
+  ctx.globalAlpha *= 0.65;
+  ctx.strokeStyle = colour;
+  ctx.fillStyle = colour;
+  ctx.lineWidth = 3 * scale;
+  ctx.setLineDash([8 * scale, 6 * scale]);
+  tracePath(ctx, path);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const angle = Math.atan2(last[1] - before[1], last[0] - before[0]);
+  const head = 12 * scale;
+  ctx.beginPath();
+  ctx.moveTo(last[0], last[1]);
+  ctx.lineTo(last[0] - head * Math.cos(angle - 0.45), last[1] - head * Math.sin(angle - 0.45));
+  ctx.lineTo(last[0] - head * Math.cos(angle + 0.45), last[1] - head * Math.sin(angle + 0.45));
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+};
+
 /** Draw one item on a w×h canvas context, in animation `state` (see timeline.js animation()). */
-export const drawItem = (ctx, item, w, h, state = FULL) => {
+/** `source` (a video or canvas the size of the frame) lets a magnifier show the picture under it; without it, only its rim. */
+export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
   if (state.alpha <= 0.001 || state.scale <= 0.001 || state.draw <= 0) return;
   const scale = scaleFor(h);
   const style = styleOf(item);
@@ -187,6 +288,7 @@ export const drawItem = (ctx, item, w, h, state = FULL) => {
   ctx.lineWidth = width;
   if (style.stroke) ctx.strokeStyle = style.stroke;
   ctx.setLineDash(style.dashed ? [width * 3, width * 2.2] : []);
+  if (item.path?.length > 1) drawTrail(ctx, item.path.map((point) => px(point, w, h)), style.stroke || style.fill || "#ffd400", scale);
   switch (item.kind) {
     case "ring": {
       if (item.projected?.outline) {
@@ -208,6 +310,45 @@ export const drawItem = (ctx, item, w, h, state = FULL) => {
       ctx.fill();
       ctx.beginPath();
       ctx.ellipse(cx, cy, rx * w, ry * h, 0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * state.draw);
+      ctx.stroke();
+      break;
+    }
+    case "vignette": {
+      // Dark outside an oval, clear inside, with the edge softened over `softness` of its radius.
+      const [cx, cy] = points[0];
+      const { rx, ry } = item.geometry;
+      const soft = Math.min(0.95, Math.max(0, style.softness ?? 0.5));
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(Math.max(rx * w, 1), Math.max(ry * h, 1));
+      const gradient = ctx.createRadialGradient(0, 0, Math.max(0, 1 - soft), 0, 0, 1.02 + soft * 0.3);
+      gradient.addColorStop(0, rgba(style.fill, 0));
+      gradient.addColorStop(1, rgba(style.fill, style.fillOpacity));
+      ctx.fillStyle = gradient;
+      const reach = Math.max(w, h) * 2; // far past the picture in the oval's own units, so the dark fills the rest
+      ctx.fillRect(-reach, -reach, reach * 2, reach * 2);
+      ctx.restore();
+      break;
+    }
+    case "magnifier": {
+      const [cx, cy] = points[0];
+      const { rx, ry } = item.geometry;
+      const zoom = Math.max(1, style.zoom || 2);
+      if (source) {
+        // The picture under the oval, enlarged about its centre, clipped to the oval.
+        const size = (Number(source.videoWidth) || source.width || w) / w;
+        const wide = (rx * w * 2) / zoom;
+        const tall = (ry * h * 2) / zoom;
+        ctx.save();
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx * w, ry * h, 0, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.drawImage(source, (cx - wide / 2) * size, (cy - tall / 2) * size, wide * size, tall * size, cx - rx * w, cy - ry * h, rx * w * 2, ry * h * 2);
+        ctx.restore();
+      }
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx * w, ry * h, 0, 0, Math.PI * 2);
+      ctx.setLineDash([]);
       ctx.stroke();
       break;
     }
@@ -256,7 +397,7 @@ export const drawItem = (ctx, item, w, h, state = FULL) => {
         const [x, y] = onMap(player.at);
         ctx.beginPath();
         ctx.arc(x, y, Math.max(2.5, box.width * 0.022), 0, Math.PI * 2);
-        ctx.fillStyle = style.color;
+        ctx.fillStyle = player.team === "home" ? style.home : player.team === "away" ? style.away : style.color; // players on neither side keep the plain dot colour
         ctx.fill();
         ctx.lineWidth = Math.max(1, box.width * 0.006);
         ctx.strokeStyle = "rgba(23, 24, 23, 0.85)";
@@ -337,7 +478,7 @@ export const drawItem = (ctx, item, w, h, state = FULL) => {
     }
     case "zone":
     case "shape": {
-      const outline = item.kind === "shape" ? shapeOutline(item.geometry?.shape, points[0], points[1]) : points;
+      const outline = item.kind === "shape" ? (item.projected?.polygon ? item.projected.polygon.map((point) => px(point, w, h)) : shapePolygon(item, points)) : points;
       tracePath(ctx, outline);
       ctx.closePath();
       if (style.pattern === "lines" || style.pattern === "cross") {
@@ -360,7 +501,12 @@ export const drawItem = (ctx, item, w, h, state = FULL) => {
       break;
     }
     case "text": {
-      const box = textBox(item, w, h, measure);
+      let box = textBox(item, w, h, measure);
+      const flat = flatTextMatrix(item, w, h, box);
+      if (flat) { // laid on the grass: draw in the text's own pixels under the matrix
+        ctx.transform(...flat);
+        box = { ...box, x: 0, y: 0 };
+      }
       if (style.background) {
         ctx.fillStyle = style.background;
         const radius = box.size * 0.18;
@@ -450,11 +596,29 @@ const drawPulse = (ctx, item, points, anchor, w, h, state, width) => {
 };
 
 /** Draw every item visible at output time `time`, each in its animation state. */
-export const drawItems = (ctx, items, w, h, time) => {
+export const drawItems = (ctx, items, w, h, time, source = null) => {
   items.forEach((item) => {
     const state = animation(item, time);
-    if (state) drawItem(ctx, item, w, h, state);
+    if (state) drawItem(ctx, item, w, h, state, source);
   });
+};
+
+/**
+ * The magnifiers among `entries` ([item, animation state, ...]) as the engine needs them for an export:
+ * [centre x, centre y, radius x, radius y, zoom, strength] in the output frame's pixels. The rim is drawn into
+ * the overlay; the engine enlarges the video under it.
+ */
+export const lensSpecs = (entries, w, h) => {
+  const specs = [];
+  for (let index = 0; index < entries.length; index += 2) {
+    const item = entries[index];
+    const state = entries[index + 1];
+    if (item.kind !== "magnifier" || !state || state.alpha <= 0.001 || state.scale <= 0.001 || !item.points.every(Array.isArray)) continue;
+    const [cx, cy] = px(item.points[0], w, h);
+    const grow = Math.max(0.001, state.scale);
+    specs.push([cx, cy + (state.offsetY || 0) * h, Math.max(1, item.geometry.rx * w * grow), Math.max(1, item.geometry.ry * h * grow), Math.max(1, styleOf(item).zoom || 2), Math.min(1, state.alpha)]);
+  }
+  return specs;
 };
 
 // ---------------------------------------------------------------------------
@@ -488,6 +652,8 @@ export const hitTest = (item, x, y, w, h, tolerance = 6, measure) => {
   const at = [x, y];
   switch (item.kind) {
     case "ring":
+    case "vignette":
+    case "magnifier":
     case "spotlight": {
       const [cx, cy] = points[0];
       const rx = item.geometry.rx * w + reach;
@@ -516,7 +682,7 @@ export const hitTest = (item, x, y, w, h, tolerance = 6, measure) => {
         || (points.length === 1 && Math.hypot(x - points[0][0], y - points[0][1]) <= reach);
     case "zone":
     case "shape": {
-      const outline = item.kind === "shape" ? shapeOutline(item.geometry?.shape, points[0], points[1]) : points;
+      const outline = item.kind === "shape" ? (item.projected?.polygon ? item.projected.polygon.map((point) => px(point, w, h)) : shapePolygon(item, points)) : points;
       return insidePolygon(at, outline)
         || outline.some((point, index) => segmentDistance(at, outline[(index || outline.length) - 1], point) <= reach);
     }
@@ -524,6 +690,14 @@ export const hitTest = (item, x, y, w, h, tolerance = 6, measure) => {
       return Math.hypot(x - points[0][0], y - points[0][1]) <= (style.size / 2) * scale + tolerance;
     case "text": {
       const box = textBox(item, w, h, measure);
+      const flat = flatTextMatrix(item, w, h, box);
+      if (flat) { // into the text's own pixels, through the inverse of the matrix that lays it down
+        const [a, b, c, d, e, f] = flat;
+        const det = a * d - b * c;
+        if (!det) return false;
+        const [lx, ly] = [(d * (x - e) - c * (y - f)) / det, (-b * (x - e) + a * (y - f)) / det];
+        return lx >= -tolerance && lx <= box.width + tolerance && ly >= -tolerance && ly <= box.height + tolerance;
+      }
       return x >= box.x - tolerance && x <= box.x + box.width + tolerance && y >= box.y - tolerance && y <= box.y + box.height + tolerance;
     }
     default:
@@ -540,10 +714,11 @@ export const itemAt = (items, x, y, w, h, time, measure) => {
 };
 
 /** Drag handles for a selected item: [{index, point}] in fractions; index "r" resizes a ring or spotlight. */
-export const handlesFor = (item) => {
+export const handlesFor = (item, aspect = 16 / 9) => {
   if (item.kind === "freehand" || item.kind === "token") return []; // tokens move whole
   const handles = item.points.map((point, index) => ({ index, point }));
-  if (item.kind === "ring" || item.kind === "spotlight") {
+  if (item.kind === "shape" && item.points.every(Array.isArray)) handles.push({ index: "rot", point: rotationHandle(item, aspect) });
+  if (OVAL_KINDS.has(item.kind)) {
     handles.push({ index: "r", point: [item.points[0][0] + item.geometry.rx, item.points[0][1]] });
   }
   if (item.kind === "spotlight") {

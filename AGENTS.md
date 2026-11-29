@@ -13,7 +13,7 @@
 ## User Experience
 - Keep screens compact, navigable, responsive, and accessible. Use collapsible sections for detailed controls.
 - The compact brand panel contains only VizorPlay and the menu icon, without a version number.
-- The displayed application version is 1.0, shown in the footer rather than the app name.
+- The footer shows the full application version (for example 1.0.1), not the app name. `packaging/set_version.py` changes it with every other copy of the version.
 - Display the application version at the bottom of every screen.
 - Each project is independent and saved locally, including source metadata, events, video references, period kickoff timing, filters, and export settings.
 - Do not erase or overwrite projects when starting a new project. Save before switching; expose loading and error states.

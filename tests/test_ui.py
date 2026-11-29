@@ -21,7 +21,7 @@ class SharedUiTests(unittest.TestCase):
             # The brand panel shows the wordmark; the button's label names it.
             self.assertIn('<span class="cm-logo" aria-hidden="true"><img src="assets/brand/vizorplay-wordmark.svg" alt=""', source)
             self.assertIn('<link rel="icon" href="assets/brand/vizorplay-mark.svg" type="image/svg+xml" />', source)
-            self.assertIn('<span>VizorPlay</span><span>Version 1.0</span>', source)
+            self.assertIn('<span>VizorPlay</span><span>Version 1.0.1</span>', source)
             self.assertNotIn("ClipMaker", source)
             self.assertNotIn("<sup>", source)
             title = re.search(r"<title>(.*?)</title>", source).group(1)
@@ -35,12 +35,12 @@ class SharedUiTests(unittest.TestCase):
                 self.assertNotIn("<script", svg)
         config = json.loads((UI.parent / "src-tauri/tauri.conf.json").read_text())
         self.assertEqual(config["productName"], "VizorPlay")
-        self.assertEqual(config["version"], "1.0.0")
+        self.assertEqual(config["version"], "1.0.1")
         self.assertEqual(config["identifier"], "com.b4l1.clipmaker")
         for name in ("package.json", "package-lock.json"):
             package = json.loads((UI.parent / name).read_text())
             self.assertEqual(package["name"], "vizorplay-desktop")
-            self.assertEqual(package["version"], "1.0.0")
+            self.assertEqual(package["version"], "1.0.1")
         asset = (UI / "assets/vizorplay-football.glb").read_bytes()
         self.assertEqual(asset[:4], b"glTF")
         scene = json.loads(asset[20:20 + int.from_bytes(asset[12:16], "little")])
@@ -301,7 +301,7 @@ class SharedUiTests(unittest.TestCase):
         for name in ("index.html", "filters.html", "analysis.html", "annotate.html"):
             source = (UI / name).read_text(encoding="utf-8")
             self.assertIn('class="app-footer"', source)
-            self.assertIn("Version 1.0", source)
+            self.assertIn("Version 1.0.1", source)
             versions.append(re.findall(r'href="((?:styles|compact|design)\.css\?v=\d+)"', source))
         for other in versions[1:]:
             self.assertEqual(versions[0], other)
@@ -363,7 +363,7 @@ class SharedUiTests(unittest.TestCase):
         html = (UI / "annotate.html").read_text(encoding="utf-8")
         section = lambda start, end: html[html.index(start):html.index(end, html.index(start))]
         rail = section('<div class="annotate-tools"', '<div class="annotate-centre">')
-        self.assertEqual(re.findall(r'data-tool="([a-z]+)"', rail), ["arrow", "line", "freehand", "zone", "spotlight", "offside", "measure", "minimap", "text"])
+        self.assertEqual(re.findall(r'data-tool="([a-z]+)"', rail), ["arrow", "line", "freehand", "zone", "spotlight", "vignette", "magnifier", "offside", "measure", "minimap", "text"])
         self.assertEqual(re.findall(r'data-tool="([a-z]+)"', section('<div class="annotate-bar">', "</div>\n    <p")), ["select"])
         self.assertEqual(re.findall(r'data-tool="([a-z]+)"', section('<section class="annotate-player-tools"', "</section>")), ["ring", "follow", "token"])
 
@@ -402,8 +402,11 @@ class SharedUiTests(unittest.TestCase):
         # A drag on empty picture draws a selection box; every drawing it touches is selected.
         self.assertIn('gesture = { type: "marquee"', script)
         self.assertIn("return r >= x0 && l <= x1 && b >= y0 && t <= y1;", script)
-        # Shift+click adds or removes one; a drag on one of them moves them all, as one undo step.
-        self.assertIn("if (event.shiftKey && hit) {", script)
+        # Shift+click or Ctrl+click (Cmd on a Mac) adds or removes one, on the picture and on the timeline;
+        # a drag on one of them moves them all, as one undo step.
+        self.assertIn("const addsToSelection = (event) => event.shiftKey || event.ctrlKey || event.metaKey;", script)
+        self.assertIn("if (addsToSelection(event) && hit) {", script)
+        self.assertIn("if (addsToSelection(event)) { toggleSelected(item.id); return; }", script)
         self.assertIn('gesture = { type: "group"', script)
         self.assertIn("function moveGroup(", script)
         # Delete removes every selected drawing at once.

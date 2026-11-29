@@ -420,9 +420,10 @@ class SharedApiTests(unittest.TestCase):
             status, result = self.request("/api/files/video", method="POST", payload={"period": "2H"})
         self.assertEqual(status, 200)
         self.assertTrue(Path(result["file"]["path"]).samefile(video_path))
-        script = run.call_args.args[0]
-        self.assertEqual(script[0], "osascript")
-        self.assertIn("second-half", script[2])
+        # On a Mac the chosen video is probed for playback afterwards; the picker is the osascript call.
+        scripts = [call.args[0] for call in run.call_args_list if call.args and call.args[0][0] == "osascript"]
+        self.assertEqual(len(scripts), 1, run.call_args_list)
+        self.assertIn("second-half", scripts[0][2])
 
     def test_macos_picker_cancel_is_not_an_error(self):
         cancelled = type("Done", (), {"returncode": 1, "stdout": "", "stderr": "User canceled. (-128)"})()

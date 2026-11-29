@@ -786,9 +786,11 @@ def _cut_tactical_clip(row, before=8, after=12):
     tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
     out = tmp.name
     tmp.close()
+    import video_encoder
+    ffmpeg = _get_ffmpeg()
     result = subprocess.run([
-        _get_ffmpeg(), "-y", "-ss", str(start_ts), "-i", src,
-        "-t", str(duration), "-map", "0:v:0", "-map", "0:a:0?",
+        ffmpeg, "-y", "-ss", str(start_ts), "-i", src,
+        "-t", str(duration), "-map", "0:v:0", *video_encoder.sound_map(ffmpeg, src),
         "-c:v", "libx264", "-preset", "ultrafast", "-threads", "0",
         "-c:a", "aac", "-avoid_negative_ts", "make_zero", out,
     ], capture_output=True, text=True)

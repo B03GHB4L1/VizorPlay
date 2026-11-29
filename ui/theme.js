@@ -52,6 +52,74 @@
   // Another VizorPlay window changed the theme.
   window.addEventListener("storage", (event) => { if (event.key === KEY) { choice = read(); apply(); } });
 
+  // Visual effects: the frosted glass behind the menus and the live 3D football. "auto" keeps
+  // them unless ui/perf.js has seen this computer stutter; "full" and "reduced" are fixed
+  // choices from the performance report (Ctrl+Shift+P, or the footer's Effects button).
+  // The record lives in the engine (performance.json), because the app's address, and with
+  // it this page's storage, changes on every launch; a copy here sets the class before the
+  // page is drawn. vizorEffects.ready resolves once the engine's copy has been read.
+  const PERF_KEY = "vizorplay-perf";
+  const readPerf = () => {
+    try {
+      const value = JSON.parse(localStorage.getItem(PERF_KEY) || "null");
+      return value && typeof value === "object" ? value : null;
+    } catch {
+      return null;
+    }
+  };
+  let perf = readPerf();
+  const effectsMode = () => {
+    const choice = perf?.choice;
+    if (choice === "full" || choice === "reduced") return choice;
+    return perf?.slow === true ? "reduced" : "full";
+  };
+  let shownEffects = null;
+  const applyEffects = () => {
+    const mode = effectsMode();
+    document.documentElement.dataset.effects = mode;
+    document.querySelectorAll("[data-effects-switch]").forEach((button) => {
+      button.hidden = mode === "full" && (perf?.choice || "auto") === "auto";
+      button.textContent = mode === "reduced" ? "Effects: reduced" : "Effects: full";
+    });
+    if (shownEffects !== null && mode !== shownEffects) {
+      window.dispatchEvent(new CustomEvent("vizorplay-effects", { detail: { mode } }));
+    }
+    shownEffects = mode;
+  };
+  const storePerf = (value) => {
+    perf = value;
+    try {
+      localStorage.setItem(PERF_KEY, JSON.stringify(value));
+    } catch {
+      // Blocked storage: the engine still keeps the record.
+    }
+    applyEffects();
+  };
+  const ready = (perf ? Promise.resolve() : fetch("/api/performance", { cache: "no-store" })
+    .then((response) => (response.ok ? response.json() : null))
+    .then((value) => { if (value && !readPerf()) storePerf(value); })
+    .catch(() => {})).then(() => perf);
+  window.vizorEffects = {
+    mode: effectsMode,
+    record: () => perf,
+    store: storePerf,
+    ready,
+    // The live football on Apple silicon only after this Mac has drawn the app smoothly for a while.
+    liveBall: () => effectsMode() === "full" && (perf?.choice === "full" || perf?.ball === true),
+  };
+  applyEffects();
+  window.addEventListener("storage", (event) => { if (event.key === PERF_KEY) { perf = readPerf(); applyEffects(); } });
+  const openReport = () => import("./perf.js?v=1").then((module) => module.openReport()).catch(() => {});
+  document.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "p") {
+      event.preventDefault();
+      openReport();
+    }
+  });
+  window.addEventListener("load", () => {
+    setTimeout(() => import("./perf.js?v=1").then((module) => module.start()).catch(() => {}), 300);
+  });
+
   // Full screen for the whole window, next to the theme switch on every page. In the
   // desktop app the window itself goes full screen (src-tauri window_fullscreen, also
   // on F11, which the app window has no shortcut for); in a browser, the page does.
@@ -90,6 +158,15 @@
         full.addEventListener("click", () => setFullscreen(!fullscreen));
         footer.append(full);
       }
+      if (!footer.querySelector("[data-effects-switch]")) {
+        const effects = document.createElement("button");
+        effects.type = "button";
+        effects.className = "theme-switch effects-switch";
+        effects.dataset.effectsSwitch = "";
+        effects.title = "How smoothly this computer draws VizorPlay, and the effects it uses (Ctrl+Shift+P)";
+        effects.addEventListener("click", openReport);
+        footer.append(effects);
+      }
       if (footer.querySelector("[data-theme-switch]")) return;
       const button = document.createElement("button");
       button.type = "button";
@@ -102,6 +179,7 @@
       else footer.append(button);
     });
     apply();
+    applyEffects();
     showFullscreen();
     if (invoke()) setFullscreen(); // the window may already be full screen from another page
   };

@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -163,6 +164,29 @@ class SegmentTests(unittest.TestCase):
         self.assertEqual(command[command.index("-t") + 1], "1.500")
         self.assertEqual(list((self.folder / "part01").glob("clip-*.m3u8")), [])  # its playlist is cleaned up
 
+    def test_a_last_playlist_ffmpeg_could_not_rename_is_put_in_place(self):
+        # Windows: FFmpeg's final rename of live.m3u8.tmp fails while the status is being read,
+        # which dropped the part's last segment from the saved video.
+        self.part("part01", [("seg_00000.m4s", 2.0), ("seg_00001.m4s", 2.0)])
+        part = self.folder / "part01"
+        complete = (part / "live.m3u8").read_text(encoding="utf-8")
+        (part / "live.m3u8.tmp").write_text(complete + "\n#EXT-X-ENDLIST\n", encoding="utf-8")
+        (part / "live.m3u8").write_text("\n".join(complete.splitlines()[:4]), encoding="utf-8")
+        self.assertEqual(len(recorder.read_playlist(part)), 1)
+        recorder.settle_playlist(part)
+        self.assertEqual(recorder.read_playlist(part), [("seg_00000.m4s", 2.0), ("seg_00001.m4s", 2.0)])
+        self.assertFalse((part / "live.m3u8.tmp").exists())
+        recorder.settle_playlist(part)  # nothing pending: nothing changes
+        self.assertEqual(len(recorder.read_playlist(part)), 2)
+
+    def test_a_folder_removed_while_it_is_read_has_no_parts(self):
+        # Saving deletes the folder once joined; a status request at that moment must not fail.
+        self.part("part01", [("seg_00000.m4s", 2.0)])
+        with unittest.mock.patch.object(Path, "iterdir", side_effect=FileNotFoundError(str(self.folder))):
+            self.assertEqual(recorder.parts_of(self.folder), [])
+            self.assertEqual(recorder.segments(self.folder), [])
+        self.assertEqual(recorder.parts_of(self.folder / "gone"), [])
+
     def test_codecs_come_from_the_init_segment(self):
         init = self.folder / "init.mp4"
         init.write_bytes(b"....avcC\x01\x64\x00\x1f....mp4a....")
@@ -198,8 +222,11 @@ class RecordingTests(unittest.TestCase):
         push(self.port, 4)
         wait_for(lambda: self.live.status("match1")["state"] == "reconnecting")
         push(self.port, 4)
-        # The recorder may still be writing part02's first segment when the push ends (slow CI runners).
-        status = wait_for(lambda: (lambda status: status if "part02" in status["codecs"] else None)(self.live.status("match1")))
+        # The push has ended, but on a slow runner the recorder can still be writing what it received;
+        # stopping now would cut that off (Stop ends a live stream where it is). The second drop being
+        # noted means part02 ended by itself with everything in it.
+        status = wait_for(lambda: (lambda status: status if len(status["gaps"]) == 2 else None)(self.live.status("match1")))
+        self.assertAlmostEqual(status["recorded_seconds"], 8, delta=1)
         self.assertEqual(self.live.status("match1", after=1)["new_segments"][0]["i"], 1)
         self.assertEqual(set(status["codecs"]), {"part01", "part02"})
         self.assertTrue(all(value.startswith("avc1.") for value in status["codecs"].values()))
@@ -219,6 +246,8 @@ class RecordingTests(unittest.TestCase):
     def test_a_recording_cut_off_by_closing_can_still_be_saved(self):
         self.start()
         push(self.port, 4)
+        # Everything sent is written once the drop is noted (a slow runner can still be writing it).
+        wait_for(lambda: self.live.status("match1")["gaps"])
         self.live.close()  # the engine shutting down mid-match
         self.live.recordings.clear()
         status = self.live.status("match1")
@@ -232,6 +261,7 @@ class RecordingTests(unittest.TestCase):
     def test_a_clip_can_be_cut_while_it_records(self):
         self.start()
         push(self.port, 6)
+        wait_for(lambda: self.live.status("match1")["recorded_seconds"] >= 3.5)
         output = self.root / "clip.mp4"
         self.assertEqual(self.live.clip("match1", 1.0, 3.5, str(output)), (1.0, 3.5))
         self.assertAlmostEqual(recorder.media_seconds(self.ffmpeg, output), 2.5, delta=0.15)

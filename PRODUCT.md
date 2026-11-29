@@ -28,7 +28,7 @@ Desktop app for Windows 10/11, macOS (Apple chip, macOS 14+; Intel, macOS 12+) a
 
 ## Capabilities and Constraints
 
-- Version 1.0 is released; download buttons link to the v1.0.0 files on Releases.
+- Version 1.0 is released; download buttons link to the v1.0.1 files on Releases.
 - Windows, Linux and the Mac disk-image app update in-app; a Homebrew install updates with `brew upgrade`.
 - Licence: PolyForm Strict 1.0.0 plus separate commercial licences (contact vizorplayapp@gmail.com); earlier ClipMaker code is MIT.
 - AI filtering is excluded from scope.
