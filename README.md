@@ -54,10 +54,10 @@ Data: StatsBomb.
 
 ## Install
 
-> Version 1.0 is not out yet. When it is, the files below will be on the
-> [Releases](../../releases) page. Everything on this page is about version 1.0.
+> The files below are on the [Releases](../../releases) page. Everything on this
+> page is about version 1.0.
 
-Pick your computer below.
+Pick your computer below. A [user manual (PDF)](https://b03ghb4l1.github.io/VizorPlay/VizorPlay-User-Manual.pdf) covers every screen.
 
 | Your computer | Download this file | Needs |
 |---|---|---|
@@ -175,11 +175,10 @@ When a new version comes out, a message appears at the bottom of the app.
   version, checks it is genuine, closes, updates and opens again by itself. You
   can also just run a newer setup file, but Close VizorPlay before you update manually.
 - **Mac (disk image):** click **Update and restart**. VizorPlay downloads the
-  new version, checks it is genuine, replaces itself and opens again. This has
-  not been tried on a real Mac yet; if macOS asks you to allow the app again,
-  repeat step 3, and if the button reports a problem, download the newer `.dmg`
-  for your chip (see the table above), open it, drag **VizorPlay** onto
-  **Applications** and choose **Replace**.
+  new version, checks it is genuine, replaces itself and opens again. If macOS asks
+  you to allow the app again, repeat step 3, and if the button reports a problem,
+  download the newer `.dmg` for your chip (see the table above), open it,
+  drag **VizorPlay** onto **Applications** and choose **Replace**.
 - **Mac (Homebrew):** close VizorPlay, then type these three lines in Terminal,
   pressing Enter after each one. It takes a few minutes because it rebuilds the
   app:
@@ -200,7 +199,7 @@ When a new version comes out, a message appears at the bottom of the app.
 
 ## Version history
 
-### VizorPlay 1.0 (coming soon)
+### VizorPlay 1.0
 
 - A brand-new app for Windows, Mac and Linux, under a new name
 - Smaller download, and it updates itself on Windows, Linux and the Mac disk-image app
@@ -220,6 +219,8 @@ When a new version comes out, a message appears at the bottom of the app.
 - **1.1:** more ways to filter, support for videos split into halves
 - **1.0:** first version
 
+The source of these older apps (the separate Windows, Linux and Mac versions of ClipMaker 1.2.3) is kept on the [`archive/clipmaker-1.2.3`](https://github.com/B03GHB4L1/VizorPlay/tree/archive/clipmaker-1.2.3) branch.
+
 ## Licence
 
 VizorPlay is source-available, not open source. It is free for noncommercial
@@ -229,7 +230,7 @@ research and government. The licence, the
 sharing copies of it.
 
 Professional clubs, paid analysts and coaching businesses need a commercial
-licence: email [granvskaia@gmail.com](mailto:granvskaia@gmail.com).
+licence: email [vizorplayapp@gmail.com](mailto:vizorplayapp@gmail.com).
 
 ClipMaker, the app VizorPlay replaces, was released under the MIT License, and
 that still applies to every ClipMaker release
