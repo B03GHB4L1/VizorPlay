@@ -5,7 +5,8 @@
 The version in src-tauri/tauri.conf.json is the current one. Each file below names that version for the
 app itself, its installers, its update feed or its release checks; every copy is replaced. Lines about the
 PolyForm Strict License 1.0.0 are left alone, and so is the 0.9.0 predecessor used by the upgrade tests.
-Afterwards, move docs/release-notes/next.md to v<version>.md and fill in X.Y.Z.
+Afterwards, move docs/release-notes/next.md to v<version>.md and fill in X.Y.Z, and add the new version's
+entry to the README's version history (its older headings are left as they are).
 """
 from __future__ import annotations
 
@@ -42,7 +43,8 @@ FILES = (
     "docs/INSTALLATION.md",
     "docs/RELEASES.md",
 )
-KEEP = re.compile(r"License 1\.0\.0|Strict 1\.0\.0|PolyForm")
+# Licence lines, and the README's version history headings: each names the release it describes.
+KEEP = re.compile(r"License 1\.0\.0|Strict 1\.0\.0|PolyForm|^### VizorPlay \d")
 VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 
 

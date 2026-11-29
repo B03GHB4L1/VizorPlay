@@ -12,7 +12,7 @@ export const DEFAULT_STYLE = {
   ring: { stroke: "#ffd400", width: 4, flat: false },
   spotlight: { fill: "#ffffff", fillOpacity: 0.3, stroke: "#ffffff", width: 3 },
   // A vignette darkens everything outside a soft oval round a player; a magnifier shows what is under it larger.
-  vignette: { fill: "#000000", fillOpacity: 0.6, softness: 0.5 },
+  vignette: { fill: "#000000", fillOpacity: 0.6, softness: 0.5, outline: "oval" },
   magnifier: { stroke: "#ffffff", width: 4, zoom: 2 },
   arrow: { stroke: "#ffd400", width: 5, dashed: false, flat: false },
   line: { stroke: "#ffffff", width: 4, dashed: true, flat: false },
@@ -266,6 +266,37 @@ const drawTrail = (ctx, path, colour, scale) => {
 };
 
 /** Draw one item on a w×h canvas context, in animation `state` (see timeline.js animation()). */
+// A rounded box of half-size (x, y) about (cx, cy), drawn with arcTo (roundRect is missing on older Macs).
+const traceRoundedBox = (ctx, cx, cy, x, y) => {
+  const r = Math.min(x, y) * 0.35;
+  ctx.moveTo(cx - x + r, cy - y);
+  ctx.arcTo(cx + x, cy - y, cx + x, cy + y, r);
+  ctx.arcTo(cx + x, cy + y, cx - x, cy + y, r);
+  ctx.arcTo(cx - x, cy + y, cx - x, cy - y, r);
+  ctx.arcTo(cx - x, cy - y, cx + x, cy - y, r);
+  ctx.closePath();
+};
+
+// A box-shaped vignette: the soft edge is built from thin bands, each a little larger, that together reach the
+// full darkness outside the outermost one (the same edge, from 1 - soft to 1.02 + 0.3 soft of its size, as the oval).
+const drawBoxVignette = (ctx, cx, cy, x, y, soft, style, w, h) => {
+  const opacity = Math.min(1, Math.max(0, style.fillOpacity ?? 0.6));
+  const inner = 1 - soft;
+  const outer = 1.02 + soft * 0.3;
+  const steps = soft > 0.01 ? 24 : 1;
+  const each = 1 - (1 - opacity) ** (1 / steps); // `steps` layers of this make `opacity`
+  ctx.save();
+  ctx.fillStyle = rgba(style.fill, each);
+  for (let step = 1; step <= steps; step += 1) {
+    const size = steps === 1 ? 1 : inner + ((outer - inner) * step) / steps;
+    ctx.beginPath();
+    ctx.rect(-w, -h, w * 3, h * 3);
+    traceRoundedBox(ctx, cx, cy, Math.max(x * size, 0.5), Math.max(y * size, 0.5));
+    ctx.fill("evenodd");
+  }
+  ctx.restore();
+};
+
 /** `source` (a video or canvas the size of the frame) lets a magnifier show the picture under it; without it, only its rim. */
 export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
   if (state.alpha <= 0.001 || state.scale <= 0.001 || state.draw <= 0) return;
@@ -314,10 +345,14 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
       break;
     }
     case "vignette": {
-      // Dark outside an oval, clear inside, with the edge softened over `softness` of its radius.
+      // Dark outside an oval (or a rounded box), clear inside, with the edge softened over `softness` of its radius.
       const [cx, cy] = points[0];
       const { rx, ry } = item.geometry;
       const soft = Math.min(0.95, Math.max(0, style.softness ?? 0.5));
+      if (style.outline === "box") {
+        drawBoxVignette(ctx, cx, cy, Math.max(rx * w, 1), Math.max(ry * h, 1), soft, style, w, h);
+        break;
+      }
       ctx.save();
       ctx.translate(cx, cy);
       ctx.scale(Math.max(rx * w, 1), Math.max(ry * h, 1));
@@ -721,6 +756,7 @@ export const handlesFor = (item, aspect = 16 / 9) => {
   if (OVAL_KINDS.has(item.kind)) {
     handles.push({ index: "r", point: [item.points[0][0] + item.geometry.rx, item.points[0][1]] });
   }
+  if (item.kind === "vignette") handles.push({ index: "ry", point: [item.points[0][0], item.points[0][1] - item.geometry.ry] });
   if (item.kind === "spotlight") {
     handles.push({ index: "h", point: [item.points[0][0], item.points[0][1] - item.geometry.h] });
   }

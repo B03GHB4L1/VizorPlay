@@ -3,7 +3,10 @@
 // A track: {id, label?, keyframes: {"<frame>": [footX, footY, w, h]}, from, boxes: [row | null]}
 // where a row is [footX, footY, w, h, confidence, state] for frame `from + index`
 // (states: 0 tracked, 1 keyframe, 2 review, 3 lost; see app/telestration/segments.py).
-// A drawing point is fixed [x, y] or linked {track, dx, dy}: an offset from the player's feet.
+// A drawing point is fixed [x, y] or linked {track, dx, dy}: an offset from the player's feet, or, with on: "body",
+// from the middle of their box (a vignette or magnifier stays on the whole player as they grow or shrink on screen).
+// A body link also keeps `h`, the player's box height when it was linked: the drawing's size and its offset grow
+// and shrink with the player from there.
 
 export const TRACKED = 0;
 export const KEYFRAME = 1;
@@ -45,21 +48,49 @@ export const resolvePoint = (point, tracks, frame) => {
   if (!isLinked(point)) return point;
   const track = trackMap(tracks).get(point.track);
   const at = track && boxAt(track, frame);
-  return at ? [at.box[0] + point.dx, at.box[1] + point.dy] : [0.5 + point.dx, 0.5 + point.dy];
+  if (!at) return [0.5 + point.dx, 0.5 + point.dy];
+  const k = scaleFor(point, at.box);
+  return [at.box[0] + point.dx * k, at.box[1] - (point.on === "body" ? at.box[3] / 2 : 0) + point.dy * k];
 };
 
-/** The item with every linked point placed for `frame` (the same item when nothing is linked). */
+// How much larger the player is now than when a body link was made (1 for any other point).
+const scaleFor = (point, box) => (point.on === "body" && point.h > 0 && box[3] > 0 ? box[3] / point.h : 1);
+
+/** How much larger the player a body-linked `point` follows is on `frame` than when it was linked (else 1). */
+export const bodyScale = (point, tracks, frame) => {
+  if (!isLinked(point) || point.on !== "body" || !point.h) return 1;
+  const track = trackMap(tracks).get(point.track);
+  const at = track && boxAt(track, frame);
+  return at ? scaleFor(point, at.box) : 1;
+};
+
+/** The item with every linked point placed for `frame` (the same item when nothing is linked). A vignette or
+ * magnifier on a player's body is also sized for how large the player is on that frame. */
 export const resolveItem = (item, tracks, frame) => {
   if (!item.points.some(isLinked)) return item;
   const map = trackMap(tracks);
-  return { ...item, points: item.points.map((point) => resolvePoint(point, map, frame)) };
+  const placed = { ...item, points: item.points.map((point) => resolvePoint(point, map, frame)) };
+  const k = BODY_KINDS.has(item.kind) && item.geometry ? bodyScale(item.points[0], map, frame) : 1;
+  if (k !== 1) {
+    placed.geometry = { ...item.geometry, rx: Math.min(0.5, item.geometry.rx * k), ry: Math.min(0.5, item.geometry.ry * k) };
+  }
+  return placed;
 };
 
-/** The link from a fixed point to a player's feet on `frame`. */
-export const linkTo = (track, point, frame) => {
+/** The link from a fixed point to a player's feet on `frame` (on "body": to the middle of their box). */
+export const linkTo = (track, point, frame, on) => {
   const at = boxAt(track, frame);
+  if (on === "body") {
+    return { track: track.id, dx: round(point[0] - at.box[0]), dy: round(point[1] - (at.box[1] - at.box[3] / 2)), on, h: round(at.box[3]) };
+  }
   return { track: track.id, dx: round(point[0] - at.box[0]), dy: round(point[1] - at.box[1]) };
 };
+
+/** Kinds that sit over a whole player when they follow one: their centre links to the middle of the player's box. */
+export const BODY_KINDS = new Set(["vignette", "magnifier"]);
+
+/** A link to the middle of the player's box on `frame`, sized from how tall they are there. */
+export const bodyLink = (track, frame) => ({ track: track.id, dx: 0, dy: 0, on: "body", h: round(boxAt(track, frame).box[3]) });
 
 export const newTrack = (frame, box, label = "") => ({
   id: newTrackId(), ...(label ? { label } : {}), keyframes: { [String(frame)]: box.map(round) }, from: frame, boxes: [],

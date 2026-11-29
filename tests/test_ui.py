@@ -21,7 +21,7 @@ class SharedUiTests(unittest.TestCase):
             # The brand panel shows the wordmark; the button's label names it.
             self.assertIn('<span class="cm-logo" aria-hidden="true"><img src="assets/brand/vizorplay-wordmark.svg" alt=""', source)
             self.assertIn('<link rel="icon" href="assets/brand/vizorplay-mark.svg" type="image/svg+xml" />', source)
-            self.assertIn('<span>VizorPlay</span><span>Version 1.0.1</span>', source)
+            self.assertIn('<span>VizorPlay</span><span>Version 1.0.2</span>', source)
             self.assertNotIn("ClipMaker", source)
             self.assertNotIn("<sup>", source)
             title = re.search(r"<title>(.*?)</title>", source).group(1)
@@ -35,12 +35,12 @@ class SharedUiTests(unittest.TestCase):
                 self.assertNotIn("<script", svg)
         config = json.loads((UI.parent / "src-tauri/tauri.conf.json").read_text())
         self.assertEqual(config["productName"], "VizorPlay")
-        self.assertEqual(config["version"], "1.0.1")
+        self.assertEqual(config["version"], "1.0.2")
         self.assertEqual(config["identifier"], "com.b4l1.clipmaker")
         for name in ("package.json", "package-lock.json"):
             package = json.loads((UI.parent / name).read_text())
             self.assertEqual(package["name"], "vizorplay-desktop")
-            self.assertEqual(package["version"], "1.0.1")
+            self.assertEqual(package["version"], "1.0.2")
         asset = (UI / "assets/vizorplay-football.glb").read_bytes()
         self.assertEqual(asset[:4], b"glTF")
         scene = json.loads(asset[20:20 + int.from_bytes(asset[12:16], "little")])
@@ -301,7 +301,7 @@ class SharedUiTests(unittest.TestCase):
         for name in ("index.html", "filters.html", "analysis.html", "annotate.html"):
             source = (UI / name).read_text(encoding="utf-8")
             self.assertIn('class="app-footer"', source)
-            self.assertIn("Version 1.0.1", source)
+            self.assertIn("Version 1.0.2", source)
             versions.append(re.findall(r'href="((?:styles|compact|design)\.css\?v=\d+)"', source))
         for other in versions[1:]:
             self.assertEqual(versions[0], other)
@@ -430,7 +430,7 @@ class SharedUiTests(unittest.TestCase):
         # Two-headed arrows on size handles and box corners, the four-headed move arrow on a drawing.
         self.assertIn('const CORNER_CURSORS = { nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize" };', script)
         self.assertIn('if (handle.index === "r") return "ew-resize";', script)
-        self.assertIn('if (handle.index === "h") return "ns-resize";', script)
+        self.assertIn('if (handle.index === "h" || handle.index === "ry") return "ns-resize";', script)
         self.assertIn("canvas.style.cursor = cursorAt(at);", script)
 
     def test_annotate_text_follows_players(self):

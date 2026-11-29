@@ -66,7 +66,8 @@ PITCH_MARKS = (4, 40)
 MAX_CAMERA_FRAMES = 4500
 CAMERA_ENTRY = 1e6  # a homography entry larger than this is not a camera's
 MARK_ID = re.compile(r"^[a-z0-9-]{3,32}$")
-CHOICE_KEYS = {"pattern": {"solid", "lines", "cross"}}  # zone fill: a wash, or hatching
+CHOICE_KEYS = {"pattern": {"solid", "lines", "cross"},  # zone fill: a wash, or hatching
+               "outline": {"oval", "box"}}  # a vignette: the clear area is an oval or a rounded box
 
 
 def _number(value: Any, low: float, high: float, what: str) -> float:
@@ -78,12 +79,21 @@ def _number(value: Any, low: float, high: float, what: str) -> float:
 
 
 def _point(value: Any, what: str, tracks: set[str]) -> list[float] | dict[str, Any]:
-    """A fixed [x, y], or a point linked to a tracked player: {"track", "dx", "dy"}."""
+    """A fixed [x, y], or a point linked to a tracked player: {"track", "dx", "dy"}, an offset from their feet,
+    or with "on": "body", from the middle of their box; "h" is then the box's height when it was linked, which
+    the drawing's size follows."""
     if isinstance(value, dict):
-        if set(value) != {"track", "dx", "dy"} or value["track"] not in tracks:
+        if set(value) - {"on", "h"} != {"track", "dx", "dy"} or value["track"] not in tracks:
             raise ValueError(f"{what} is linked to a player that is not tracked.")
-        return {"track": value["track"], "dx": round(_number(value["dx"], -OFFSET, OFFSET, what), 5),
-                "dy": round(_number(value["dy"], -OFFSET, OFFSET, what), 5)}
+        if "on" in value and value["on"] != "body" or "h" in value and "on" not in value:
+            raise ValueError(f"{what} can only link to a player's feet or body.")
+        point = {"track": value["track"], "dx": round(_number(value["dx"], -OFFSET, OFFSET, what), 5),
+                 "dy": round(_number(value["dy"], -OFFSET, OFFSET, what), 5)}
+        if "on" in value:
+            point["on"] = "body"
+        if "h" in value:
+            point["h"] = round(_number(value["h"], 0.001, 2.0, f"{what}'s player height"), 5)
+        return point
     if not isinstance(value, list) or len(value) != 2:
         raise ValueError(f"{what} must be an [x, y] pair.")
     return [round(_number(v, COORD_MIN, COORD_MAX, what), 5) for v in value]

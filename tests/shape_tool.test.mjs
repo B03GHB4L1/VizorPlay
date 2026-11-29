@@ -116,6 +116,34 @@ test("a magnifier shows the video under it enlarged, a vignette needs no video",
   assert.ok(calls.some(([name]) => name === "fillRect") && !calls.some(([name]) => name === "drawImage"));
 });
 
+test("a vignette's width and height change apart, and it can be a box", async () => {
+  const { dragHandle } = await import("../ui/annotate/document.js");
+  const item = lens("vignette");
+  const top = handlesFor(item).find((entry) => entry.index === "ry");
+  assert.ok(top && Math.abs(top.point[1] - (0.5 - item.geometry.ry)) < 1e-9, "a handle on its top edge");
+  const wider = dragHandle(item, "r", [0.5 + item.geometry.rx * 2, 0.5]);
+  assert.equal(wider.geometry.ry, item.geometry.ry, "the side handle leaves the height");
+  assert.ok(Math.abs(wider.geometry.rx - item.geometry.rx * 2) < 1e-6);
+  const taller = dragHandle(item, "ry", [0.5, 0.1]);
+  assert.equal(taller.geometry.rx, item.geometry.rx, "the top handle leaves the width");
+  assert.ok(Math.abs(taller.geometry.ry - 0.4) < 1e-6);
+  // A magnifier stays round: its one handle sizes both.
+  const glass = lens("magnifier");
+  assert.ok(!handlesFor(glass).some((entry) => entry.index === "ry"));
+  const bigger = dragHandle(glass, "r", [0.5 + glass.geometry.rx * 2, 0.5]);
+  assert.ok(Math.abs(bigger.geometry.ry - glass.geometry.ry * 2) < 1e-6);
+  // The box: dark bands round a rounded box, cut out with even-odd fills; no oval gradient.
+  const calls = [];
+  const ctx = new Proxy({}, { get: (_, name) => (...args) => calls.push([name, args]), set: () => true });
+  drawItem(ctx, lens("vignette", { style: { fill: "#000000", fillOpacity: 0.6, softness: 0.5, outline: "box" } }), 1600, 900);
+  const fills = calls.filter(([name]) => name === "fill");
+  assert.ok(fills.length > 4 && fills.every(([, args]) => args[0] === "evenodd"));
+  assert.ok(calls.some(([name]) => name === "arcTo") && !calls.some(([name]) => name === "createRadialGradient"));
+  calls.length = 0;
+  drawItem(ctx, lens("vignette", { style: { fill: "#000000", fillOpacity: 0.6, softness: 0, outline: "box" } }), 1600, 900);
+  assert.equal(calls.filter(([name]) => name === "fill").length, 1, "a hard edge is one cut-out");
+});
+
 test("the engine is told where each visible magnifier is, in output pixels", () => {
   const item = lens("magnifier", { style: { zoom: 3 } });
   const state = animation(item, 1);
