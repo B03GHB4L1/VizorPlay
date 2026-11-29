@@ -201,7 +201,7 @@ def main():
                 for launch in range(launches):
                     if args.package:
                         version = installed_version(app, args.package)
-                        expected_version = args.upgrade_from if launch == 0 and args.upgrade_from else "1.0.0"
+                        expected_version = args.upgrade_from if launch == 0 and args.upgrade_from else "1.0.1"
                         assert version == expected_version, (version, expected_version)
                         versions.append(version)
                     stage(evidence, f"launch {launch + 1}: create native session")

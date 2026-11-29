@@ -110,7 +110,7 @@ def wait_until(condition, timeout, message):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--installer", required=True, type=Path, help="The tested NSIS installer (1.0.0)")
+    parser.add_argument("--installer", required=True, type=Path, help="The tested NSIS installer (1.0.1)")
     parser.add_argument("--evidence", type=Path, default=ROOT / "build/update-evidence")
     args = parser.parse_args()
     if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
@@ -132,7 +132,7 @@ def main():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         root = Path(directory)
         try:
-            stage(evidence, "install the tested 1.0.0 package")
+            stage(evidence, "install the tested 1.0.1 package")
             destination = root / "installed"
             run([str(args.installer.resolve()), "/S", f"/D={destination}"])
             app = destination / "vizorplay.exe"
