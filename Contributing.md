@@ -129,4 +129,4 @@ With that agreement in place:
 
 ---
 
-*VizorPlay by B4L1 - [@B03GHB4L1](https://x.com/B03GHB4L1)*
+*VizorPlay by B4L1 - [@VizorPlay](https://x.com/VizorPlay)*
