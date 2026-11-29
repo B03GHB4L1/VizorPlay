@@ -6,7 +6,7 @@
 
 <p align="center">Turn a football match video into clips of the moments you care about.</p>
 
-<p align="center">Made by <a href="https://x.com/VizorPlay">@VizorPlay</a></p>
+<p align="center">Made by <a href="https://x.com/B03GHB4L1">@B03GHB4L1</a></p>
 
 ---
 
