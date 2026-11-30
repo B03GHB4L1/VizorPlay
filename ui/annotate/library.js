@@ -137,6 +137,53 @@ export async function showLibrary(root, projectId, onStatus = () => {}) {
     input.onblur = () => finish(true);
   };
 
+  // A video already on this computer: the engine opens the system file dialog, then copies the choice into
+  // the project in the background (re-encoding it if the player could not open it as it is) and starts a
+  // session with it. The bar shows how far it has got; Cancel stops it and keeps nothing.
+  const add = root.querySelector("[data-library-add]");
+  const addStatus = root.querySelector("[data-library-add-status]");
+  const bar = root.querySelector("[data-library-add-progress]");
+  const stop = root.querySelector("[data-library-add-cancel]");
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const idle = (text = "") => { add.disabled = false; bar.hidden = true; stop.hidden = true; addStatus.textContent = text; };
+
+  add.onclick = async () => {
+    add.disabled = true;
+    fail("");
+    addStatus.textContent = "Choose a video in the window that opened...";
+    let jobId = "";
+    try {
+      const started = await projectRequest("/api/editor/clips/local", { project_id: projectId });
+      if (started.cancelled) return idle();
+      jobId = started.job.id;
+      bar.removeAttribute("value"); // no figure yet: the bar moves back and forth
+      bar.hidden = false;
+      stop.hidden = false;
+      stop.disabled = false;
+      stop.onclick = async () => {
+        stop.disabled = true;
+        addStatus.textContent = "Cancelling...";
+        try { await projectRequest(`/api/editor-jobs/${jobId}/cancel`, {}); } catch { /* it may have just finished */ }
+      };
+      for (let job = started.job; ; ) {
+        if (job.status === "done") {
+          addStatus.textContent = "Added. Opening it...";
+          location.href = editorUrl(projectId, job.result.clip.id);
+          return;
+        }
+        if (job.status === "failed") throw new Error(job.error || "The clip could not be added.");
+        if (job.status === "cancelled") return idle("Cancelled. Nothing was added.");
+        if (job.progress > 0) bar.value = job.progress;
+        if (!stop.disabled) addStatus.textContent = job.progress > 0 ? `Preparing ${started.file}... ${Math.round(job.progress * 100)}%` : `Adding ${started.file}...`;
+        await sleep(300);
+        job = (await projectRequest(`/api/editor-jobs/${jobId}`)).job;
+      }
+    } catch (problem) {
+      idle();
+      fail(problem.message);
+    }
+  };
+
   onStatus("Loading sessions...");
   try {
     render(await loadSessions(projectId));

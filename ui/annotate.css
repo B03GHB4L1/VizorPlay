@@ -424,6 +424,9 @@ body.annotate-page { overflow-y: auto; height: auto; min-height: 100vh; }
 .annotate-library { display: grid; gap: 12px; max-width: 920px; }
 .annotate-library-head { display: grid; gap: 4px; }
 .annotate-library-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.annotate-library-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 4px; }
+.annotate-main .annotate-library-add .annotate-primary { padding: 0 14px; }
+.annotate-library-progress { width: 180px; height: 8px; accent-color: var(--cm-accent); }
 .annotate-library-empty { margin: 0; padding: 18px; border: 1px dashed var(--cm-rule); border-radius: 8px; color: var(--cm-muted); font-size: 12px; }
 .annotate-sessions { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .annotate-session { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--cm-rule); border-radius: 8px; background: var(--annotate-panel); }

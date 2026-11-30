@@ -97,7 +97,10 @@ def clean_performance(value: Any) -> dict[str, Any]:
             continue
         log.append({"page": str(visit["page"]), "at": int(number(visit.get("at"), 1e14)),
                     **{key: number(visit.get(key), 600_000) for key in ("ready", "loaded", "worst", "frame")},
-                    **{key: int(number(visit.get(key), 10_000)) for key in ("checks", "stutters", "slow_frames")}})
+                    **{key: int(number(visit.get(key), 10_000)) for key in ("checks", "stutters", "slow_frames")},
+                    # Match or clip video that played during the visit: frames shown, frames dropped, how it was served.
+                    **{key: int(number(visit.get(key), 100_000_000)) for key in ("video_frames", "video_dropped")},
+                    "video_mode": visit.get("video_mode") if visit.get("video_mode") in {"direct", "hls"} else ""})
     windows = value.get("windows") if isinstance(value.get("windows"), list) else []
     return {
         "choice": choice if choice in {"auto", "full", "reduced"} else "auto",
@@ -106,6 +109,18 @@ def clean_performance(value: Any) -> dict[str, Any]:
         "windows": [1 if type(item) is int and item == 1 else 0 for item in windows][-PERFORMANCE_LOG:],
         "log": log[-PERFORMANCE_LOG:],
     }
+
+
+def system_summary(ffmpeg: str) -> dict[str, Any]:
+    """What the performance report adds about this computer: the system, and the encoder exports will use."""
+    import platform
+    import video_encoder
+    try:
+        encoder = video_encoder.label(video_encoder.resolve("auto", ffmpeg))
+    except Exception:  # a missing or broken FFmpeg must not stop the report from opening
+        encoder = "unknown"
+    return {"system": platform.system() or sys.platform, "release": platform.release(), "machine": platform.machine(),
+            "encoder": encoder}
 
 
 ANALYSIS_STATE_LIMIT = 20_000
@@ -260,15 +275,18 @@ def analysis_reel(project, frames, events, kickoffs, corrections, before, after,
         windows = [clip_window(frames.timing_frame, kickoffs, corrections, event["minute"], event["second"],
                                event["period"], before, after) for event in events[:5]]
         encoder = encoders.resolve("auto", encoders.find_ffmpeg())
+        # One picture size and frame rate for every piece: the video most moments come from.
+        sources = [video_for_period(project, period) for period, _, _ in windows]
+        target = encoders.describe(encoders.find_ffmpeg(), max(dict.fromkeys(sources), key=sources.count)) if sources else None
         try:
             for period, start, duration in windows:
                 parts.append(render_preview_clip(video_for_period(project, period), start, start + duration,
-                                                 folder, 23, "ultrafast", "128k", encoder))
+                                                 folder, 23, "ultrafast", "128k", encoder, target=target))
         except encoders.HardwareEncodeError:
             for part in parts:  # joined by stream copy: never mix encoders
                 part.unlink(missing_ok=True)
             parts = [render_preview_clip(video_for_period(project, period), start, start + duration,
-                                         folder, 23, "ultrafast", "128k", encoders.SOFTWARE)
+                                         folder, 23, "ultrafast", "128k", encoders.SOFTWARE, target=target)
                      for period, start, duration in windows]
         if len(parts) == 1:
             return parts.pop()
@@ -1452,6 +1470,7 @@ def render_preview_clip(
     encoder_preset: str,
     audio_bitrate: str,
     video_encoder: str = "auto",
+    target: dict | None = None,
 ) -> Path:
     """Cut one clip. ``video_encoder`` is a setting ("auto"/"software"), which may
     fall back to x264, or an exact encoder name, which never changes (reels
@@ -1476,7 +1495,8 @@ def render_preview_clip(
     sound = encoders.sound_map(ffmpeg, source)
 
     def run(chosen: str) -> subprocess.CompletedProcess:
-        before, video = encoders.video_args(chosen, ffmpeg, crf, encoder_preset)
+        # 8-bit SDR progressive H.264 at a constant rate, 48 kHz stereo; `target` makes the pieces of one reel match
+        before, video = encoders.cut_args(chosen, ffmpeg, crf, encoder_preset, source, target)
         command = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-nostdin", *before,
                    "-ss", str(start), "-i", str(source), "-t", str(duration),
                    "-map", "0:v:0", *sound, *video, "-c:a", "aac", "-b:a", audio_bitrate,
@@ -2582,6 +2602,40 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             return
         self.send_json(HTTPStatus.CREATED, {"clip": clip, "session": session})
 
+    def annotate_local_clip(self, body: dict[str, Any]) -> None:
+        """Open the system's file dialog and copy the video chosen there into the project as a new annotate session.
+
+        The browser never names a path: the engine asks the analyst, so only a file they pick can be read."""
+        project_id = str(body.get("project_id") or "")
+        if self.store.get(project_id) is None:
+            raise ValueError("Open a saved project before adding a clip.")
+        selected = choose_video_file("Choose a clip to annotate")
+        if selected is None:
+            self.send_json(HTTPStatus.OK, {"cancelled": True})
+            return
+        if selected.suffix.lower() not in VIDEO_SUFFIXES or not selected.is_file():
+            raise ValueError("Choose a video file (MP4, MKV, MOV, AVI, WebM, M4V or TS).")
+        clips = self.editor_clips
+
+        def work(cancel: Any, update: Any) -> dict[str, Any]:
+            from telestration.clips import ImportCancelled
+            from telestration.tracker import Cancelled
+            try:
+                support = self.server.playback.support  # type: ignore[attr-defined]
+                playable = {key for key in ("h264", "hevc", "vp9", "av1") if support.get(key)} if support else None
+                clip = clips.import_clip(project_id, selected, selected.stem, local=True, progress=update, cancel=cancel,
+                                         playable=playable)
+                if cancel.is_set():
+                    clips.remove_clip(project_id, clip["id"])
+                    raise Cancelled()
+                session = clips.add_to_session(project_id, clip["id"], None, clip["name"])
+            except ImportCancelled:
+                raise Cancelled() from None
+            return {"clip": clip, "session": session}
+
+        # Copying or converting a long clip takes a while: it runs in the background and the page polls its progress.
+        self.send_json(HTTPStatus.ACCEPTED, {"job": self.tracking_jobs.start(work), "file": selected.name})
+
     def editor_sessions(self, path: str, body: dict[str, Any] | None) -> None:
         """The project's annotate sessions (GET), or rename / delete a session, or remove one clip (POST)."""
         parts = path.split("/")
@@ -3000,7 +3054,8 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
     def footage_file(self, token: str, selected: Path) -> dict[str, Any]:
-        """A match video for the player. On a Mac, formats WebKit cannot open play as HLS (app/playback.py)."""
+        """A match video for the player. Formats the player cannot open play as HLS (app/playback.py): on a Mac by
+        WebKit's known limits, on Windows and Linux by what the player reported it decodes."""
         url = self.server.playback.url(token, selected)  # type: ignore[attr-defined]
         return {
             "name": selected.name,
@@ -3008,6 +3063,8 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             "size": selected.stat().st_size,
             "url": url,
             "playback": "hls" if url.startswith("/api/hls/") else "direct",
+            # The player lacks a codec this video needs and cannot be given a converted copy: what to install.
+            "problem": self.server.playback.problem(selected) if url.startswith("/api/media/") else "",  # type: ignore[attr-defined]
             "needs_preparing": video_needs_preparing(selected),
         }
 
@@ -3150,6 +3207,9 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if path == "/api/folders/output/default":
             self.send_json(HTTPStatus.OK, {"path": str(self.server.default_export_dir or "")})  # type: ignore[attr-defined]
             return
+        if path == "/api/system":
+            self.send_json(HTTPStatus.OK, system_summary(_find_ffmpeg()))
+            return
         if path == "/api/performance":
             try:
                 record = clean_performance(json.loads((self.store.data_dir / "performance.json").read_text(encoding="utf-8")))
@@ -3282,6 +3342,10 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             body = self.read_json()
             if path == "/api/open-site":
                 self.send_json(HTTPStatus.OK, {"opened": update_check.open_source_site(str(body.get("site") or ""))})
+                return
+            if path == "/api/playback/support":
+                # What this computer's player decodes (ui/codecs.js): Windows and Linux convert what it cannot.
+                self.send_json(HTTPStatus.OK, {"support": self.server.playback.set_support(body)})  # type: ignore[attr-defined]
                 return
             if path == "/api/performance":
                 record = clean_performance(body)
@@ -3638,6 +3702,9 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 return
             if path == "/api/editor/clips":
                 self.annotate_clip(body)
+                return
+            if path == "/api/editor/clips/local":
+                self.annotate_local_clip(body)
                 return
             if path.startswith("/api/editor-sessions/"):
                 self.editor_sessions(path, body)

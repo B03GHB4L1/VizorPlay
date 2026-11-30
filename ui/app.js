@@ -31,6 +31,8 @@ document.addEventListener("click", async (event) => {
 });
 
 const apiRequest = async (path, options = {}) => {
+  // A video opened before the engine knows what the player decodes could be served in a form it cannot play.
+  if (path.startsWith("/api/files/")) await window.vizorCodecsReady;
   const response = await fetch(path, {
     ...options,
     headers: {
@@ -569,7 +571,7 @@ let videoUrl;
 // Where to put the playhead once a reloaded period video is ready.
 let pendingSeek = null;
 
-const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow, playback }, save = true) => {
+const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow, playback, problem }, save = true) => {
   if (videoUrl?.startsWith("blob:")) URL.revokeObjectURL(videoUrl);
   videoUrl = url;
   matchVideo.src = videoUrl;
@@ -589,10 +591,11 @@ const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow, playb
     activeMatch.video_path = path || "";
   }
   if (save) persistIntake();
-  // On a Mac, formats its player cannot open are converted a few seconds at a time as they play.
-  showToast(playback === "hls"
-    ? "Footage is used where it is and never leaves this device. This format is converted for the Mac player as it plays."
-    : "Footage is used where it is. It is not copied and never leaves this device.");
+  // Formats the player cannot open are converted a few seconds at a time as they play; a codec it lacks
+  // that cannot be converted for it is explained (app/playback.py, ui/codecs.js).
+  showToast(problem || (playback === "hls"
+    ? "Footage is used where it is and never leaves this device. This format is converted for this player as it plays."
+    : "Footage is used where it is. It is not copied and never leaves this device."));
 };
 
 // A video saved from a web stream in thousands of pieces takes the player many seconds to
@@ -1323,17 +1326,28 @@ eventDialog.addEventListener("click", (event) => {
 
 const heroBall = document.querySelector("[data-hero-ball]");
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-// Apple silicon Macs (an Apple GPU behind the webview) keep the supplied still picture of the
-// ball until this Mac has drawn the app smoothly for a while (ui/perf.js): the live 3D version
-// made the interface lag on fanless MacBook Airs. Only Apple hardware reports an Apple GPU.
-const usesAppleGpu = () => {
+// Computers with weak graphics keep the supplied still picture of the ball until they have drawn the
+// app smoothly for a while (ui/perf.js): the live 3D version made the interface lag on fanless
+// MacBook Airs. That means an Apple GPU on a Mac, and on Windows or Linux anything that is not a
+// dedicated NVIDIA or AMD card: Intel graphics, or software drawing (SwiftShader, llvmpipe,
+// "Microsoft Basic Render"). A machine with a dedicated card shows it at once; the performance record
+// still reduces effects on any computer that stutters.
+const earnsLiveBall = () => {
   try {
-    if (!/Mac/i.test(navigator.platform || "")) return false;
+    const platform = navigator.platform || "";
+    const mac = /Mac/i.test(platform);
+    const windows = /Win/i.test(platform);
+    const linux = /Linux|X11/i.test(platform) && !/Android/i.test(navigator.userAgent);
+    if (!mac && !windows && !linux) return false;
     const gl = document.createElement("canvas").getContext("webgl");
     const info = gl?.getExtension("WEBGL_debug_renderer_info");
     const name = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : "";
     gl?.getExtension("WEBGL_lose_context")?.loseContext();
-    return /Apple/i.test(name) && !/Intel|AMD|Radeon/i.test(name);
+    if (mac) return /Apple/i.test(name) && !/Intel|AMD|Radeon/i.test(name);
+    if (/SwiftShader|llvmpipe|softpipe|Basic Render|Intel/i.test(name) || !name) return true;
+    // Linux: only a dedicated NVIDIA card skips the wait (AMD there is often an integrated chip).
+    // Windows: a dedicated NVIDIA or Radeon card skips it ("Radeon Graphics" alone is an integrated chip).
+    return windows ? !/NVIDIA|GeForce|RTX|GTX|Quadro|Radeon (RX|Pro)/i.test(name) : !/NVIDIA|GeForce|Quadro|RTX/i.test(name);
   } catch {
     return false;
   }
@@ -1344,7 +1358,7 @@ const initializeBall = async () => {
   await window.vizorEffects?.ready;
   const effects = window.vizorEffects;
   if (effects && effects.mode() === "reduced") return;
-  if (usesAppleGpu() && !effects?.liveBall()) return;
+  if (earnsLiveBall() && !effects?.liveBall()) return;
   let renderer;
   let environment;
   try {

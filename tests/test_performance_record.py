@@ -26,7 +26,16 @@ class CleanTests(unittest.TestCase):
              "extra": "dropped", "frame": True},
         ]})
         self.assertEqual(cleaned["log"], [{"page": "filters", "at": 5, "ready": 120.2, "loaded": 0, "worst": 0, "frame": 0,
-                                           "checks": 0, "stutters": 3, "slow_frames": 0}])
+                                           "checks": 0, "stutters": 3, "slow_frames": 0,
+                                           "video_frames": 0, "video_dropped": 0, "video_mode": ""}])
+
+    def test_video_playback_is_kept_with_a_known_mode(self):
+        cleaned = clean_performance({"log": [
+            {"page": "index", "at": 1, "video_frames": 9000, "video_dropped": 12, "video_mode": "hls"},
+            {"page": "index", "at": 2, "video_frames": -5, "video_dropped": "x", "video_mode": "<script>"},
+        ]})["log"]
+        self.assertEqual([(v["video_frames"], v["video_dropped"], v["video_mode"]) for v in cleaned],
+                         [(9000, 12, "hls"), (0, 0, "")])
 
     def test_only_the_latest_entries_are_kept(self):
         cleaned = clean_performance({"windows": [1] * 50 + [0] * 5,
@@ -64,6 +73,32 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(saved["choice"], "reduced")
         self.assertNotIn("secret", json.loads((self.data / "performance.json").read_text(encoding="utf-8")))
         self.assertEqual(self.call(), saved)
+
+    def test_the_report_gets_the_system_and_export_encoder(self):
+        with urlopen(self.url.replace("/performance", "/system"), timeout=60) as response:
+            facts = json.loads(response.read())
+        self.assertTrue(facts["system"] and facts["machine"])
+        self.assertRegex(facts["encoder"], r"software|NVENC|unknown")
+        with urlopen(self.url.replace("/performance", "/health"), timeout=10) as response:
+            self.assertRegex(json.loads(response.read())["version"], r"^\d+\.\d+\.\d+$")
+
+    def test_the_report_gets_the_system_and_export_encoder(self):
+        with urlopen(self.url.replace("/performance", "/system"), timeout=60) as response:
+            facts = json.loads(response.read())
+        self.assertTrue(facts["system"] and facts["machine"])
+        self.assertRegex(facts["encoder"], r"software|NVENC|unknown")
+        with urlopen(self.url.replace("/performance", "/health"), timeout=10) as response:
+            self.assertRegex(json.loads(response.read())["version"], r"^[0-9]+[.][0-9]+[.][0-9]+$")
+
+    def test_the_player_reports_what_it_decodes(self):
+        request = Request(self.url.replace("/performance", "/playback/support"),
+                          data=json.dumps({"h264": True, "ac3": False, "hls": "yes", "extra": True}).encode(),
+                          headers={"Content-Type": "application/json"})
+        with urlopen(request, timeout=10) as response:
+            support = json.loads(response.read())["support"]
+        self.assertEqual((support["h264"], support["ac3"], support["hls"]), (True, False, False))
+        self.assertNotIn("extra", support)
+        self.assertEqual(self.server.playback.support, support)
 
     def test_damaged_file_reads_as_default(self):
         self.data.mkdir(parents=True, exist_ok=True)

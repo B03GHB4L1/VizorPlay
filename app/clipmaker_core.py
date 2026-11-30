@@ -1167,10 +1167,13 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
             if proc.returncode != 0:
                 raise ValueError(f"{error_label}: {stderr[-500:]}")
 
-        def cut_clip_ffmpeg(ffmpeg_bin, src_path, start, end, out_path, encoder=None):
+        def cut_clip_ffmpeg(ffmpeg_bin, src_path, start, end, out_path, encoder=None, target=None):
+            """`target`: the reel's picture (video_encoder.describe), so every part of one reel has one format."""
             raise_if_cancelled()
             encoder = encoder or encoder_state["name"]
-            before_input, video_codec = _video_encoder.video_args(encoder, ffmpeg_bin, int(video_crf), encoder_preset)
+            # 8-bit 4:2:0, SDR, progressive, constant frame rate, 48 kHz stereo (video_encoder.cut_args)
+            before_input, video_codec = _video_encoder.cut_args(encoder, ffmpeg_bin, int(video_crf), encoder_preset,
+                                                                src_path, target)
             duration = max(0.0, end - start)
             sound = _video_encoder.sound_map(ffmpeg_bin, src_path)
             if sound:
@@ -1182,6 +1185,8 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                     "-t", str(duration),
                     "-map", "0:v:0", *sound,
                     *video_codec,
+                    # cut_args makes the sound stereo: a 5.1 track (a channel-layout block in its AAC header)
+                    # played silent on a MacBook and in Windows Media Player.
                     "-c:a", "aac", "-b:a", audio_bitrate,
                     "-avoid_negative_ts", "make_zero",
                     out_path
@@ -1228,6 +1233,11 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                 from concurrent.futures import ThreadPoolExecutor
                 tmp_files = [os.path.join(tmp_dir, f"part_{i:04d}.mp4") for i in range(1, total + 1)]
                 encoder = encoder_state["name"]  # one encoder for every part of the reel
+                # One picture size and frame rate for every part: the video most parts come from (the first
+                # half and second half can be separate files recorded differently).
+                sources = [src for src, _, _ in clip_specs]
+                main = max(dict.fromkeys(sources), key=sources.count)
+                target = _video_encoder.describe(ffmpeg_bin, main)
                 done = [0]
                 done_lock = threading.Lock()
 
@@ -1238,7 +1248,7 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                         import shutil as _shutil
                         _shutil.copy2(src, tmp_files[index])
                     else:
-                        cut_clip_ffmpeg(ffmpeg_bin, src, start, end, tmp_files[index], encoder=encoder)
+                        cut_clip_ffmpeg(ffmpeg_bin, src, start, end, tmp_files[index], encoder=encoder, target=target)
                     with done_lock:
                         done[0] += 1
                         progress_queue.put({

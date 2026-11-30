@@ -585,6 +585,27 @@
   border: 0;
 }
 }
+:root[data-theme="dark"] .event-table-wrap .event-sizer > * {
+  border-top: 0;
+  border-bottom: 0;
+}
+:root[data-theme="dark"] .event-table-wrap .event-spacer > td {
+  border: 0;
+  background: transparent;
+}
+:root[data-theme="dark"] .codec-advice {
+  border-bottom: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+  background: color-mix(in srgb, #e08f4b 18%, Canvas);
+  color: CanvasText;
+}
+:root[data-theme="dark"] .perf-report {
+  border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+  background: Canvas;
+  color: CanvasText;
+}
+:root[data-theme="dark"] .perf-report::backdrop {
+  background: rgba(0,0,0,0.8);
+}
 
 /* filters.css */
 :root[data-theme="dark"] .filter-page {
@@ -2411,6 +2432,10 @@
 :root[data-theme="dark"] .annotate-lane-drawing.is-selected {
   background: var(--cm-ink);
 }
+:root[data-theme="dark"] .annotate-lane-marquee {
+  border: 1px dashed var(--cm-ink);
+  background: rgba(184,175,237,0.14);
+}
 :root[data-theme="dark"] .annotate-lane-drawing .annotate-lane-grip::after {
   background: var(--cm-ink);
 }
@@ -2476,6 +2501,14 @@
 :root[data-theme="dark"] .annotate-fields label.annotate-check,
 :root[data-theme="dark"] .annotate-check {
   color: var(--cm-ink);
+}
+:root[data-theme="dark"] .annotate-effects-title {
+  color: var(--cm-muted);
+}
+:root[data-theme="dark"] .annotate-effect[aria-pressed="true"] {
+  background: var(--cm-ink);
+  border-color: var(--cm-ink);
+  color: #2f2f2f;
 }
 :root[data-theme="dark"] .annotate-main .annotate-primary {
   border-color: var(--cm-accent);
@@ -2655,6 +2688,9 @@
   border: 1px solid var(--cm-rule);
   background: #2f2f2f;
   color: var(--cm-ink);
+}
+:root[data-theme="dark"] .annotate-library-progress {
+  accent-color: var(--cm-accent);
 }
 :root[data-theme="dark"] .annotate-library-empty {
   border: 1px dashed var(--cm-rule);

@@ -788,11 +788,14 @@ def _cut_tactical_clip(row, before=8, after=12):
     tmp.close()
     import video_encoder
     ffmpeg = _get_ffmpeg()
+    # Every clip in the first half's format, so clips from a separate second-half file join cleanly.
+    main = _video_state(row).get("video_path") or src
+    target = video_encoder.describe(ffmpeg, main) if os.path.isfile(main) else None
+    _, picture = video_encoder.cut_args(video_encoder.SOFTWARE, ffmpeg, 23, "ultrafast", src, target)
     result = subprocess.run([
         ffmpeg, "-y", "-ss", str(start_ts), "-i", src,
         "-t", str(duration), "-map", "0:v:0", *video_encoder.sound_map(ffmpeg, src),
-        "-c:v", "libx264", "-preset", "ultrafast", "-threads", "0",
-        "-c:a", "aac", "-avoid_negative_ts", "make_zero", out,
+        *picture, "-c:a", "aac", "-avoid_negative_ts", "make_zero", out,
     ], capture_output=True, text=True)
     if result.returncode != 0:
         raise ValueError(f"FFmpeg error: {result.stderr[-400:]}")

@@ -27,3 +27,25 @@ test("the live football on Apple GPUs needs a long smooth run and then stays", (
 test("a fixed choice is kept", () => {
   assert.equal(decide(record(Array(12).fill(1), { choice: "full" })).choice, "full");
 });
+
+const { sampleVideo } = await import("../ui/perf.js");
+const player = (src, total, dropped, time = 5) => ({
+  currentSrc: src, currentTime: time, getVideoPlaybackQuality: () => ({ totalVideoFrames: total, droppedVideoFrames: dropped }),
+});
+const page = (...videos) => ({ querySelectorAll: () => videos });
+const entry = () => ({ video_frames: 0, video_dropped: 0, video_mode: "" });
+
+test("video playback is recorded with dropped frames and how it was served", () => {
+  const direct = entry();
+  sampleVideo(direct, page(player("http://x/api/media/abc", 900, 7)));
+  assert.deepEqual(direct, { video_frames: 900, video_dropped: 7, video_mode: "direct" });
+  const hls = entry();
+  sampleVideo(hls, page(player("http://x/api/hls/0123/index.m3u8", 1200, 30)));
+  assert.equal(hls.video_mode, "hls");
+});
+
+test("a video that has not played, or has no quality report, is ignored", () => {
+  const none = entry();
+  sampleVideo(none, page(player("a", 0, 0), player("b", 100, 1, 0), { currentTime: 3 }));
+  assert.deepEqual(none, entry());
+});

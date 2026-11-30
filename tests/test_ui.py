@@ -15,6 +15,25 @@ class SharedUiTests(unittest.TestCase):
         self.assertIn('time - lastFrame < 1000 / 30', source)
         self.assertIn('if (reducedMotion.matches && stillRendered) return;', source)
 
+    def test_performance_report_covers_every_system_and_video_playback(self):
+        perf = (UI / "perf.js").read_text(encoding="utf-8")
+        self.assertNotIn("VizorPlay 1.0 ", perf)  # the version comes from the engine
+        for needle in ("/api/health", "/api/system", "getVideoPlaybackQuality", "Export encoder", "System:"):
+            self.assertIn(needle, perf)
+        self.assertNotIn("Apple GPU:", perf)
+        app = (UI / "app.js").read_text(encoding="utf-8")
+        self.assertIn("earnsLiveBall", app)  # Mac (Apple GPU) and Linux earn the live football; Windows has it at once
+        self.assertRegex(app, r"Linux\|X11")
+        self.assertIn("Basic Render", app)  # Windows with Intel or software graphics earns it too
+
+    def test_every_page_reports_the_player_codecs_before_opening_a_video(self):
+        theme = (UI / "theme.js").read_text(encoding="utf-8")
+        self.assertIn('window.vizorCodecsReady = import("./codecs.js', theme)
+        for name in ("app.js", "filters.js", "projects.js"):
+            self.assertIn("await window.vizorCodecsReady", (UI / name).read_text(encoding="utf-8"), name)
+        self.assertIn(".codec-advice", (UI / "styles.css").read_text(encoding="utf-8"))
+        self.assertIn("problem ||", (UI / "app.js").read_text(encoding="utf-8"))  # what to install, shown on Intake
+
     def test_vizorplay_brand_and_footer_version(self):
         for name in ("index.html", "filters.html", "analysis.html", "annotate.html"):
             source = (UI / name).read_text(encoding="utf-8")
@@ -468,6 +487,11 @@ class SharedUiTests(unittest.TestCase):
         for action in ('act("rename"', 'act("delete"', 'act("remove-clip"'):
             self.assertIn(action, library)
         self.assertIn("window.confirm(", library)  # removing clips asks first
+        # A clip already on this computer is added from the Annotate tab itself, through the engine's file dialog.
+        self.assertIn("data-library-add", html)
+        self.assertIn('projectRequest("/api/editor/clips/local", { project_id: projectId })', library)
+        self.assertIn("data-library-add-progress", html)  # a long conversion shows a bar and can be cancelled
+        self.assertIn("/api/editor-jobs/${jobId}/cancel", library)
         css = (UI / "annotate.css").read_text(encoding="utf-8")
         self.assertIn(".annotate-library-mode :is(.annotate-commands, .annotate-hint, .annotate-save) { display: none; }", css)
 

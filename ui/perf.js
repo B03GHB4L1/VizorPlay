@@ -2,8 +2,8 @@
 //
 // For a couple of seconds after a page opens, and after a click, key or scroll, it times the
 // gaps between drawn frames. A check "stutters" when several frames come late. Effects are reduced (theme.js: data-effects="reduced") only once many recent checks
-// stutter, so a fast computer keeps everything; a Mac with an Apple GPU gets the live football
-// back only after a long run of smooth checks. Nothing leaves the computer: the record is kept
+// stutter, so a fast computer keeps everything; a Mac with an Apple GPU, or a Windows or Linux computer
+// without a dedicated graphics card, gets the live football back only after a long run of smooth checks. Nothing leaves the computer: the record is kept
 // by the local engine (performance.json) and shown in the report (Ctrl+Shift+P) for copying.
 
 const LOG_SIZE = 40; // page visits and checks kept
@@ -15,7 +15,7 @@ const LATE_MS = 50; // at 60 Hz, two or more frames missed
 const STUTTER_LATE = 5;
 const RECENT = 12; // reduced once STUTTER_LIMIT of the last RECENT checks stutter
 const STUTTER_LIMIT = 5;
-const SMOOTH_FOR_BALL = 20; // live football on Apple GPUs after this many checks...
+const SMOOTH_FOR_BALL = 20; // live football on weak graphics after this many checks...
 const BALL_STUTTERS = 1; // ...with at most this many stutters among them
 
 const effects = () => window.vizorEffects;
@@ -47,8 +47,24 @@ const visitEntry = () => {
     slow_frames: 0,
     worst: 0,
     frame: 0,
+    video_frames: 0,
+    video_dropped: 0,
+    video_mode: "",
   };
   return visit;
+};
+
+// A match or clip video that has played during this visit: frames the player showed and dropped
+// (cumulative for the element), and whether the engine served the file as it is or as HLS.
+export const sampleVideo = (entry, root = document) => {
+  for (const video of root.querySelectorAll("video")) {
+    const quality = video.getVideoPlaybackQuality?.();
+    if (!quality || !quality.totalVideoFrames || video.currentTime <= 0) continue;
+    if (quality.totalVideoFrames < entry.video_frames) continue; // another, shorter-played video
+    entry.video_frames = quality.totalVideoFrames;
+    entry.video_dropped = quality.droppedVideoFrames || 0;
+    entry.video_mode = /\/api\/hls\//.test(video.currentSrc || video.src || "") ? "hls" : "direct";
+  }
 };
 
 export const decide = (value) => {
@@ -74,6 +90,7 @@ const finish = (gaps) => {
   entry.slow_frames += late;
   entry.worst = Math.max(entry.worst, Math.round(worst));
   entry.frame = Math.round(sorted[Math.floor(sorted.length / 2)] * 10) / 10;
+  sampleVideo(entry);
   const value = record();
   const log = value.log.filter((item) => !(item.page === entry.page && item.at === entry.at));
   value.log = [...log, { ...entry }].slice(-LOG_SIZE);
@@ -130,18 +147,40 @@ const gpu = () => {
   }
 };
 
-const summary = () => {
+// The app version and the system, as the engine reports them (the report still opens without them).
+const engineFacts = async () => {
+  const [health, system] = await Promise.all(["/api/health", "/api/system"].map((url) =>
+    fetch(url, { cache: "no-store" }).then((response) => (response.ok ? response.json() : {})).catch(() => ({}))));
+  const codecs = await import("./codecs.js?v=2").then((module) => module.detect()).catch(() => ({}));
+  return { version: health.version || "", ...system, codecs };
+};
+
+const videoLine = (log) => {
+  const played = log.filter((item) => item.video_frames > 0);
+  if (!played.length) return "Video: none played in the recorded visits";
+  const frames = played.reduce((sum, item) => sum + item.video_frames, 0);
+  const dropped = played.reduce((sum, item) => sum + item.video_dropped, 0);
+  const modes = [...new Set(played.map((item) => (item.video_mode === "hls" ? "converted as it plays (HLS)" : "played as it is")))];
+  return `Video: ${dropped} of ${frames} frames dropped (${(100 * dropped / frames).toFixed(1)}%); ${modes.join(", ")}`;
+};
+
+const summary = (facts = {}) => {
   const value = record();
   const stutters = value.windows.filter(Boolean).length;
+  const system = facts.system ? `${facts.system} ${facts.release || ""} ${facts.machine || ""}`.trim() : navigator.platform;
   const lines = [
-    "VizorPlay 1.0 performance report",
-    `Effects: ${effects()?.mode() || "full"} (choice: ${value.choice}; measured slow: ${value.slow ? "yes" : "no"}; live football on Apple GPU: ${value.ball ? "yes" : "no"})`,
+    `VizorPlay ${facts.version || ""} performance report`.replace("  ", " "),
+    `Effects: ${effects()?.mode() || "full"} (choice: ${value.choice}; measured slow: ${value.slow ? "yes" : "no"}; live football earned: ${value.ball ? "yes" : "no"})`,
     `Checks: ${value.windows.length}, stuttered: ${stutters}`,
+    `System: ${system}`,
+    `Player decodes: ${Object.entries(facts.codecs || {}).filter(([, yes]) => yes).map(([name]) => name).join(", ") || "not checked"}`,
     `Browser: ${navigator.userAgent}`,
+    videoLine(value.log),
+    `Export encoder: ${facts.encoder || "not reported"}`,
     `Cores: ${navigator.hardwareConcurrency || "?"}; memory: ${navigator.deviceMemory ? `${navigator.deviceMemory} GB` : "not reported"}; pixel ratio: ${devicePixelRatio}; screen: ${screen.width}x${screen.height}`,
     `Graphics: ${gpu()}`,
     "",
-    "When                 page        ready ms  loaded ms  checks  stutters  late frames  worst ms  frame ms",
+    "When                 page        ready ms  loaded ms  checks  stutters  late frames  worst ms  frame ms  video dropped/frames",
     ...value.log.slice().reverse().map((item) => [
       new Date(item.at).toISOString().slice(0, 19).replace("T", " ").padEnd(20),
       String(item.page).padEnd(11),
@@ -152,6 +191,7 @@ const summary = () => {
       String(item.slow_frames).padStart(12),
       String(item.worst).padStart(9),
       String(item.frame).padStart(9),
+      (item.video_frames ? `${item.video_dropped}/${item.video_frames} ${item.video_mode}` : "-").padStart(22),
     ].join(" ")),
   ];
   return lines.join("\n");
@@ -181,7 +221,8 @@ const build = () => {
     </form>`;
   const choice = dialog.querySelector("[data-perf-choice]");
   const text = dialog.querySelector("[data-perf-summary]");
-  const show = () => { choice.value = record().choice; text.value = summary(); };
+  let facts = {};
+  const show = () => { choice.value = record().choice; text.value = summary(facts); };
   choice.addEventListener("change", () => { save(decide({ ...record(), choice: choice.value })); show(); });
   dialog.querySelector("[data-perf-clear]").addEventListener("click", () => {
     save({ ...blank(), choice: record().choice });
@@ -200,7 +241,7 @@ const build = () => {
     setTimeout(() => { button.textContent = "Copy report"; }, 2000);
   });
   dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
-  dialog.show_ = show;
+  dialog.show_ = () => { show(); engineFacts().then((found) => { facts = found; show(); }); };
   document.body.appendChild(dialog);
 };
 

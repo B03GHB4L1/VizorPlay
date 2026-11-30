@@ -103,6 +103,8 @@ def parse_probe(text: str) -> dict:
             "tag": tag.group(1) if tag else "",
             "pix_fmt": pixels.group(1) if pixels else "",
             "default": "(default)" in details,
+            # Audio only: "stereo", "mono", "5.1(side)", "6 channels" (no layout stated)...
+            "layout": (re.search(r"\d+ Hz, ([^,]+)", details) or [None, ""])[1].strip() if kind == "Audio" else "",
         }
         if kind == "Video":
             if "(attached pic)" not in details and info["video"] is None:
@@ -140,6 +142,79 @@ def choose_tier(info: dict, suffix: str) -> str:
     if suffix.lower() in DIRECT_SUFFIXES and info.get("format") == MP4_FORMAT and sound_plays:
         return "direct"
     return "remux"
+
+
+# What ui/codecs.js asks the player (canPlayType) and reports to the engine. Codecs FFmpeg names one way and the
+# report another are mapped here.
+SUPPORT_KEYS = ("h264", "hevc", "vp9", "av1", "vp8", "mpeg2", "mpeg4", "wmv",
+                "aac", "mp3", "ac3", "eac3", "opus", "flac", "hls")
+_REPORTED_PICTURE = {"h264": "h264", "hevc": "hevc", "vp9": "vp9", "av1": "av1", "vp8": "vp8",
+                     "mpeg2video": "mpeg2", "mpeg1video": "mpeg2", "mpeg4": "mpeg4", "msmpeg4v3": "wmv",
+                     "wmv1": "wmv", "wmv2": "wmv", "wmv3": "wmv", "vc1": "wmv"}
+_REPORTED_SOUND = {"aac": "aac", "mp3": "mp3", "ac3": "ac3", "eac3": "eac3", "opus": "opus", "flac": "flac"}
+# Sound no WebView decodes, so never worth asking about.
+_SILENT_SOUND = {"dts", "truehd", "mlp"}
+
+
+def clean_support(value: object) -> dict:
+    """The player's report, reduced to known codecs and true/false."""
+    if not isinstance(value, dict):
+        raise ValueError("The player's codec report must be an object.")
+    return {key: value.get(key) is True for key in SUPPORT_KEYS}
+
+
+def tier_for_support(info: dict, support: dict) -> str:
+    """Windows and Linux: play directly unless the player said it cannot decode the picture or the sound.
+
+    Only codecs the player was asked about (and DTS/TrueHD, which no WebView decodes) change anything, so a file
+    that played directly before still does. A picture it lacks (HEVC without the Windows extension, H.264 on a
+    Linux without GStreamer's codecs) is converted; sound it lacks (AC-3 in Chromium) is converted to AAC with the
+    picture copied when that picture is H.264 or HEVC."""
+    video, audio = info.get("video"), info.get("audio")
+    if video is None:
+        return "direct"
+    picture = _REPORTED_PICTURE.get(video.get("codec", ""))
+    if picture and not support.get(picture):
+        return "transcode" if info.get("duration") else "direct"
+    sound = (audio or {}).get("codec", "")
+    sound_plays = audio is None or (sound not in _SILENT_SOUND and support.get(_REPORTED_SOUND[sound], True)
+                                    if sound in _REPORTED_SOUND else sound not in _SILENT_SOUND)
+    if sound_plays:
+        return "direct"
+    if picture in ("h264", "hevc") and video.get("tag") != "hev1":
+        return "remux"
+    return "transcode" if info.get("duration") else "direct"
+
+
+def missing_codecs_message(info: dict, support: dict, platform: str = sys.platform) -> str:
+    """What to install so this computer's player can show the video. Called when the player lacks a codec the video
+    needs and cannot play the converted form (HLS) either."""
+    video, audio = info.get("video") or {}, info.get("audio") or {}
+    picture = _REPORTED_PICTURE.get(video.get("codec", ""))
+    names = {"mpeg2": "MPEG-2", "mpeg4": "MPEG-4 Part 2", "wmv": "Windows Media", "hevc": "HEVC (H.265)", "h264": "H.264"}
+    lacks_picture = bool(picture) and not support.get(picture)
+    what = (f"{names.get(picture, picture.upper())} video" if lacks_picture
+            else f"{(audio.get('codec') or 'its').upper().replace('AC3', 'AC-3').replace('EAC3', 'E-AC-3')} sound")
+    windows = platform.startswith("win")
+    if lacks_picture and picture == "h264":  # the base codec itself: nothing would play
+        if windows:
+            return (f"This computer cannot play {what}. On Windows N or KN, install the Media Feature Pack (Settings, "
+                    "Apps, Optional features, Add a feature), restart, then open the video again.")
+        return (f"This computer cannot play {what}. Install your system's GStreamer codecs, then restart VizorPlay: "
+                "Debian or Ubuntu: sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-good gstreamer1.0-plugins-bad. "
+                "Fedora: sudo dnf install gstreamer1-plugin-libav gstreamer1-plugins-good gstreamer1-plugins-bad-free "
+                "gstreamer1-plugin-openh264. Arch: sudo pacman -S gst-libav gst-plugins-good gst-plugins-bad.")
+    if windows and picture == "hevc" and lacks_picture:
+        return (f"This computer cannot play {what}. Install \"HEVC Video Extensions\" from the Microsoft Store, "
+                "or update Microsoft Edge WebView2 Runtime so VizorPlay can convert it as it plays, then open it again.")
+    # Anything else is converted as it plays, which needs a player that opens HLS.
+    if windows:
+        return (f"This computer cannot play {what}, and its player is too old to play the converted form. Update "
+                "Microsoft Edge WebView2 Runtime (it updates with Microsoft Edge), restart VizorPlay, then open the video again.")
+    return (f"This computer cannot play {what}, and its player cannot play the converted form (HLS). Install "
+            "GStreamer's \"bad\" plugins, then restart VizorPlay: Debian or Ubuntu: sudo apt install gstreamer1.0-plugins-bad "
+            "gstreamer1.0-libav. Fedora: sudo dnf install gstreamer1-plugins-bad-free gstreamer1-plugin-libav. "
+            "Arch: sudo pacman -S gst-plugins-bad gst-libav.")
 
 
 def probe(ffmpeg: str, path: Path) -> dict:
@@ -455,6 +530,14 @@ class Session:
         if audio:
             command += ["-map", f"0:{audio['index']}"]
         scale = "scale=-2:'min(ih,1080)'"
+        # Deinterlaced and tone-mapped to SDR first (video_encoder.picture_filters), like every export.
+        try:
+            import video_encoder
+            prepare = [item for item in video_encoder.picture_filters(self.ffmpeg, video_encoder.describe(self.ffmpeg, self.path))
+                       if item != "format=yuv420p"]
+        except (OSError, subprocess.SubprocessError, ValueError, ImportError):
+            prepare = []
+        scale = ",".join([*prepare, scale])
         if self.encoder == VIDEOTOOLBOX:
             command += ["-vf", f"{scale},format=nv12", "-c:v", VIDEOTOOLBOX, "-b:v", "8M", "-maxrate", "12M",
                         "-bufsize", "16M", "-profile:v", "high", "-g", "100000"]
@@ -472,7 +555,9 @@ class Session:
     def _sound(audio: dict | None, mp4_pieces: bool = False) -> list[str]:
         if not audio:
             return []
-        if audio.get("codec") in COPY_AUDIO:
+        # Only stereo or mono AAC is copied: 5.1 AAC (a channel-layout block in its header) played silent on a
+        # MacBook and in Windows Media Player, so it is converted like any other sound.
+        if audio.get("codec") in COPY_AUDIO and audio.get("layout") in ("mono", "stereo"):
             # AAC from MPEG-TS carries ADTS headers, which MP4 pieces cannot hold: without this the
             # producer stops at the first piece. AAC already in MP4/MKV form passes through untouched.
             if mp4_pieces and audio.get("codec") == "aac":
@@ -579,11 +664,34 @@ class Playback:
         self.sessions: dict[str, tuple[tuple, Session]] = {}
         self.encoder: str | None = None
         self.readrate: list[str] | None = None
+        self.support: dict | None = None  # what the player reported it decodes (ui/codecs.js)
         shutil.rmtree(folder / "sessions", ignore_errors=True)  # left over from a crash
 
     @property
     def enabled(self) -> bool:
-        return self.platform == "darwin"
+        """The Mac always converts what WebKit cannot open. Windows and Linux do once their player has said which
+        codecs it lacks, and only when it plays HLS (Chromium in WebView2 and WebKitGTK with GStreamer do)."""
+        return self.platform == "darwin" or bool(self.support and self.support.get("hls"))
+
+    def set_support(self, value: object) -> dict:
+        support = clean_support(value)
+        with self.lock:
+            if support != self.support:
+                self.support = support
+                self.plans.clear()  # decided with the old report
+        return support
+
+    def problem(self, path: Path) -> str:
+        """Why this video cannot play on this computer, when the player lacks a codec and HLS too ("" otherwise)."""
+        if self.platform == "darwin" or not self.support or self.support.get("hls"):
+            return ""
+        try:
+            info = probe(self.find_ffmpeg(), path)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return ""
+        if tier_for_support(info, self.support) == "direct":
+            return ""
+        return missing_codecs_message(info, self.support, self.platform)
 
     @staticmethod
     def _key(path: Path) -> tuple[str, tuple]:
@@ -597,9 +705,11 @@ class Playback:
         if cached and cached[0] == signature:
             return cached[1], cached[2]
         info = probe(self.find_ffmpeg(), path)
-        tier = choose_tier(info, path.suffix)
+        support = self.support
+        tier = choose_tier(info, path.suffix) if self.platform == "darwin" else tier_for_support(info, support or {})
         with self.lock:
-            self.plans[key] = (signature, info, tier)
+            if support is self.support:
+                self.plans[key] = (signature, info, tier)
         return info, tier
 
     def url(self, token: str, path: Path) -> str:

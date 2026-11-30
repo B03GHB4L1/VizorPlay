@@ -17,7 +17,9 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import re
 import time
+from fractions import Fraction
 from pathlib import Path
 from typing import Optional
 
@@ -34,7 +36,29 @@ class HardwareEncodeError(RuntimeError):
     """A hardware encode failed; the caller should redo the work with x264."""
 
 
-_sound_cache: dict[tuple, Optional[str]] = {}
+_probe_cache: dict[tuple, str] = {}
+_filter_cache: dict[str, set] = {}
+_sound_cache = _probe_cache  # older name, cleared by tests
+
+
+def _probe_text(ffmpeg: str, source: str | os.PathLike) -> str:
+    """FFmpeg's description of the file (no ffprobe is bundled), cached while the file is unchanged."""
+    path = os.path.abspath(str(source))
+    try:
+        stat = os.stat(path)
+        key: tuple = (path, stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        key = (path,)
+    with _lock:
+        if key in _probe_cache:
+            return _probe_cache[key]
+    result = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-i", path], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, errors="replace", timeout=60,
+                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    text = result.stderr or ""
+    with _lock:
+        _probe_cache[key] = text
+    return text
 
 
 def sound_map(ffmpeg: str, source: str | os.PathLike) -> list[str]:
@@ -45,24 +69,138 @@ def sound_map(ffmpeg: str, source: str | os.PathLike) -> list[str]:
     file has no sound."""
     from playback import parse_probe
 
-    path = os.path.abspath(str(source))
-    try:
-        stat = os.stat(path)
-        key: tuple = (path, stat.st_size, stat.st_mtime_ns)
-    except OSError:
-        key = (path,)
+    audio = parse_probe(_probe_text(ffmpeg, source))["audio"]
+    return ["-map", f"0:{audio['index']}"] if audio else []
+
+
+# Frame rates written as FFmpeg prints them, and the exact rate they stand for.
+_NTSC = {"23.98": "24000/1001", "23.976": "24000/1001", "29.97": "30000/1001", "47.95": "48000/1001",
+         "59.94": "60000/1001", "119.88": "120000/1001"}
+EIGHT_BIT_420 = {"yuv420p", "yuvj420p", "nv12"}
+
+
+def describe(ffmpeg: str, source: str | os.PathLike) -> dict:
+    """The picture as players will show it: size after rotation, frame rate, pixel format, HDR, interlacing.
+
+    Read from `ffmpeg -i`. `rate` is the frame rate as FFmpeg takes it ("30000/1001", "25"); 0 when unknown."""
+    text = _probe_text(ffmpeg, source)
+    line = next((item for item in text.splitlines() if " Video: " in item and "attached pic" not in item), "")
+    size = re.search(r", (\d{2,5})x(\d{2,5})", line)
+    width, height = (int(size[1]), int(size[2])) if size else (0, 0)
+    fps = re.search(r", (\d+(?:\.\d+)?) fps", line) or re.search(r", (\d+(?:\.\d+)?) tbr", line)
+    rate = _NTSC.get(fps[1], fps[1]) if fps else "0"
+    # The nominal rate (tbr): for a phone clip whose rate varies, "fps" is an average such as 22.69, while the
+    # camera's own rate keeps every frame when the clip is made constant.
+    nominal = re.search(r", (\d+(?:\.\d+)?) tbr", line)
+    nominal_rate = _NTSC.get(nominal[1], nominal[1]) if nominal else rate
+    # "yuv420p(tv, bt709, top coded first (swapped))": the details may hold one level of brackets themselves
+    details = r"(?:\(((?:[^()]|\([^()]*\))*)\))?"
+    pixels = re.search(r"\), ([a-z0-9]+)" + details + r", \d{2,5}x\d{2,5}", line) or \
+        re.search(r", ([a-z0-9]+)" + details + r", \d{2,5}x\d{2,5}", line)
+    pix_fmt, colour = (pixels[1], pixels[2] or "") if pixels else ("", "")
+    interlaced = bool(re.search(r"(top|bottom) (coded )?first", colour))
+    rotation = re.search(r"rotation of (-?\d+(?:\.\d+)?) degrees", text)
+    turned = int(round(float(rotation[1]))) % 360 if rotation else 0
+    if turned in (90, 270):
+        width, height = height, width
+    audio = re.search(r"Audio: .*?, (\d{4,6}) Hz", text)
+    return {
+        "width": width, "height": height, "rate": rate, "fps": float(Fraction(rate)) if rate != "0" else 0.0,
+        "nominal_rate": nominal_rate,
+        # The constant rate a cut is made at: the nominal one, except for interlaced video, whose nominal rate
+        # often counts fields (1080i "25 fps, 50 tbr") while one deinterlaced frame is made per frame.
+        "play_rate": rate if interlaced else nominal_rate,
+        "pix_fmt": pix_fmt,
+        # PQ (HDR10, Dolby Vision base layer) or HLG: shown washed out unless converted to SDR
+        "hdr": "pq" if "smpte2084" in colour else ("hlg" if "arib-std-b67" in colour else ""),
+        # "top first", "bottom first", "top coded first (swapped)"...: broadcast 1080i/576i
+        "interlaced": interlaced,
+        "rotation": turned,
+        "sample_rate": int(audio[1]) if audio else 0,
+    }
+
+
+def frame_rate_varies(ffmpeg: str, source: str | os.PathLike, timeout: float = 600) -> bool:
+    """True when the frames are not evenly spaced (phones record this way): a frame number would not match a time.
+
+    Reads the picture's packet timestamps only (no decoding). More than 2% of gaps 25% away from the usual gap counts
+    as varying; a few uneven gaps (a dropped frame) do not."""
+    command = [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-i", str(source), "-map", "0:v:0",
+               "-c", "copy", "-f", "framecrc", "-"]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                            timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    times = []
+    for line in result.stdout.splitlines():
+        fields = [field.strip() for field in line.split(",")]
+        if line and not line.startswith("#") and len(fields) >= 3 and fields[2].lstrip("-").isdigit():
+            times.append(int(fields[2]))
+    times.sort()
+    gaps = [b - a for a, b in zip(times, times[1:]) if b > a]
+    if len(gaps) < 10:
+        return False
+    usual = sorted(gaps)[len(gaps) // 2]
+    uneven = sum(1 for gap in gaps if abs(gap - usual) > usual / 4)
+    return uneven > len(gaps) * 0.02
+
+
+def has_filter(ffmpeg: str, name: str) -> bool:
+    key = os.path.abspath(ffmpeg)
     with _lock:
-        if key in _sound_cache:
-            track = _sound_cache[key]
-            return ["-map", track] if track else []
-    result = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-i", path], stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True, errors="replace", timeout=60,
-                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-    audio = parse_probe(result.stderr or "")["audio"]
-    track = f"0:{audio['index']}" if audio else None
-    with _lock:
-        _sound_cache[key] = track
-    return ["-map", track] if track else []
+        found = _filter_cache.get(key)
+    if found is None:
+        try:
+            text = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True, timeout=30,
+                                  errors="replace", creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0).stdout
+        except (OSError, subprocess.SubprocessError):
+            text = ""
+        found = {parts[1] for parts in (line.split() for line in text.splitlines()) if len(parts) >= 3}
+        with _lock:
+            _filter_cache[key] = found
+    return name in found
+
+
+def picture_filters(ffmpeg: str, info: dict, target: Optional[dict] = None) -> list[str]:
+    """Filters that turn this picture into one every player shows: progressive, SDR, 8-bit 4:2:0, and (for the parts
+    of one reel) the reel's size. Empty for an ordinary 8-bit SDR progressive picture that already fits."""
+    chain = []
+    if info.get("interlaced"):
+        chain.append("bwdif=mode=send_frame:deint=interlaced")
+    if info.get("hdr"):
+        if has_filter(ffmpeg, "zscale") and has_filter(ffmpeg, "tonemap"):
+            chain.append("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+                         "zscale=t=bt709:m=bt709:r=tv")
+        else:  # this FFmpeg cannot tone-map: the picture plays, but looks flat
+            chain.append("colorspace=all=bt709:iall=bt2020:fast=1")
+    if target and target.get("width") and (info.get("width"), info.get("height")) != (target["width"], target["height"]):
+        width, height = target["width"], target["height"]
+        chain.append(f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                     f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1")
+    if chain or info.get("pix_fmt") not in EIGHT_BIT_420:
+        chain.append("format=yuv420p")
+    return chain
+
+
+def cut_args(encoder: str, ffmpeg: str, crf: int, preset: str, source: str | os.PathLike,
+             target: Optional[dict] = None) -> tuple[list[str], list[str]]:
+    """(arguments before -i, picture and sound output arguments) for one cut of `source`.
+
+    Every cut comes out 8-bit 4:2:0 H.264 at a constant frame rate, with 48 kHz stereo sound, so any player opens
+    it and the parts of a reel (perhaps from different files) join without a change of format part-way. `target`
+    is the reel's picture (`describe` of its main video); without one a cut keeps its own size and rate."""
+    info = describe(ffmpeg, source)
+    before, video = video_args(encoder, ffmpeg, crf, preset)
+    chain = picture_filters(ffmpeg, info, target)
+    if (chain or info.get("rotation")) and "-hwaccel_output_format" in before:
+        before = ["-hwaccel", "cuda"]  # frames come back to the processor for the filters (and rotation)
+    rate = (target or {}).get("play_rate") or info.get("play_rate") or "0"
+    output = list(video)
+    if chain:
+        output += ["-vf", ",".join(chain)]
+    elif encoder == SOFTWARE:
+        output += ["-pix_fmt", "yuv420p"]
+    if rate != "0":
+        output += ["-fps_mode", "cfr", "-r", rate]
+    return before, output + ["-ac", "2", "-ar", "48000"]
 
 
 def find_ffmpeg() -> str:
