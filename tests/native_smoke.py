@@ -201,7 +201,7 @@ def main():
                 for launch in range(launches):
                     if args.package:
                         version = installed_version(app, args.package)
-                        expected_version = args.upgrade_from if launch == 0 and args.upgrade_from else "1.0.2"
+                        expected_version = args.upgrade_from if launch == 0 and args.upgrade_from else "1.0.3"
                         assert version == expected_version, (version, expected_version)
                         versions.append(version)
                     stage(evidence, f"launch {launch + 1}: create native session")
@@ -223,7 +223,7 @@ def main():
                         assert driver.execute_script("const img = document.querySelector('.cm-logo img'); return !!img && img.complete && img.naturalWidth > 0 && img.src.endsWith('/assets/brand/vizorplay-wordmark.svg')")
                     footer = driver.find_element(By.CSS_SELECTOR, 'footer').text
                     # The predecessor's footer predates the full version number.
-                    assert ("Version " in footer) if launch == 0 and args.upgrade_from else ("Version 1.0.2" in footer), footer
+                    assert ("Version " in footer) if launch == 0 and args.upgrade_from else ("Version 1.0.3" in footer), footer
                     if launch == 0:
                         stage(evidence, "create and seed isolated project")
                         previous_url = driver.current_url
