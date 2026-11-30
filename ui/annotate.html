@@ -2,14 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
-  <script src="theme.js?v=1"></script>
+  <script src="theme.js?v=4"></script>
     <link rel="icon" href="assets/brand/vizorplay-mark.svg" type="image/svg+xml" />
   <title>VizorPlay - Annotate</title>
-  <link rel="stylesheet" href="styles.css?v=11" /><link rel="stylesheet" href="filters.css?v=2" /><link rel="stylesheet" href="compact.css?v=15" />
-  <link rel="stylesheet" href="design.css?v=6" /><link rel="stylesheet" href="analysis/native.css?v=11" /><link rel="stylesheet" href="annotate.css?v=37" />
+  <link rel="stylesheet" href="styles.css?v=12" /><link rel="stylesheet" href="filters.css?v=2" /><link rel="stylesheet" href="compact.css?v=15" />
+  <link rel="stylesheet" href="design.css?v=6" /><link rel="stylesheet" href="analysis/native.css?v=11" /><link rel="stylesheet" href="annotate.css?v=39" />
     <link rel="stylesheet" href="theme-dark.css?v=2" /><link rel="stylesheet" href="theme.css?v=3" />
   <link rel="preload" href="assets/fonts/GeistMono-Variable.ttf" as="font" type="font/ttf" crossorigin />
-  <script type="module" src="annotate.js?v=37"></script>
+  <script type="module" src="annotate.js?v=40"></script>
   <script type="module" src="update.js?v=1"></script>
   <script type="module" src="audio-warm.js?v=2"></script>
 </head>
@@ -51,7 +51,13 @@
     <section class="annotate-library" data-library aria-labelledby="library-title" hidden>
       <div class="annotate-library-head">
         <h2 id="library-title">Sessions in this project</h2>
-        <p class="annotate-muted">Each session keeps its clips and drawings. To start one, tick clips on the Filter page and choose Annotate, or press Annotate on any clip.</p>
+        <p class="annotate-muted">Each session keeps its clips and drawings. To start one, tick clips on the Filter page and choose Annotate, press Annotate on any clip, or add a video that is already on this computer.</p>
+        <div class="annotate-library-add">
+          <button type="button" class="annotate-primary" data-library-add title="Choose a video file from this computer. A copy goes into the project, so the original is never changed.">Add a clip from this computer</button>
+          <span class="annotate-muted" data-library-add-status role="status"></span>
+          <progress class="annotate-library-progress" data-library-add-progress max="1" aria-label="Adding the clip" hidden></progress>
+          <button type="button" class="annotate-session-tool" data-library-add-cancel hidden>Cancel</button>
+        </div>
       </div>
       <p class="annotate-error" data-library-error role="alert" hidden></p>
       <p class="annotate-library-empty" data-library-empty hidden>No clips have been annotated in this project yet.</p>
@@ -334,6 +340,6 @@
       </aside>
     </div>
   </main>
-  <footer class="app-footer"><span>VizorPlay</span><span>Version 1.0.2</span></footer>
+  <footer class="app-footer"><span>VizorPlay</span><span>Version 1.0.3</span></footer>
 </body>
 </html>

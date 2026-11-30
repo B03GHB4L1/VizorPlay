@@ -4,7 +4,9 @@ The Mac player (WebKit) only opens MP4/MOV with H.264 or HEVC and AAC, MP3 or
 ALAC sound; Windows opens far more. On a Mac the engine now serves other
 formats as HLS: the picture copied when WebKit can decode it, re-encoded when
 it cannot, and the sound always converted to AAC when it is anything else, so
-no video plays silent. Windows and Linux keep playing the file directly.
+no video plays silent. Windows and Linux play the file directly unless their
+player reported (ui/codecs.js) that it lacks the picture or sound codec; then
+the same HLS forms are used (2026-11-30).
 
 These tests run the real bundled FFmpeg on every platform's CI, so the Mac
 runner also exercises VideoToolbox when the runner allows it.
@@ -150,6 +152,61 @@ class ProbeTests(unittest.TestCase):
                 manager = playback.Playback(Path(folder) / "cache", lambda: self.fail("FFmpeg must not run"), platform)
                 with patch.object(playback, "probe", side_effect=AssertionError("no probing off a Mac")):
                     self.assertEqual(manager.url("a" * 32, video), f"/api/media/{'a' * 32}")
+
+    def test_windows_and_linux_convert_only_what_their_player_said_it_lacks(self):
+        def info(video, audio=None, tag=""):
+            return {"format": "matroska,webm", "duration": 60.0, "start": 0.0,
+                    "video": {"index": 0, "codec": video, "pix_fmt": "yuv420p", "tag": tag, "profile": ""},
+                    "audio": {"index": 1, "codec": audio, "layout": "stereo"} if audio else None}
+        chromium = playback.clean_support({"h264": True, "hevc": False, "vp9": True, "av1": True, "aac": True,
+                                           "mp3": True, "opus": True, "hls": True, "junk": True})
+        self.assertNotIn("junk", chromium)
+        cases = [
+            (info("h264", "aac"), "direct"),
+            (info("h264", "ac3"), "remux"),          # AC-3 sound is silent in Chromium: converted to AAC
+            (info("h264", "dts"), "remux"),          # no WebView plays DTS
+            (info("hevc", "aac"), "transcode"),      # no HEVC extension
+            (info("mpeg2video", "mp2"), "transcode"),  # broadcast recordings
+            (info("vp9", "eac3"), "transcode"),      # sound missing and a picture HLS cannot carry as it is
+            (info("prores", "pcm_s16le"), "direct"),  # never asked about: as before, the player tries it
+        ]
+        for details, expected in cases:
+            with self.subTest(video=details["video"]["codec"], audio=details["audio"]):
+                self.assertEqual(playback.tier_for_support(details, chromium), expected)
+
+    def test_a_player_report_switches_conversion_on_and_its_absence_explains(self):
+        with tempfile.TemporaryDirectory() as folder:
+            video = Path(folder) / "match.mkv"
+            video.write_bytes(b"not read")
+            probed = {"format": "matroska,webm", "duration": 60.0, "start": 0.0, "audio": None,
+                      "video": {"index": 0, "codec": "hevc", "pix_fmt": "yuv420p", "tag": "", "profile": ""}}
+            manager = playback.Playback(Path(folder) / "cache", lambda: "ffmpeg", "win32")
+            self.assertFalse(manager.enabled)
+            with patch.object(playback, "probe", return_value=probed):
+                manager.set_support({"h264": True, "aac": True, "hls": False})
+                self.assertEqual(manager.url("a" * 32, video), f"/api/media/{'a' * 32}")
+                self.assertIn("HEVC Video Extensions", manager.problem(video))
+                manager.set_support({"h264": True, "aac": True, "hls": True})
+                self.assertTrue(manager.enabled)
+                self.assertEqual(manager.url("a" * 32, video), f"/api/hls/{'a' * 32}/index.m3u8")
+                self.assertEqual(manager.problem(video), "")
+            mac = playback.Playback(Path(folder) / "mac", lambda: "ffmpeg", "darwin")
+            mac.set_support({"h264": True})
+            with patch.object(playback, "choose_tier", return_value="direct") as rules:
+                with patch.object(playback, "probe", return_value=probed):
+                    mac.plan(video)
+            rules.assert_called_once()  # the Mac keeps its own rules
+
+    def test_missing_codec_advice_names_what_to_install(self):
+        h264 = {"video": {"codec": "h264"}, "audio": {"codec": "ac3"}}
+        self.assertIn("Media Feature Pack", playback.missing_codecs_message(h264, {"h264": False}, "win32"))
+        self.assertIn("WebView2", playback.missing_codecs_message(h264, {"h264": True}, "win32"))
+        self.assertIn("gstreamer1.0-libav", playback.missing_codecs_message(h264, {"h264": False}, "linux"))
+        self.assertIn("plugins-bad", playback.missing_codecs_message(h264, {"h264": True}, "linux"))
+
+    def test_only_stereo_aac_is_copied_into_hls(self):
+        self.assertEqual(playback.Session._sound({"codec": "aac", "layout": "stereo"}), ["-c:a", "copy"])
+        self.assertIn("-ac", playback.Session._sound({"codec": "aac", "layout": "5.1"}))  # silent on a Mac otherwise
 
     def test_longest_gap_counts_the_tail(self):
         self.assertEqual(playback.longest_gap([0.0, 2.0, 4.0], {"duration": 30.0, "start": 0.0}), 26.0)

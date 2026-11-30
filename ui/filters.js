@@ -76,6 +76,8 @@ const setExportBusy = (busy) => {
 };
 
 const apiRequest = async (path, options = {}) => {
+  // A video opened before the engine knows what the player decodes could be served in a form it cannot play.
+  if (path.startsWith("/api/files/")) await window.vizorCodecsReady;
   const response = await fetch(path, {
     ...options,
     headers: {

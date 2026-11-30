@@ -61,14 +61,14 @@ Pick your computer below. A [user manual (PDF)](https://b03ghb4l1.github.io/Vizo
 
 | Your computer | Download this file | Needs |
 |---|---|---|
-| Windows 10 or 11 (64-bit) | `VizorPlay_1.0.2_x64-setup.exe` | - |
-| Mac with an Apple chip (M1, M2, M3, M4) | `VizorPlay_1.0.2_aarch64.dmg` | macOS 14 (Sonoma) or newer |
-| Mac with an Intel chip | `VizorPlay_1.0.2_x64.dmg` | macOS 12 (Monterey) or newer |
-| Ubuntu 22.04 or newer, Debian, Linux Mint (64-bit) | `VizorPlay_1.0.2_amd64.deb` | - |
+| Windows 10 or 11 (64-bit) | `VizorPlay_1.0.3_x64-setup.exe` | - |
+| Mac with an Apple chip (M1, M2, M3, M4) | `VizorPlay_1.0.3_aarch64.dmg` | macOS 14 (Sonoma) or newer |
+| Mac with an Intel chip | `VizorPlay_1.0.3_x64.dmg` | macOS 12 (Monterey) or newer |
+| Ubuntu 22.04 or newer, Debian, Linux Mint (64-bit) | `VizorPlay_1.0.3_amd64.deb` | - |
 
 ### Windows 10 and 11
 
-1. Download `VizorPlay_1.0.2_x64-setup.exe` from the [Releases](../../releases) page.
+1. Download `VizorPlay_1.0.3_x64-setup.exe` from the [Releases](../../releases) page.
 2. Close VizorPlay if it is open, then open the file you downloaded. It
    installs for your own account, so you don't need an administrator password.
 3. If Windows says "Windows protected your PC", click **More info**, then
@@ -152,12 +152,12 @@ installer you can verify.) When it finishes, follow the Homebrew steps above
 
 ### Linux (Ubuntu 22.04 or newer, Debian, Linux Mint)
 
-1. Download `VizorPlay_1.0.2_amd64.deb` from the [Releases](../../releases) page.
+1. Download `VizorPlay_1.0.3_amd64.deb` from the [Releases](../../releases) page.
 2. Close VizorPlay if it is open. Then double-click the file to install it, or
    open a terminal in your Downloads folder and type:
 
    ```sh
-   sudo apt install ./VizorPlay_1.0.2_amd64.deb
+   sudo apt install ./VizorPlay_1.0.3_amd64.deb
    ```
 
 3. Open **VizorPlay** from your apps menu.
@@ -198,6 +198,13 @@ When a new version comes out, a message appears at the bottom of the app.
 ---
 
 ## Version history
+
+### VizorPlay 1.0.3
+
+- Annotate a clip that is already on your computer, with progress and Cancel
+- Match videos whose format Windows or Linux can't play are converted as they play; missing codecs are explained
+- Fixed: silent reels from 5.1 matches on a Mac or in Windows Media Player, unplayable 10-bit and HDR exports,
+  reels from separately recorded halves changing format, and interlaced combing
 
 ### VizorPlay 1.0.2
 

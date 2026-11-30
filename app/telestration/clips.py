@@ -20,7 +20,10 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,6 +34,8 @@ from . import annotations, parts as cuts, pictures
 PROJECT_ID = re.compile(r"^[a-zA-Z0-9_-]{1,160}$")
 CLIP_ID = re.compile(r"^[a-f0-9]{32}$")
 MAX_CLIP_BYTES = 4 * 1024 ** 3  # a clip, not a match; refuse anything bigger
+MAX_LOCAL_SECONDS = 30 * 60  # a clip chosen on this computer: longer is a match, which belongs on Intake
+REENCODE_TIMEOUT = 20 * 60
 
 
 def _atomic_json(path: Path, value: Any) -> None:
@@ -45,6 +50,18 @@ def _atomic_json(path: Path, value: Any) -> None:
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def _discard(path: str | Path) -> None:
+    """Delete a half-written file. Windows (or a virus scan) can hold a stopped converter's file for a moment, so
+    try for a few seconds; a file that stays is only an unused leftover and must not hide why the work stopped."""
+    for _ in range(50):
+        try:
+            if os.path.exists(path):
+                os.unlink(path)
+            return
+        except OSError:
+            time.sleep(0.1)
 
 
 def probe_video(path: Path, ffmpeg: str) -> dict[str, Any]:
@@ -63,6 +80,128 @@ def probe_video(path: Path, ffmpeg: str) -> dict[str, Any]:
         raise ValueError("This clip has no usable frames.")
     return {"fps": round(fps, 3), "width": width, "height": height, "duration": round(seconds, 3),
             "frames": max(1, int(round(seconds * fps)))}
+
+
+# Pictures a Windows player (WebView2, Chromium) opens inside an MP4. A Mac or Linux WebView is stricter, so
+# there `playback.picture_copies` decides, the same rule the Mac match player uses.
+WINDOWS_PICTURES = {"h264", "hevc", "vp9", "av1"}
+
+
+def system_name() -> str:
+    return "windows" if os.name == "nt" else ("mac" if sys.platform == "darwin" else "linux")
+
+
+def plan_for(info: dict[str, Any], suffix: str, system: str, picture: dict[str, Any] | None = None,
+             playable: set[str] | None = None) -> str:
+    """How a chosen clip becomes an MP4 the editor's player opens: "copy" (the file as it is), "remux" (the picture
+    copied untouched into a new MP4, the sound converted when it is not stereo AAC) or "encode" (re-encoded).
+
+    Windows re-encodes only pictures its player cannot open. Mac and Linux follow the Mac match player's rules
+    (`playback.picture_copies`; HEVC tagged hev1, or HEVC out of an MPEG-TS file, is converted too). `playable` is
+    what this computer's player reported it decodes (ui/codecs.js): a codec it lacks (HEVC without the Windows
+    extension, say) is converted too.
+
+    `picture` (video_encoder.describe, plus "vfr") sends to "encode" what would play but mislead the editor:
+    an uneven frame rate (frame numbers would not match times), a rotated picture (drawn sideways), interlaced
+    fields (combing) and HDR (washed out, and exports must be SDR)."""
+    import playback
+    video, audio = info.get("video"), info.get("audio")
+    if video is None:
+        return "encode"
+    if picture and (picture.get("vfr") or picture.get("rotation") or picture.get("interlaced") or picture.get("hdr")):
+        return "encode"
+    if system == "windows":
+        copies = video.get("codec") in WINDOWS_PICTURES
+    else:
+        copies = (playback.picture_copies(video) and video.get("tag") != "hev1"
+                  and not (video.get("codec") == "hevc" and info.get("format") == "mpegts"))
+    if playable is not None and video.get("codec") not in playable:
+        copies = False
+    if not copies:
+        return "encode"
+    in_mp4 = suffix.lower() in (".mp4", ".m4v") and info.get("format") == playback.MP4_FORMAT
+    plain_sound = audio is None or (audio.get("codec") == "aac" and audio.get("layout") in ("mono", "stereo"))
+    if in_mp4 and video.get("codec") == "h264" and plain_sound:
+        return "copy"
+    return "remux"
+
+
+class ImportCancelled(Exception):
+    """The analyst stopped adding a clip; nothing is kept."""
+
+
+def make_playable(source: Path, target: Path, ffmpeg: str, seconds: float = 0.0,
+                  progress: Callable[[int, int], None] | None = None, cancel: Any = None,
+                  system: str | None = None, playable: set[str] | None = None) -> str:
+    """Write `target` (an MP4 the editor's player opens) from a clip chosen on this computer.
+
+    Returns what was done: "copy" (file copied as it is), "remux" (picture copied into an MP4, seconds of work) or
+    "encode" (picture re-encoded to H.264, reporting `progress(done, total)` and stopping with ImportCancelled
+    when `cancel`, a threading.Event, is set). See `plan_for` for which clip gets which."""
+    import playback
+    import video_encoder
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    info = playback.probe(ffmpeg, source)
+    picture = video_encoder.describe(ffmpeg, source)
+    picture["vfr"] = bool(info.get("video")) and video_encoder.frame_rate_varies(ffmpeg, source)
+    plan = plan_for(info, source.suffix, system or system_name(), picture, playable)
+    if plan == "copy":
+        shutil.copyfile(source, target)
+        return plan
+    video, audio = info.get("video") or {}, info.get("audio")
+    # The sound the player plays (the track marked default), not simply the first one.
+    command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-nostats", "-progress", "pipe:1", "-y",
+               "-i", str(source), "-map", "0:v:0", *video_encoder.sound_map(ffmpeg, source)]
+    if plan == "remux":
+        command += ["-c:v", "copy"]
+        if video.get("codec") == "hevc":
+            command += ["-tag:v", "hvc1"]
+    else:
+        # Upright (FFmpeg turns a rotated picture as it decodes), progressive, SDR, 8-bit, even-sized, and at a
+        # constant frame rate so each frame number is one fixed time.
+        chain = [item for item in video_encoder.picture_filters(ffmpeg, picture) if item != "format=yuv420p"]
+        chain += ["scale=trunc(iw/2)*2:trunc(ih/2)*2", "format=yuv420p"]
+        command += ["-vf", ",".join(chain), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
+        rate = picture.get("play_rate") or "0"
+        if rate != "0":
+            command += ["-fps_mode", "cfr", "-r", rate]
+    # Sound stays as it is only when it is stereo AAC; anything else becomes stereo AAC (a surround track can be
+    # silent on a Mac, and an AAC track with no stated layout cannot be re-encoded without choosing channels).
+    keep = audio and audio.get("codec") == "aac" and audio.get("layout") in ("mono", "stereo")
+    command += ["-c:a", "copy" if keep else "aac", *([] if keep else ["-ac", "2"]), "-b:a", "192k",
+                "-movflags", "+faststart", "-f", "mp4", str(target)]
+    total = max(1, int(seconds * 1_000_000))
+    deadline = time.monotonic() + REENCODE_TIMEOUT
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
+                                   text=True, creationflags=flags)
+        timer = threading.Timer(REENCODE_TIMEOUT, process.kill)
+        timer.start()
+        try:
+            for line in process.stdout:  # type: ignore[union-attr]
+                if cancel is not None and cancel.is_set():
+                    process.kill()
+                    raise ImportCancelled()
+                if line.startswith("out_time_us=") and progress:
+                    try:
+                        progress(min(total, max(0, int(line.split("=", 1)[1]))), total)
+                    except ValueError:
+                        pass  # "N/A" before the first frame
+            process.wait()
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            if process.stdout:
+                process.stdout.close()
+        if cancel is not None and cancel.is_set():
+            raise ImportCancelled()
+        if time.monotonic() >= deadline:
+            raise ValueError("Preparing this clip took too long. Cut it shorter first, then add it again.")
+        if process.returncode:
+            raise ValueError("This clip could not be converted for the editor. Try another file.")
+    return plan
 
 
 class EditorClips:
@@ -85,26 +224,38 @@ class EditorClips:
         return (folder / "clips" / f"{clip_id}.mp4", folder / "clips" / f"{clip_id}.json",
                 folder / "annotations" / f"{clip_id}.json")
 
-    def import_clip(self, project_id: str, source: Path, name: str) -> dict[str, Any]:
-        """Copy `source` into the project and describe it."""
+    def import_clip(self, project_id: str, source: Path, name: str, local: bool = False,
+                    progress: Callable[[int, int], None] | None = None, cancel: Any = None,
+                    playable: set[str] | None = None) -> dict[str, Any]:
+        """Copy `source` into the project and describe it.
+
+        `local` is a clip the analyst chose on this computer (not one VizorPlay cut): it may be any video
+        type and is re-encoded when the player could not open it as it is."""
         folder = self._project_dir(project_id)
         if not source.is_file():
-            raise ValueError("That clip is no longer available. Watch it again, then annotate it.")
+            raise ValueError("That clip is not there any more. Choose it again." if local
+                             else "That clip is no longer available. Watch it again, then annotate it.")
         size = source.stat().st_size
         if not 0 < size <= MAX_CLIP_BYTES:
             raise ValueError("That clip is empty or too large to annotate.")
         info = probe_video(source, self.ffmpeg())
+        if local and info["duration"] > MAX_LOCAL_SECONDS:
+            raise ValueError("That video is longer than 30 minutes. Add whole matches on Intake, or cut a clip from it first.")
         clip_id = uuid.uuid4().hex
         video, meta, _ = self._clip_paths(project_id, clip_id)
         video.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(dir=video.parent, prefix="saving-", suffix=".tmp")
         os.close(fd)
         try:
-            shutil.copyfile(source, temporary)
+            if local:
+                if make_playable(source, Path(temporary), self.ffmpeg(), info["duration"], progress, cancel,
+                                 playable=playable) != "copy":
+                    info = probe_video(Path(temporary), self.ffmpeg())  # the new file's own frames
+            else:
+                shutil.copyfile(source, temporary)
             os.replace(temporary, video)
         finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
+            _discard(temporary)
         stat = video.stat()
         clean_name = re.sub(r"\.mp4$", "", str(name or ""), flags=re.IGNORECASE).strip()[:120] or "Clip"
         record = {"id": clip_id, "project_id": folder.name, "name": clean_name,

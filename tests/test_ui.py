@@ -15,13 +15,32 @@ class SharedUiTests(unittest.TestCase):
         self.assertIn('time - lastFrame < 1000 / 30', source)
         self.assertIn('if (reducedMotion.matches && stillRendered) return;', source)
 
+    def test_performance_report_covers_every_system_and_video_playback(self):
+        perf = (UI / "perf.js").read_text(encoding="utf-8")
+        self.assertNotIn("VizorPlay 1.0 ", perf)  # the version comes from the engine
+        for needle in ("/api/health", "/api/system", "getVideoPlaybackQuality", "Export encoder", "System:"):
+            self.assertIn(needle, perf)
+        self.assertNotIn("Apple GPU:", perf)
+        app = (UI / "app.js").read_text(encoding="utf-8")
+        self.assertIn("earnsLiveBall", app)  # Mac (Apple GPU) and Linux earn the live football; Windows has it at once
+        self.assertRegex(app, r"Linux\|X11")
+        self.assertIn("Basic Render", app)  # Windows with Intel or software graphics earns it too
+
+    def test_every_page_reports_the_player_codecs_before_opening_a_video(self):
+        theme = (UI / "theme.js").read_text(encoding="utf-8")
+        self.assertIn('window.vizorCodecsReady = import("./codecs.js', theme)
+        for name in ("app.js", "filters.js", "projects.js"):
+            self.assertIn("await window.vizorCodecsReady", (UI / name).read_text(encoding="utf-8"), name)
+        self.assertIn(".codec-advice", (UI / "styles.css").read_text(encoding="utf-8"))
+        self.assertIn("problem ||", (UI / "app.js").read_text(encoding="utf-8"))  # what to install, shown on Intake
+
     def test_vizorplay_brand_and_footer_version(self):
         for name in ("index.html", "filters.html", "analysis.html", "annotate.html"):
             source = (UI / name).read_text(encoding="utf-8")
             # The brand panel shows the wordmark; the button's label names it.
             self.assertIn('<span class="cm-logo" aria-hidden="true"><img src="assets/brand/vizorplay-wordmark.svg" alt=""', source)
             self.assertIn('<link rel="icon" href="assets/brand/vizorplay-mark.svg" type="image/svg+xml" />', source)
-            self.assertIn('<span>VizorPlay</span><span>Version 1.0.2</span>', source)
+            self.assertIn('<span>VizorPlay</span><span>Version 1.0.3</span>', source)
             self.assertNotIn("ClipMaker", source)
             self.assertNotIn("<sup>", source)
             title = re.search(r"<title>(.*?)</title>", source).group(1)
@@ -35,12 +54,12 @@ class SharedUiTests(unittest.TestCase):
                 self.assertNotIn("<script", svg)
         config = json.loads((UI.parent / "src-tauri/tauri.conf.json").read_text())
         self.assertEqual(config["productName"], "VizorPlay")
-        self.assertEqual(config["version"], "1.0.2")
+        self.assertEqual(config["version"], "1.0.3")
         self.assertEqual(config["identifier"], "com.b4l1.clipmaker")
         for name in ("package.json", "package-lock.json"):
             package = json.loads((UI.parent / name).read_text())
             self.assertEqual(package["name"], "vizorplay-desktop")
-            self.assertEqual(package["version"], "1.0.2")
+            self.assertEqual(package["version"], "1.0.3")
         asset = (UI / "assets/vizorplay-football.glb").read_bytes()
         self.assertEqual(asset[:4], b"glTF")
         scene = json.loads(asset[20:20 + int.from_bytes(asset[12:16], "little")])
@@ -301,7 +320,7 @@ class SharedUiTests(unittest.TestCase):
         for name in ("index.html", "filters.html", "analysis.html", "annotate.html"):
             source = (UI / name).read_text(encoding="utf-8")
             self.assertIn('class="app-footer"', source)
-            self.assertIn("Version 1.0.2", source)
+            self.assertIn("Version 1.0.3", source)
             versions.append(re.findall(r'href="((?:styles|compact|design)\.css\?v=\d+)"', source))
         for other in versions[1:]:
             self.assertEqual(versions[0], other)
@@ -468,6 +487,11 @@ class SharedUiTests(unittest.TestCase):
         for action in ('act("rename"', 'act("delete"', 'act("remove-clip"'):
             self.assertIn(action, library)
         self.assertIn("window.confirm(", library)  # removing clips asks first
+        # A clip already on this computer is added from the Annotate tab itself, through the engine's file dialog.
+        self.assertIn("data-library-add", html)
+        self.assertIn('projectRequest("/api/editor/clips/local", { project_id: projectId })', library)
+        self.assertIn("data-library-add-progress", html)  # a long conversion shows a bar and can be cancelled
+        self.assertIn("/api/editor-jobs/${jobId}/cancel", library)
         css = (UI / "annotate.css").read_text(encoding="utf-8")
         self.assertIn(".annotate-library-mode :is(.annotate-commands, .annotate-hint, .annotate-save) { display: none; }", css)
 

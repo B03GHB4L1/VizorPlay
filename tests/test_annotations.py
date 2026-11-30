@@ -4,9 +4,11 @@ import json
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from urllib.error import HTTPError
+from unittest.mock import patch
 from urllib.request import Request, urlopen
 
 from app.telestration import annotations, timeline
@@ -341,12 +343,31 @@ class DocumentTests(unittest.TestCase):
             annotations.clean_document(document(*many), duration=2, frames=50)
 
 
-def make_clip(path: Path, seconds=2, fps=25, size="320x240"):
+def make_clip(path: Path, seconds=2, fps=25, size="320x240", codec="libx264", pix_fmt="yuv420p", audio=None, extra=()):
     path.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run([_find_ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-                    f"testsrc2=size={size}:rate={fps}:duration={seconds}", "-pix_fmt", "yuv420p",
-                    "-c:v", "libx264", "-preset", "ultrafast", str(path)], check=True)
+    command = [_find_ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+               f"testsrc2=size={size}:rate={fps}:duration={seconds}"]
+    if audio:
+        command += ["-f", "lavfi", "-i", f"sine=duration={seconds}"]
+    command += ["-pix_fmt", pix_fmt, "-c:v", codec]
+    if codec == "libx264":
+        command += ["-preset", "ultrafast"]
+    if audio:
+        command += ["-c:a", audio]
+    subprocess.run(command + list(extra) + [str(path)], check=True)
     return path
+
+
+def playback_info(path: Path) -> dict:
+    import playback
+    return playback.probe(_find_ffmpeg(), path)
+
+
+def frame_hashes(path: Path) -> list[str]:
+    """MD5 of every encoded video packet: equal lists mean the picture was copied, not re-encoded."""
+    result = subprocess.run([_find_ffmpeg(), "-hide_banner", "-loglevel", "error", "-i", str(path), "-map", "0:v:0",
+                             "-c", "copy", "-f", "framemd5", "-"], capture_output=True, text=True, check=True)
+    return [line.split(",")[-1].strip() for line in result.stdout.splitlines() if line and not line.startswith("#")]
 
 
 class EditorApiTests(unittest.TestCase):
@@ -457,6 +478,187 @@ class EditorApiTests(unittest.TestCase):
             status, result = self.call("/api/editor/clips", {"project_id": self.project["id"], "media": media})
             self.assertEqual(status, 404, media)
         self.assertFalse((self.data / "projects" / self.project["id"] / "clips").exists())
+
+    def pick(self, source):
+        """Make the system file dialog answer with `source` (or cancel, for None)."""
+        choice = self.data / "pick.txt"
+        choice.write_text("" if source is None else str(source), encoding="utf-8")
+        return patch.dict("os.environ", {"VIZORPLAY_TEST_VIDEO_PICK": str(choice)})
+
+    def add_local(self, source, project_id=None):
+        """Choose `source` in the (stand-in) file dialog and wait for the background copy. Returns (status, body)."""
+        # The environment stays patched until the job ends: restoring os.environ while the background
+        # thread starts ffmpeg races the exec on Linux ("[Errno 14] Bad address").
+        with self.pick(source):
+            status, started = self.call("/api/editor/clips/local", {"project_id": project_id or self.project["id"]})
+            if status != 202:
+                return status, started
+            for _ in range(200):
+                job = self.call(f"/api/editor-jobs/{started['job']['id']}")[1]["job"]
+                if job["status"] != "running":
+                    return (201, job["result"]) if job["status"] == "done" else (400, job)
+                time.sleep(0.1)
+        self.fail("the clip never finished being added")
+
+    def test_a_clip_from_this_computer_is_added_as_its_own_session(self):
+        mine = make_clip(self.data / "Downloads" / "Rice goal.mp4", seconds=2)
+        status, result = self.add_local(mine)
+        self.assertEqual(status, 201, result)
+        clip = result["clip"]
+        self.assertEqual((clip["name"], clip["frames"]), ("Rice goal", 50))
+        copied = self.data / "projects" / self.project["id"] / "clips" / f"{clip['id']}.mp4"
+        self.assertEqual(copied.read_bytes(), mine.read_bytes())  # an H.264 MP4 is copied untouched
+        self.assertTrue(mine.is_file())  # the original is never changed or moved
+        self.assertEqual([s["name"] for s in self.sessions()], ["Rice goal"])
+        self.assertEqual(self.call(f"/api/editor/{self.project['id']}/{clip['id']}")[0], 200)
+
+    def test_a_clip_the_player_cannot_open_is_converted(self):
+        mine = self.data / "Downloads" / "Odegaard.mkv"
+        make_clip(mine)
+        status, result = self.add_local(mine)
+        self.assertEqual(status, 201, result)
+        copied = self.data / "projects" / self.project["id"] / "clips" / f"{result['clip']['id']}.mp4"
+        self.assertEqual(probe_video(copied, _find_ffmpeg())["frames"], result["clip"]["frames"])
+        self.assertIn(b"ftyp", copied.read_bytes()[:16])  # a real MP4, not the MKV renamed
+        self.assertEqual(result["clip"]["name"], "Odegaard")
+
+    def test_cancelling_the_dialog_or_choosing_a_non_video_adds_nothing(self):
+        with self.pick(None):
+            status, result = self.call("/api/editor/clips/local", {"project_id": self.project["id"]})
+        self.assertEqual((status, result), (200, {"cancelled": True}))
+        notes = self.data / "Downloads" / "notes.txt"
+        notes.parent.mkdir(exist_ok=True)
+        notes.write_text("not a video")
+        broken = self.data / "Downloads" / "broken.mp4"
+        broken.write_bytes(b"not really a video")
+        for bad in (notes, broken):
+            status, _ = self.add_local(bad)
+            self.assertEqual(status, 400, bad.name)
+        status, _ = self.add_local(make_clip(self.data / "Downloads" / "ok.mp4"), "no-such-project")
+        self.assertEqual(status, 400)
+        self.assertEqual(self.sessions(), [])
+        folder = self.data / "projects" / self.project["id"] / "clips"
+        self.assertFalse(folder.exists() and any(folder.iterdir()))  # no half-copied file left behind
+
+    def test_converting_a_clip_reports_progress_and_can_be_cancelled(self):
+        mine = self.data / "Downloads" / "Long.mkv"
+        make_clip(mine, seconds=2)
+        with self.pick(mine):  # kept patched until the job ends (see add_local)
+            status, started = self.call("/api/editor/clips/local", {"project_id": self.project["id"]})
+            self.assertEqual(status, 202, started)
+            self.assertEqual(started["file"], "Long.mkv")
+            job_id = started["job"]["id"]
+            self.call(f"/api/editor-jobs/{job_id}/cancel", {})
+            for _ in range(100):
+                job = self.call(f"/api/editor-jobs/{job_id}")[1]["job"]
+                if job["status"] != "running":
+                    break
+                time.sleep(0.1)
+        # Cancelled in time: nothing is kept. (A tiny clip may finish first; then it is a normal session.)
+        self.assertIn(job["status"], ("cancelled", "done"))
+        if job["status"] == "cancelled":
+            self.assertEqual(self.sessions(), [])
+            folder = self.data / "projects" / self.project["id"] / "clips"
+            self.assertFalse(folder.exists() and any(folder.iterdir()))
+
+    def test_progress_is_reported_while_a_clip_is_converted(self):
+        from app.telestration import clips
+        seen = []
+        target = self.data / "out.mp4"
+        mine = make_clip(self.data / "Downloads" / "Old.avi", seconds=2, codec="mpeg4")  # no player opens this picture
+        self.assertEqual(clips.make_playable(mine, target, _find_ffmpeg(), 2.0, lambda done, total: seen.append(done / total)), "encode")
+        self.assertTrue(seen and seen[-1] > 0.9 and seen == sorted(seen), seen)
+        class Stopped:
+            def is_set(self):
+                return True
+        with self.assertRaises(clips.ImportCancelled):
+            clips.make_playable(mine, self.data / "never.mp4", _find_ffmpeg(), 2.0, None, Stopped())
+
+    def test_a_picture_that_plays_is_copied_not_re_encoded(self):
+        from app.telestration import clips
+        ffmpeg = _find_ffmpeg()
+        for system in ("windows", "mac", "linux"):
+            mine = make_clip(self.data / "Downloads" / f"{system}.mkv", audio="libmp3lame")
+            target = self.data / f"{system}.mp4"
+            self.assertEqual(clips.make_playable(mine, target, ffmpeg, 2.0, system=system), "remux", system)
+            before, after = playback_info(mine), playback_info(target)
+            self.assertEqual(after["video"]["codec"], "h264")
+            self.assertEqual(after["audio"]["codec"], "aac")  # only the sound was converted
+            self.assertEqual(frame_hashes(mine), frame_hashes(target), system)  # the picture is byte for byte the same
+        plain = make_clip(self.data / "Downloads" / "plain.mp4", audio="aac")
+        self.assertEqual(clips.make_playable(plain, self.data / "plain-out.mp4", ffmpeg, 2.0), "copy")
+
+    def test_each_system_re_encodes_only_what_its_player_cannot_open(self):
+        from app.telestration import clips
+        def info(codec, pix="yuv420p", audio="aac", tag="", fmt="matroska,webm"):
+            return {"format": fmt, "video": {"codec": codec, "profile": "", "tag": tag, "pix_fmt": pix},
+                    "audio": {"codec": audio, "layout": "stereo"} if audio else None}
+        ten_bit = info("h264", "yuv420p10le")
+        self.assertEqual(clips.plan_for(ten_bit, ".mkv", "windows"), "remux")
+        self.assertEqual(clips.plan_for(ten_bit, ".mkv", "mac"), "encode")
+        self.assertEqual(clips.plan_for(ten_bit, ".mkv", "linux"), "encode")  # Linux follows the Mac
+        vp9 = info("vp9", fmt="matroska,webm")
+        self.assertEqual(clips.plan_for(vp9, ".webm", "windows"), "remux")
+        self.assertEqual(clips.plan_for(vp9, ".webm", "mac"), "encode")
+        self.assertEqual(clips.plan_for(vp9, ".webm", "linux"), "encode")
+        for system in ("windows", "mac", "linux"):
+            self.assertEqual(clips.plan_for(info("mpeg4", fmt="avi"), ".avi", system), "encode")
+            self.assertEqual(clips.plan_for(info("wmv3", fmt="asf"), ".wmv", system), "encode")
+            self.assertEqual(clips.plan_for(info("h264", fmt="mov,mp4,m4a,3gp,3g2,mj2", audio=None), ".mp4", system), "copy")
+            self.assertEqual(clips.plan_for(info("h264", fmt="mov,mp4,m4a,3gp,3g2,mj2", audio="ac3"), ".mp4", system), "remux")
+        surround = info("h264", fmt="mov,mp4,m4a,3gp,3g2,mj2")
+        surround["audio"]["layout"] = "5.1(side)"
+        for system in ("windows", "mac", "linux"):
+            self.assertEqual(clips.plan_for(surround, ".mp4", system), "remux", system)  # its sound becomes stereo
+        # A codec this computer's player reported it lacks (HEVC without the Windows extension) is converted.
+        hevc = info("hevc", fmt="mov,mp4,m4a,3gp,3g2,mj2")
+        self.assertEqual(clips.plan_for(hevc, ".mp4", "windows"), "remux")
+        self.assertEqual(clips.plan_for(hevc, ".mp4", "windows", playable={"h264", "vp9"}), "encode")
+        # Pictures that would play but mislead the editor are re-encoded on every system.
+        plain = info("h264", fmt="mov,mp4,m4a,3gp,3g2,mj2")
+        for flag in ({"vfr": True}, {"rotation": 90}, {"interlaced": True}, {"hdr": "pq"}):
+            for system in ("windows", "mac", "linux"):
+                self.assertEqual(clips.plan_for(plain, ".mp4", system, flag), "encode", (flag, system))
+        self.assertEqual(clips.plan_for(plain, ".mp4", "windows", {"rotation": 0, "vfr": False}), "copy")
+        hev1 = info("hevc", tag="hev1", fmt="mov,mp4,m4a,3gp,3g2,mj2")
+        self.assertEqual(clips.plan_for(hev1, ".mp4", "mac"), "encode")
+        self.assertEqual(clips.plan_for(hev1, ".mp4", "windows"), "remux")
+        self.assertEqual(clips.plan_for(info("hevc", fmt="mpegts"), ".ts", "linux"), "encode")
+
+    def test_phone_and_broadcast_clips_are_made_steady_upright_and_progressive(self):
+        """Drawings sit on frame numbers: an uneven frame rate drifts, a rotated picture is drawn sideways, interlaced
+        fields comb. Such clips are converted on import, to a constant rate, upright and progressive."""
+        from app.telestration import clips
+        import video_encoder as ve
+        ffmpeg = _find_ffmpeg()
+        folder = self.data / "Downloads"
+        folder.mkdir(exist_ok=True)
+        phone = folder / "phone.mp4"  # 30 fps that drops to 15 fps half-way, as phones do in low light
+        subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=4",
+                        "-vf", "select='lt(t,2)+not(mod(n,2))'", "-fps_mode", "vfr", "-c:v", "libx264", "-preset",
+                        "ultrafast", "-pix_fmt", "yuv420p", "-video_track_timescale", "30000", str(phone)], check=True)
+        self.assertTrue(ve.frame_rate_varies(ffmpeg, phone))
+        steady = self.data / "steady.mp4"
+        self.assertEqual(clips.make_playable(phone, steady, ffmpeg, 4.0, system="windows"), "encode")
+        self.assertFalse(ve.frame_rate_varies(ffmpeg, steady))
+        self.assertEqual(probe_video(steady, ffmpeg)["fps"], 30.0)  # the camera's rate, not the 22.5 average
+        upright = make_clip(folder / "upright.mp4", size="320x240")
+        turned = folder / "turned.mp4"
+        subprocess.run([ffmpeg, "-v", "error", "-y", "-display_rotation", "90", "-i", str(upright), "-c", "copy",
+                        str(turned)], check=True)
+        out = self.data / "turned-out.mp4"
+        self.assertEqual(clips.make_playable(turned, out, ffmpeg, 2.0, system="mac"), "encode")
+        made = probe_video(out, ffmpeg)
+        self.assertEqual((made["width"], made["height"]), (240, 320))  # what the analyst sees, so drawings line up
+        self.assertEqual(ve.describe(ffmpeg, out)["rotation"], 0)
+        fields = folder / "broadcast.mkv"
+        subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=50:duration=2",
+                        "-vf", "tinterlace=mode=interleave_top,setfield=tff", "-flags", "+ildct+ilme", "-c:v", "libx264",
+                        "-preset", "ultrafast", "-x264-params", "tff=1", str(fields)], check=True)
+        self.assertTrue(ve.describe(ffmpeg, fields)["interlaced"])
+        out = self.data / "fields-out.mp4"
+        self.assertEqual(clips.make_playable(fields, out, ffmpeg, 2.0, system="linux"), "encode")
+        self.assertFalse(ve.describe(ffmpeg, out)["interlaced"])
 
     def sessions(self):
         status, result = self.call(f"/api/editor-sessions/{self.project['id']}")

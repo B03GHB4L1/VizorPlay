@@ -4,6 +4,8 @@ const operations = new Set();
 let failure;
 
 export const projectRequest = async (path, body) => {
+  // A video opened before the engine knows what the player decodes could be served in a form it cannot play.
+  if (path.startsWith("/api/files/") || path.startsWith("/api/editor/clips/local")) await window.vizorCodecsReady;
   // Analysis charts are drawn for the app's light or dark theme (ui/theme.js).
   if (body && typeof body === "object" && !Array.isArray(body) && path.startsWith("/api/analysis/")) {
     body = { ...body, theme: window.vizorTheme?.get?.() || "light" };

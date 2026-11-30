@@ -228,9 +228,10 @@ class FallbackMediaTests(unittest.TestCase):
         calls = []
         original = server.render_preview_clip
 
-        def record(*args):
+        def record(*args, **options):
             calls.append(args[-1])
-            return original(*args)
+            self.assertIsNotNone(options.get("target"))  # every piece made in one format
+            return original(*args, **options)
         events = [{"minute": 0, "second": 2, "period": "FirstHalf"}, {"minute": 0, "second": 8, "period": "FirstHalf"}]
         windows = iter([(1, 1.0, 2.0), (1, 6.0, 2.0)] * 2)
         with patch.object(ve, "resolve", return_value=ve.NVENC), patch.object(ve, "video_args", side_effect=broken_hardware), \
@@ -270,6 +271,9 @@ class SoundTrackTests(unittest.TestCase):
                              ["-map", "0", "-map", "1", "-map", "2", "-c:a", "ac3",
                               "-disposition:a:0", "0", "-disposition:a:1", "0"])
         cls.mute = make("no-sound.mkv", picture, [])
+        surround = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12,"
+                    "pan=5.1(side)|FL=c0|FR=c0|FC=c0|LFE=c0|SL=c0|SR=c0"]
+        cls.surround = make("surround.mkv", picture + surround, ["-map", "0", "-map", "1", "-c:a", "ac3"])
         cls.csv = cls.root / "match.csv"
         cls.csv.write_text("minute,second,type,period,team\n0,2,Goal,1,Home\n0,8,Goal,1,Away\n", encoding="utf-8")
 
@@ -322,11 +326,135 @@ class SoundTrackTests(unittest.TestCase):
             for path in files:
                 self.assertGreater(self.loudness(path), -40, path.name)
 
+    def test_surround_sound_is_exported_as_stereo(self):
+        """A 5.1 track (its AAC header then carries a channel-layout block) played silent on a MacBook."""
+        for individual in (False, True):
+            out = self.root / f"surround-{individual}"
+            match = {"id": "m", "csv_path": str(self.csv), "video_path": str(self.surround),
+                     "markers": {"1H": "00:00:00", "2H": "00:00:00"}}
+            config = build_clip_config(match, {
+                "dry_run": False, "individual_clips": individual, "video_encoder": "software",
+                "output_dir": str(out), "output_filename": "Reel", "encoder_preset": "ultrafast",
+                "clip_windows": [{"start": 1, "end": 3, "period": 1}, {"start": 6, "end": 9, "period": 1}]},
+                self.root)
+            core.run_clip_maker(config, queue.Queue(), queue.Queue())
+            for path in sorted(out.glob("*.mp4")):
+                self.assertGreater(self.loudness(path), -40, path.name)
+                text = subprocess.run([self.ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
+                self.assertIn("stereo", text, path.name)
+        preview = render_preview_clip(str(self.surround), 2, 6, self.root / "previews", 20, "ultrafast", "128k", ve.SOFTWARE)
+        self.assertIn("stereo", subprocess.run([self.ffmpeg, "-hide_banner", "-i", str(preview)], capture_output=True, text=True).stderr)
+
     def test_annotate_reads_the_sound_the_app_plays(self):
         from telestration import export
         wav = self.root / "annotate.wav"
         export.write_audio(self.ffmpeg, self.two, {"fps": 25.0, "frames": 300}, [], wav)
         self.assertGreater(self.loudness(wav), -40)
+
+
+class PictureTests(unittest.TestCase):
+    """Every cut plays everywhere and the parts of one reel share one format (2026-11-30): 10-bit and HDR sources
+    exported as High 10 H.264 that Windows Media Player, QuickTime and phones cannot show; a separate second-half
+    file recorded at another size, rate or sample rate changed format part-way through a reel."""
+
+    LINES = {
+        "broadcast": "  Stream #0:0[0x100]: Video: h264 (High) ([27][0][0][0] / 0x001B), yuv420p(tv, bt709, top coded first (swapped)), "
+                     "1920x1080 [SAR 1:1 DAR 16:9], 25 fps, 50 tbr, 90k tbn\n  Stream #0:1: Audio: ac3, 48000 Hz, 5.1(side), fltp",
+        "hdr": "  Stream #0:0: Video: hevc (Main 10), yuv420p10le(tv, bt2020nc/bt2020/smpte2084, progressive), 3840x2160, "
+               "59.94 fps, 59.94 tbr, 1k tbn",
+        "phone": "  Stream #0:0: Video: h264 (High), yuv420p(tv, bt709, progressive), 1920x1080, 22.69 fps, 30 tbr, 600 tbn\n"
+                 "      Side data:\n        displaymatrix: rotation of -90.00 degrees",
+    }
+
+    def describe(self, name):
+        with patch.object(ve, "_probe_text", return_value=self.LINES[name]):
+            return ve.describe("ffmpeg", "x")
+
+    def test_description_reads_fields_hdr_rotation_and_rates(self):
+        broadcast = self.describe("broadcast")
+        self.assertEqual((broadcast["pix_fmt"], broadcast["interlaced"], broadcast["play_rate"], broadcast["sample_rate"]),
+                         ("yuv420p", True, "25", 48000))  # 50 tbr counts fields
+        hdr = self.describe("hdr")
+        self.assertEqual((hdr["hdr"], hdr["rate"], hdr["pix_fmt"]), ("pq", "60000/1001", "yuv420p10le"))
+        phone = self.describe("phone")
+        self.assertEqual((phone["width"], phone["height"], phone["rotation"], phone["play_rate"]), (1080, 1920, 270, "30"))
+
+    def test_filters_only_for_pictures_that_need_them(self):
+        with patch.object(ve, "has_filter", return_value=True):
+            self.assertEqual(ve.picture_filters("ffmpeg", {"pix_fmt": "yuv420p", "width": 1920, "height": 1080}), [])
+            self.assertEqual(ve.picture_filters("ffmpeg", {"pix_fmt": "yuv420p10le"}), ["format=yuv420p"])
+            chain = ",".join(ve.picture_filters("ffmpeg", self.describe("broadcast")))
+            self.assertTrue(chain.startswith("bwdif"), chain)
+            self.assertIn("tonemap", ",".join(ve.picture_filters("ffmpeg", self.describe("hdr"))))
+            fitted = ",".join(ve.picture_filters("ffmpeg", {"pix_fmt": "yuv420p", "width": 1280, "height": 720},
+                                                 {"width": 1920, "height": 1080}))
+            self.assertIn("pad=1920:1080", fitted)
+        with patch.object(ve, "has_filter", return_value=False):  # an FFmpeg without zimg still makes SDR
+            self.assertIn("colorspace", ",".join(ve.picture_filters("ffmpeg", self.describe("hdr"))))
+
+    def test_filters_bring_cuda_frames_back_and_every_cut_is_constant_rate_stereo(self):
+        with patch.object(ve, "_probe_text", return_value=self.LINES["hdr"]),                 patch.object(ve, "probe", return_value={"encoder": ve.NVENC, "cuda_decode": True}),                 patch.object(ve, "has_filter", return_value=True):
+            before, output = ve.cut_args(ve.NVENC, "ffmpeg", 20, "veryfast", "x")
+        self.assertEqual(before, ["-hwaccel", "cuda"])  # filters run on the processor
+        self.assertEqual(output[output.index("-r") + 1], "60000/1001")
+        self.assertEqual(output[-4:], ["-ac", "2", "-ar", "48000"])
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.temporary.name)
+        cls.ffmpeg = ve.find_ffmpeg()
+
+        def make(name, size, rate, sample_rate, extra):
+            path = cls.root / name
+            subprocess.run([cls.ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate={rate}:duration=6",
+                            "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={sample_rate}:duration=6",
+                            *extra, "-c:a", "aac", str(path)], check=True, capture_output=True, timeout=120)
+            return path
+        cls.first = make("first.mp4", "640x360", 25, 48000, ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+        cls.second = make("second.mkv", "1280x720", 30, 44100, ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le"])
+        cls.csv = cls.root / "match.csv"
+        cls.csv.write_text("minute,second,type,period,team\n0,2,Goal,1,Home\n0,3,Goal,2,Away\n", encoding="utf-8")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    def frames(self, path):
+        result = subprocess.run([self.ffmpeg, "-hide_banner", "-i", str(path), "-vf", "showinfo", "-f", "null", "-"],
+                                capture_output=True, text=True, timeout=120)
+        return set(re.findall(r" s:(\d+x\d+)", result.stderr)), result.stderr
+
+    def test_a_reel_from_two_differently_recorded_halves_keeps_one_format(self):
+        out = self.root / "reel"
+        match = {"id": "m", "csv_path": str(self.csv), "video_path": str(self.first),
+                 "period_videos": {"1H": str(self.first), "2H": str(self.second)},
+                 "markers": {"1H": "00:00:00", "2H": "00:00:00"}}
+        config = build_clip_config(match, {
+            "dry_run": False, "individual_clips": False, "video_encoder": "software", "output_dir": str(out),
+            "output_filename": "Reel", "encoder_preset": "ultrafast",
+            "clip_windows": [{"start": 0.5, "end": 2.5, "period": 1}, {"start": 1, "end": 3.5, "period": 2}]}, self.root)
+        core.run_clip_maker(config, queue.Queue(), queue.Queue())
+        reel = out / "Reel.mp4"
+        sizes, text = self.frames(reel)
+        self.assertEqual(sizes, {"640x360"})  # the 720p half is fitted, not switched to
+        header = subprocess.run([self.ffmpeg, "-hide_banner", "-i", str(reel)], capture_output=True, text=True).stderr
+        self.assertIn("yuv420p(", header)
+        self.assertNotIn("High 10", header)
+        self.assertIn("48000 Hz, stereo", header)
+        self.assertRegex(header, r", 25 fps")
+        self.assertAlmostEqual(self.duration(reel), 4.5, delta=0.3)
+
+    def duration(self, path):
+        text = subprocess.run([self.ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
+        hours, minutes, seconds = re.search(r"Duration: (\d+):(\d+):([\d.]+)", text).groups()
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+    def test_a_ten_bit_watched_clip_comes_out_eight_bit(self):
+        preview = render_preview_clip(str(self.second), 1, 3, self.root / "previews", 20, "ultrafast", "128k", ve.SOFTWARE)
+        header = subprocess.run([self.ffmpeg, "-hide_banner", "-i", str(preview)], capture_output=True, text=True).stderr
+        self.assertNotIn("10le", header)
+        self.assertNotIn("High 10", header)
 
 
 if __name__ == "__main__":

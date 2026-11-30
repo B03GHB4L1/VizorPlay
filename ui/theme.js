@@ -104,20 +104,22 @@
     record: () => perf,
     store: storePerf,
     ready,
-    // The live football on Apple silicon only after this Mac has drawn the app smoothly for a while.
+    // Weak graphics (an Apple GPU, or Intel or software drawing on Windows and Linux) earn the live football only after a smooth run.
     liveBall: () => effectsMode() === "full" && (perf?.choice === "full" || perf?.ball === true),
   };
   applyEffects();
   window.addEventListener("storage", (event) => { if (event.key === PERF_KEY) { perf = readPerf(); applyEffects(); } });
-  const openReport = () => import("./perf.js?v=1").then((module) => module.openReport()).catch(() => {});
+  const openReport = () => import("./perf.js?v=4").then((module) => module.openReport()).catch(() => {});
   document.addEventListener("keydown", (event) => {
     if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "p") {
       event.preventDefault();
       openReport();
     }
   });
+  // What the video player decodes, told to the engine before any page opens a video (ui/codecs.js).
+  window.vizorCodecsReady = import("./codecs.js?v=2").then((module) => module.report()).catch(() => null);
   window.addEventListener("load", () => {
-    setTimeout(() => import("./perf.js?v=1").then((module) => module.start()).catch(() => {}), 300);
+    setTimeout(() => import("./perf.js?v=4").then((module) => module.start()).catch(() => {}), 300);
   });
 
   // Full screen for the whole window, next to the theme switch on every page. In the
