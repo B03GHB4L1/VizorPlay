@@ -487,15 +487,17 @@ class EditorApiTests(unittest.TestCase):
 
     def add_local(self, source, project_id=None):
         """Choose `source` in the (stand-in) file dialog and wait for the background copy. Returns (status, body)."""
+        # The environment stays patched until the job ends: restoring os.environ while the background
+        # thread starts ffmpeg races the exec on Linux ("[Errno 14] Bad address").
         with self.pick(source):
             status, started = self.call("/api/editor/clips/local", {"project_id": project_id or self.project["id"]})
-        if status != 202:
-            return status, started
-        for _ in range(200):
-            job = self.call(f"/api/editor-jobs/{started['job']['id']}")[1]["job"]
-            if job["status"] != "running":
-                return (201, job["result"]) if job["status"] == "done" else (400, job)
-            time.sleep(0.1)
+            if status != 202:
+                return status, started
+            for _ in range(200):
+                job = self.call(f"/api/editor-jobs/{started['job']['id']}")[1]["job"]
+                if job["status"] != "running":
+                    return (201, job["result"]) if job["status"] == "done" else (400, job)
+                time.sleep(0.1)
         self.fail("the clip never finished being added")
 
     def test_a_clip_from_this_computer_is_added_as_its_own_session(self):
@@ -541,17 +543,17 @@ class EditorApiTests(unittest.TestCase):
     def test_converting_a_clip_reports_progress_and_can_be_cancelled(self):
         mine = self.data / "Downloads" / "Long.mkv"
         make_clip(mine, seconds=2)
-        with self.pick(mine):
+        with self.pick(mine):  # kept patched until the job ends (see add_local)
             status, started = self.call("/api/editor/clips/local", {"project_id": self.project["id"]})
-        self.assertEqual(status, 202, started)
-        self.assertEqual(started["file"], "Long.mkv")
-        job_id = started["job"]["id"]
-        self.call(f"/api/editor-jobs/{job_id}/cancel", {})
-        for _ in range(100):
-            job = self.call(f"/api/editor-jobs/{job_id}")[1]["job"]
-            if job["status"] != "running":
-                break
-            time.sleep(0.1)
+            self.assertEqual(status, 202, started)
+            self.assertEqual(started["file"], "Long.mkv")
+            job_id = started["job"]["id"]
+            self.call(f"/api/editor-jobs/{job_id}/cancel", {})
+            for _ in range(100):
+                job = self.call(f"/api/editor-jobs/{job_id}")[1]["job"]
+                if job["status"] != "running":
+                    break
+                time.sleep(0.1)
         # Cancelled in time: nothing is kept. (A tiny clip may finish first; then it is a normal session.)
         self.assertIn(job["status"], ("cancelled", "done"))
         if job["status"] == "cancelled":
