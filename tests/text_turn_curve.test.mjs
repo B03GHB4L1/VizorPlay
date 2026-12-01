@@ -9,12 +9,12 @@ const measure = (line) => line.length * 20; // every letter 20 px wide at any si
 const text = (style = {}, words = "HELLO WORLD") => newItem("text", [[0.5, 0.5]], { from: 0, to: 1, text: words, style });
 
 test("every font names a stack that ends in a generic family, and the item's font is the one used", () => {
-  assert.ok(Object.keys(TEXT_FONTS).length >= 8);
+  assert.ok(Object.keys(TEXT_FONTS).length >= 7);
   for (const { label, stack } of Object.values(TEXT_FONTS)) {
-    assert.ok(label && /(serif|monospace|cursive)\s*$/.test(stack), stack);
+    assert.ok(label && /(serif|monospace)\s*$/.test(stack), stack);
   }
   assert.match(textFont(text({ font: "mono" }), 1), /Consolas/);
-  assert.match(textFont(text({ font: "script" }), 1), /Segoe Script/);
+  assert.match(textFont(text({ font: "editorial" }), 1), /Palatino/);
   assert.match(textFont(text({ font: "nonsense" }), 1), /Segoe UI/, "an unknown font falls back to the default");
   assert.match(textFont(text(), 1), /Segoe UI/);
 });

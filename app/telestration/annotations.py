@@ -69,9 +69,9 @@ MAX_CAMERA_FRAMES = 4500
 CAMERA_ENTRY = 1e6  # a homography entry larger than this is not a camera's
 MARK_ID = re.compile(r"^[a-z0-9-]{3,32}$")
 CHOICE_KEYS = {"pattern": {"solid", "lines", "cross"},  # zone fill: a wash, or hatching
-               "outline": {"oval", "box"},
+               "outline": {"oval", "box"},  # a vignette: the clear area is an oval or a rounded box
                # text type; keep in step with TEXT_FONTS in ui/annotate/shapes.js
-               "font": {"sans", "heavy", "condensed", "serif", "rounded", "mono", "script", "marker"}}  # a vignette: the clear area is an oval or a rounded box
+               "font": {"sans", "humanist", "geometric", "condensed", "serif", "editorial", "mono"}}
 
 
 def _number(value: Any, low: float, high: float, what: str) -> float:

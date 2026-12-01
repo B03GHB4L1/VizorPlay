@@ -15,13 +15,12 @@ export const TEXT_FONT = '"Segoe UI", "Helvetica Neue", Arial, system-ui, sans-s
  */
 export const TEXT_FONTS = {
   sans: { label: "Clean", stack: TEXT_FONT },
-  heavy: { label: "Heavy", stack: '"Arial Black", "Helvetica Neue", Arial, sans-serif' },
-  condensed: { label: "Condensed", stack: 'Impact, Haettenschweiler, "Arial Narrow Bold", "Helvetica Neue", sans-serif' },
+  humanist: { label: "Humanist", stack: '"Gill Sans", "Gill Sans MT", Calibri, Optima, "Segoe UI", sans-serif' },
+  geometric: { label: "Geometric", stack: '"Century Gothic", Futura, "Avenir Next", Avenir, "Trebuchet MS", sans-serif' },
+  condensed: { label: "Condensed", stack: '"Bahnschrift Condensed", "Avenir Next Condensed", "Arial Narrow", "Helvetica Neue", sans-serif' },
   serif: { label: "Serif", stack: 'Georgia, "Iowan Old Style", "Times New Roman", serif' },
-  rounded: { label: "Rounded", stack: '"Arial Rounded MT Bold", "Varela Round", Nunito, "Trebuchet MS", sans-serif' },
-  mono: { label: "Typewriter", stack: 'Consolas, Menlo, "Courier New", monospace' },
-  script: { label: "Script", stack: '"Segoe Script", "Brush Script MT", "Snell Roundhand", "Apple Chancery", cursive' },
-  marker: { label: "Marker", stack: '"Marker Felt", "Segoe Print", "Chalkboard SE", "Comic Sans MS", cursive' },
+  editorial: { label: "Editorial", stack: '"Palatino Linotype", Palatino, "Book Antiqua", Baskerville, Georgia, serif' },
+  mono: { label: "Technical", stack: '"Cascadia Mono", Consolas, Menlo, "SF Mono", "Courier New", monospace' },
 };
 
 export const DEFAULT_STYLE = {

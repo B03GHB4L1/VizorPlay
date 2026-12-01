@@ -14,8 +14,8 @@ class TextStyleTests(unittest.TestCase):
         return annotations.clean_document(document(style), duration=2, frames=50)["items"][0]["style"]
 
     def test_font_angle_and_curve_are_kept(self):
-        style = self.clean({"font": "script", "angle": -35.5, "curve": 60})
-        self.assertEqual((style["font"], style["angle"], style["curve"]), ("script", -35.5, 60))
+        style = self.clean({"font": "editorial", "angle": -35.5, "curve": 60})
+        self.assertEqual((style["font"], style["angle"], style["curve"]), ("editorial", -35.5, 60))
 
     def test_every_font_the_editor_offers_is_accepted(self):
         import re
@@ -24,7 +24,7 @@ class TextStyleTests(unittest.TestCase):
         source = (Path(__file__).resolve().parents[1] / "ui" / "annotate" / "shapes.js").read_text(encoding="utf-8")
         block = source[source.index("export const TEXT_FONTS"):source.index("};", source.index("export const TEXT_FONTS"))]
         names = re.findall(r"^\s{2}(\w+): \{ label:", block, re.M)
-        self.assertGreaterEqual(len(names), 8)
+        self.assertGreaterEqual(len(names), 7)
         for name in names:
             self.assertEqual(self.clean({"font": name})["font"], name)
 
