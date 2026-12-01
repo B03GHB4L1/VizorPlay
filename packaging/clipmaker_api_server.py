@@ -291,7 +291,8 @@ def analysis_reel(project, frames, events, kickoffs, corrections, before, after,
         if len(parts) == 1:
             return parts.pop()
         listing = folder / f"reel-{uuid.uuid4().hex[:12]}.txt"
-        listing.write_text("".join(f"file '{part.as_posix()}'\n" for part in parts), encoding="utf-8")
+        # An apostrophe in a path (a user called O'Brien) must be escaped or ffmpeg's list drops it.
+        listing.write_text("".join("file '" + part.as_posix().replace("'", "'\\''") + "'\n" for part in parts), encoding="utf-8")
         output = folder / f"reel-{uuid.uuid4().hex[:12]}.mp4"
         ffmpeg = encoders.find_ffmpeg()
         try:
@@ -354,6 +355,7 @@ class MatchStore:
         self.path = data_dir / "matches.json"  # history of the oldest versions, read once to migrate
         self._lock = threading.RLock()
         self._migrated = False
+        self.damaged: dict[str, str] = {}  # saved files that could not be read: path -> "project" or "match"
 
     # -- paths ---------------------------------------------------------------------------
 
@@ -405,11 +407,26 @@ class MatchStore:
         """Every saved match, newest first."""
         with self._lock:
             self._ensure_migrated()
-            found = [self._read(path, "match") for path in (self.data_dir / "matches").glob("*/match.json")]
+            found = self._read_all((self.data_dir / "matches").glob("*/match.json"), "match")
             return sorted(found, key=lambda item: item.get("updated_at", ""), reverse=True)
 
     def _projects(self) -> list[dict[str, Any]]:
-        return [self._read(path, "project") for path in (self.data_dir / "projects").glob("*/project.json")]
+        return self._read_all((self.data_dir / "projects").glob("*/project.json"), "project")
+
+    def _read_all(self, paths: Any, what: str) -> list[dict[str, Any]]:
+        """Every readable saved file. One that is damaged (cut off, hand-edited, wrong id) is left exactly as it
+        is on disk and listed in `self.damaged`, rather than making every other project unreachable."""
+        found: list[dict[str, Any]] = []
+        for path in paths:
+            try:
+                value = self._read(path, what)
+            except (ValueError, OSError):
+                self.damaged[str(path)] = what
+                continue
+            self.damaged.pop(str(path), None)
+            if value is not None:
+                found.append(value)
+        return found
 
     def _view(self, project: dict[str, Any]) -> dict[str, Any]:
         match_id = project.get("active_match_id") or ""

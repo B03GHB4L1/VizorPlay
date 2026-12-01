@@ -673,7 +673,27 @@ const renderInspector = () => {
       : item ? `${KIND_NAMES[item.kind]} settings` : kind ? `New ${KIND_NAMES[kind].toLowerCase()}` : empty ? "How to start" : "Nothing selected";
   if (many) {
     fields.append(Object.assign(document.createElement("p"), { className: "annotate-muted",
-      textContent: "Drag one of them to move them all, or press Delete to remove them. Shift+click adds or removes a drawing; Esc clears the selection." }));
+      textContent: "Drag one of them to move them all, drag the ends of any bar on the timeline to change how long they all show, or press Delete to remove them. Shift+click adds or removes a drawing; Esc clears the selection." }));
+    // How long they show: one length for all, or longer / shorter by the same time at the end.
+    const timed = timedIds(selectedIds);
+    const group = Object.assign(document.createElement("div"), { className: "annotate-length-edit" });
+    const label = Object.assign(document.createElement("label"), { textContent: "Show each for (seconds) " });
+    const length = Object.assign(document.createElement("input"), { type: "number", min: String(MIN_SHOW), step: "0.1", disabled: !timed.length,
+      value: timed.length && timed.every((id) => Math.abs((doc.find(id).show.to - doc.find(id).show.from) - (doc.find(timed[0]).show.to - doc.find(timed[0]).show.from)) < 0.0005)
+        ? (doc.find(timed[0]).show.to - doc.find(timed[0]).show.from).toFixed(2) : "" });
+    length.placeholder = "mixed";
+    length.setAttribute("aria-label", "Show each selected drawing for this many seconds");
+    length.onchange = () => (length.value === "" ? renderInspector() : setDrawingLengths(selectedIds, Number(length.value)));
+    label.append(length);
+    group.append(label);
+    for (const [text, seconds] of [["Shorter", -0.5], ["Longer", 0.5]]) {
+      const step = Object.assign(document.createElement("button"), { type: "button", textContent: `${text} by 0.5 s`, disabled: !timed.length });
+      step.onclick = () => resizeDrawings(selectedIds, "to", seconds);
+      group.append(step);
+    }
+    if (timed.length < selectedIds.length) group.append(Object.assign(document.createElement("p"), { className: "annotate-muted",
+      textContent: "Drawings on a board keep to their board's length and are left as they are." }));
+    fields.append(group);
     const remove = Object.assign(document.createElement("button"), { type: "button", className: "annotate-danger", textContent: `Delete ${selectedIds.length} drawings` });
     remove.onclick = removeSelected;
     fields.append(remove);
@@ -1235,7 +1255,8 @@ const renderDrawingLane = () => {
     bar.style.width = `${(Math.max(0, item.show.to - item.show.from) / length) * 100}%`;
     bar.style.top = `${4 + row * BAR_ROW}px`;
     bar.append(Object.assign(document.createElement("span"), { className: "annotate-block-label", textContent: itemName(item) }));
-    if (item.id === selectedId) {
+    // One selected drawing, or several: the ends can be dragged (several move their ends together).
+    if (item.id === selectedId || (selectedIds.length > 1 && selectedIds.includes(item.id) && item.on === undefined)) {
       for (const grip of ["from", "to"]) {
         const handle = document.createElement("span");
         handle.className = "annotate-lane-grip";
@@ -2106,6 +2127,40 @@ function moveDrawings(ids, seconds) {
   if (wanted.size > 1) trackStatus(`${wanted.size} drawings moved together. Undo puts them back.`);
 }
 
+// Several drawings, one edge each: `key` is "from" (when they start showing) or "to" (when they stop).
+// Every drawing's edge moves by the same time, held so none gets shorter than MIN_SHOW or leaves the clip.
+const MIN_SHOW = 0.1;
+const roundMs = (value) => Math.round(value * 1000) / 1000;
+const timedIds = (ids) => ids.filter((id) => { const item = doc.find(id); return item && item.on === undefined; });
+const edgeLimits = (ids, key) => {
+  const shows = ids.map((id) => doc.find(id).show);
+  return key === "to"
+    ? { low: Math.max(...shows.map((s) => s.from + MIN_SHOW - s.to)), high: Math.min(...shows.map((s) => total() - s.to)) }
+    : { low: Math.max(...shows.map((s) => -s.from)), high: Math.min(...shows.map((s) => s.to - MIN_SHOW - s.from)) };
+};
+function resizeDrawings(ids, key, seconds) {
+  const wanted = new Set(timedIds(ids));
+  if (!wanted.size || !Number.isFinite(seconds)) return;
+  const { low, high } = edgeLimits([...wanted], key);
+  const delta = Math.max(Math.min(low, high), Math.min(high, seconds));
+  if (Math.abs(delta) < 0.0005) return;
+  doc.commit((items) => items.map((item) => {
+    if (!wanted.has(item.id)) return item;
+    const show = { ...item.show, [key]: roundMs(item.show[key] + delta) };
+    return keepGlide({ ...item, show }, item.show.from);
+  }));
+  trackStatus(`${wanted.size} drawings now ${delta > 0 ? "longer" : "shorter"} by ${Math.abs(delta).toFixed(2)} s at the ${key === "to" ? "end" : "start"}. Undo puts them back.`);
+}
+// The same length for every selected drawing, kept from where each one starts (held inside the clip).
+function setDrawingLengths(ids, seconds) {
+  const wanted = new Set(timedIds(ids));
+  if (!wanted.size || !Number.isFinite(seconds)) return renderInspector();
+  const length = Math.max(MIN_SHOW, seconds);
+  doc.commit((items) => items.map((item) => (wanted.has(item.id)
+    ? { ...item, show: { ...item.show, to: roundMs(Math.min(total(), Math.max(item.show.from + MIN_SHOW, item.show.from + length))) } } : item)));
+  trackStatus(`${wanted.size} drawings now show for ${length.toFixed(2)} s each. Undo puts them back.`);
+}
+
 {
   const lane = $("[data-drawing-lane]");
   let drag = null;
@@ -2143,6 +2198,9 @@ function moveDrawings(ids, seconds) {
     if (current.box) current.box.remove();
     if (current.marquee) {
       if (current.moved) selectMany([...new Set([...current.keep, ...barsIn(current, event)])]);
+    } else if (current.edges) {
+      if (current.moved && current.delta) resizeDrawings(current.ids, current.key, current.delta);
+      else renderDrawingLane();
     } else if (current.group) {
       if (current.moved && current.shift) moveDrawings(current.ids, current.shift);
       else if (!current.moved && !current.added) selectDrawing(doc.find(current.group)); // a plain click on one of several: just that one
@@ -2156,7 +2214,11 @@ function moveDrawings(ids, seconds) {
     if (!clip || event.button !== 0) return;
     const bar = event.target.closest("[data-bar]");
     const grip = event.target.closest("[data-grip]");
-    if (grip && bar) {
+    if (grip && bar && selectedIds.length > 1 && selectedIds.includes(bar.dataset.bar)) {
+      // An end of one of several selected drawings: every selected drawing's end moves with it.
+      const ids = timedIds(selectedIds);
+      drag = { edges: true, key: grip.dataset.grip, ids, x: event.clientX, y: event.clientY, start: timeAt(event), moved: false, delta: 0 };
+    } else if (grip && bar) {
       drag = { key: grip.dataset.grip, bar, item: doc.find(bar.dataset.bar) };
     } else if (bar) {
       const item = doc.find(bar.dataset.bar);
@@ -2178,11 +2240,23 @@ function moveDrawings(ids, seconds) {
   });
   lane.addEventListener("pointermove", (event) => {
     if (!drag) return;
-    if (drag.marquee || drag.group) {
+    if (drag.marquee || drag.group || drag.edges) {
       if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < MOVE_AFTER) return;
       drag.moved = true;
     }
     if (drag.marquee) return drawMarquee(drag, event);
+    if (drag.edges) {
+      const { low, high } = edgeLimits(drag.ids, drag.key);
+      drag.delta = Math.max(Math.min(low, high), Math.min(high, timeAt(event) - drag.start));
+      lane.querySelectorAll("[data-bar]").forEach((bar) => {
+        if (!drag.ids.includes(bar.dataset.bar)) return;
+        const { from, to } = doc.find(bar.dataset.bar).show;
+        const [a, b] = drag.key === "from" ? [from + drag.delta, to] : [from, to + drag.delta];
+        bar.style.left = `${(a / total()) * 100}%`;
+        bar.style.width = `${(Math.max(0, b - a) / total()) * 100}%`;
+      });
+      return;
+    }
     if (drag.group) {
       const times = drag.ids.map((id) => doc.find(id)?.show).filter(Boolean);
       if (!times.length) return;

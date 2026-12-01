@@ -22,8 +22,16 @@
 .filter-page .match-context select { flex: 1; min-width: 0; height: 32px; }
 .filter-page .match-context :is(.context-score, .context-stat) { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .filter-page .context-score strong { flex: 0 1 auto; min-width: 0; font-size: 13px; }
-.filter-page .context-score span { flex: none; }
-.filter-page .context-stat strong { min-width: 0; }
+/* A long list of match titles shrinks and clamps to two lines (full text in the title tooltip)
+   instead of running into the Events and Footage cells beside it. */
+.filter-page .context-score { flex-wrap: wrap; row-gap: 2px; }
+.filter-page .context-score span {
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  overflow: hidden; line-height: 1.35;
+}
+.filter-page .context-stat { flex-wrap: wrap; row-gap: 2px; }
+.filter-page .context-stat strong { min-width: 0; overflow-wrap: anywhere; line-height: 1.3; }
 
 .workbench {
   --rail-top: 68px;
@@ -120,7 +128,14 @@
 .filter-rail .segmented-control span { min-height: 30px; padding: 0 6px; font-size: 11px; }
 /* The rail is one narrow column: the qualifier logic label sits above its full-width toggle. */
 .filter-rail .logic-control { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.filter-rail .segmented-control span { white-space: nowrap; }
+/* Many options (Both teams plus every team in a multi-match project) wrap onto rows of
+   equal-width buttons instead of squeezing six labels into one 300px line. */
+.filter-rail .segmented-control {
+  grid-auto-flow: row;
+  grid-auto-columns: auto;
+  grid-template-columns: repeat(auto-fit, minmax(max(76px, 30%), 1fr));
+}
+.filter-rail .segmented-control span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; line-height: 30px; text-align: center; }
 .filter-rail .snapshot-band { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
 .filter-rail .snapshot-band > label { grid-column: 1; }
 .filter-rail .snapshot-band > button { grid-column: 2; }

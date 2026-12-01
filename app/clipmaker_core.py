@@ -1272,7 +1272,7 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                 list_path = os.path.join(tmp_dir, "concat.txt")
                 with open(list_path, "w", encoding="utf-8") as f:
                     for p in tmp_files:
-                        p_safe = p.replace(os.sep, "/")
+                        p_safe = p.replace(os.sep, "/").replace("'", "'\\''")  # ffmpeg's list needs a quote escaped
                         f.write(f"file '{p_safe}'\n")
 
                 cmd = [

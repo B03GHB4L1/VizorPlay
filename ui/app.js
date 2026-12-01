@@ -813,7 +813,7 @@ const persistIntake = () => {
   if (!apiAvailable || !activeMatch.id) return Promise.resolve();
   const period = document.querySelector(".period-selector .is-active");
   const clock = document.querySelector("[data-time]").value.trim();
-  if (/^\d{1,3}:[0-5]\d:[0-5]\d$/.test(clock) && clock !== period.dataset.marker) {
+  if (period && /^\d{1,3}:[0-5]\d:[0-5]\d$/.test(clock) && clock !== period.dataset.marker) {
     period.dataset.marker = clock;
     period.dataset.markerSet = "true";
   }

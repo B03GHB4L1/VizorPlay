@@ -567,7 +567,8 @@ def join(ffmpeg: str, pieces: list[dict[str, Any]], target: str, encoder: str, s
     plan = join_plan(pieces)
     if plan["copy"]:
         listing = scratch / "pieces.txt"
-        listing.write_text("".join(f"file '{Path(piece['path']).as_posix()}'\n" for piece in pieces), encoding="utf-8")
+        # An apostrophe in a path (a user called O'Brien) must be escaped or ffmpeg's list drops it.
+        listing.write_text("".join("file '" + Path(piece["path"]).as_posix().replace("'", "'\\''") + "'\n" for piece in pieces), encoding="utf-8")
         command = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "concat", "-safe", "0",
                    "-i", str(listing), "-c", "copy", "-movflags", "+faststart", "-f", "mp4", target]
     else:

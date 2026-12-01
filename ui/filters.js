@@ -301,6 +301,8 @@ const renderMatchContext = () => {
   document.querySelector("[data-match-score]").textContent = several
     ? (activeMatch.matches || []).map((match) => match.title).join(" · ")
     : `${activeMatch.home_score || 0} - ${activeMatch.away_score || 0} ${activeMatch.score_status || "FT"}`;
+  const scoreNode = document.querySelector("[data-match-score]");
+  scoreNode.title = several ? scoreNode.textContent : "";
   document.querySelector("[data-match-events]").textContent = Number(
     filterMetadata.event_count || activeMatch.event_count || 0,
   ).toLocaleString();
