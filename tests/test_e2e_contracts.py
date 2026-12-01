@@ -487,6 +487,15 @@ class AutomationContracts(unittest.TestCase):
         self.assertNotIn("build", release["jobs"], "Never rebuild installers after acceptance")
         self.assertEqual(release["jobs"]["publish"]["needs"], "candidate")
         self.assertEqual(release["jobs"]["publish"]["if"], "github.ref == 'refs/tags/v1.0.4'")
+        # Homebrew users only get a release once its formula is in the tap repository.
+        tap = release["jobs"]["homebrew-tap"]
+        self.assertEqual(tap["needs"], "publish")
+        tap_text = json.dumps(tap)
+        self.assertIn("B03GHB4L1/homebrew-vizorplay", tap_text)
+        self.assertIn("secrets.HOMEBREW_TAP_TOKEN", tap_text)
+        self.assertIn("release-artifacts/vizorplay.rb Formula/vizorplay.rb", tap_text)
+        self.assertEqual(json.dumps(release["jobs"]["candidate"]).count("VizorPlay-1.0.4-candidate"), 1)
+        self.assertIn("VizorPlay-1.0.4-candidate", tap_text)
         self.assertIn("tested-package-*", json.dumps(release["jobs"]["candidate"]))
         self.assertIn("--upgrade-from 0.9.0", source)
         self.assertIn("tests/homebrew_upgrade.py", source)
