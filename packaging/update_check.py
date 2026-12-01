@@ -64,14 +64,17 @@ def install_method(platform: str, desktop: bool, machine: str = "", packaged: bo
 
 
 def trusted_context() -> ssl.SSLContext:
-    """TLS trust for the feed check. The frozen Mac engine has no system certificate folder
-    Python can find, so every https request failed and the update notice never appeared;
-    the bundled certifi list (also used by the scrapers) works on every system."""
+    """TLS trust for the feed check: this computer's own trusted certificates (the Windows store, a
+    company proxy's authority, SSL_CERT_FILE) plus the bundled certifi list. The frozen Mac engine finds
+    no system certificate folder, so without certifi every https check failed and the update notice
+    never appeared; certifi alone would drop the authorities this computer trusts."""
+    context = ssl.create_default_context()
     try:
         import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except (ImportError, OSError):
-        return ssl.create_default_context()
+        context.load_verify_locations(cafile=certifi.where())
+    except (ImportError, OSError, ssl.SSLError):
+        pass
+    return context
 
 
 def fetch_feed(url: str, timeout: float = 6.0) -> bytes:

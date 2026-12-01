@@ -109,9 +109,13 @@ class FeedCheckTests(unittest.TestCase):
         self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(context.check_hostname)
         import certifi
+        # The computer's own trust stays (Windows store, company proxies, SSL_CERT_FILE); certifi is added.
         with patch("ssl.create_default_context") as create:
             update_check.trusted_context()
-        create.assert_called_once_with(cafile=certifi.where())
+        create.assert_called_once_with()
+        create.return_value.load_verify_locations.assert_called_once_with(cafile=certifi.where())
+        system = ssl.create_default_context().cert_store_stats()["x509_ca"]
+        self.assertGreater(update_check.trusted_context().cert_store_stats()["x509_ca"], max(system, 100) - 1)
 
     def test_one_check_per_engine_run(self):
         checker = Mock(return_value={"available": False})
