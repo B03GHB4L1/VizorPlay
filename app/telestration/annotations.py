@@ -54,6 +54,8 @@ STYLE_RULES: dict[str, tuple[str, float, float]] = {
     "size": ("number", 8, 160),
     "softness": ("number", 0, 1),  # a vignette: how gradually the dark comes in
     "zoom": ("number", 1.2, 6),  # a magnifier: how many times larger it shows what is under it
+    "angle": ("number", -180, 180),  # text: degrees clockwise about its top-left corner
+    "curve": ("number", -100, 100),  # text: -100 sags like a smile, 100 arches over the top, 0 is straight
 }
 COLOUR_KEYS = {"stroke", "fill", "color", "background", "home", "away"}  # home and away: a minimap's two teams' dots
 FLAG_KEYS = {"dashed", "bold", "flat"}
@@ -67,7 +69,9 @@ MAX_CAMERA_FRAMES = 4500
 CAMERA_ENTRY = 1e6  # a homography entry larger than this is not a camera's
 MARK_ID = re.compile(r"^[a-z0-9-]{3,32}$")
 CHOICE_KEYS = {"pattern": {"solid", "lines", "cross"},  # zone fill: a wash, or hatching
-               "outline": {"oval", "box"}}  # a vignette: the clear area is an oval or a rounded box
+               "outline": {"oval", "box"},
+               # text type; keep in step with TEXT_FONTS in ui/annotate/shapes.js
+               "font": {"sans", "heavy", "condensed", "serif", "rounded", "mono", "script", "marker"}}  # a vignette: the clear area is an oval or a rounded box
 
 
 def _number(value: Any, low: float, high: float, what: str) -> float:

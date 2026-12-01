@@ -8,6 +8,22 @@ import { LENGTH, LINES, WIDTH } from "./pitch.js";
 
 export const TEXT_FONT = '"Segoe UI", "Helvetica Neue", Arial, system-ui, sans-serif';
 
+/**
+ * The type a text drawing can use. Each is a stack of fonts that ship with Windows, macOS or common Linux, so
+ * nothing is bundled and the export (which draws with this same code) matches the screen; a computer with none of
+ * them falls back to the generic family at the end of its stack.
+ */
+export const TEXT_FONTS = {
+  sans: { label: "Clean", stack: TEXT_FONT },
+  heavy: { label: "Heavy", stack: '"Arial Black", "Helvetica Neue", Arial, sans-serif' },
+  condensed: { label: "Condensed", stack: 'Impact, Haettenschweiler, "Arial Narrow Bold", "Helvetica Neue", sans-serif' },
+  serif: { label: "Serif", stack: 'Georgia, "Iowan Old Style", "Times New Roman", serif' },
+  rounded: { label: "Rounded", stack: '"Arial Rounded MT Bold", "Varela Round", Nunito, "Trebuchet MS", sans-serif' },
+  mono: { label: "Typewriter", stack: 'Consolas, Menlo, "Courier New", monospace' },
+  script: { label: "Script", stack: '"Segoe Script", "Brush Script MT", "Snell Roundhand", "Apple Chancery", cursive' },
+  marker: { label: "Marker", stack: '"Marker Felt", "Segoe Print", "Chalkboard SE", "Comic Sans MS", cursive' },
+};
+
 export const DEFAULT_STYLE = {
   ring: { stroke: "#ffd400", width: 4, flat: false },
   spotlight: { fill: "#ffffff", fillOpacity: 0.3, stroke: "#ffffff", width: 3 },
@@ -17,7 +33,8 @@ export const DEFAULT_STYLE = {
   arrow: { stroke: "#ffd400", width: 5, dashed: false, flat: false },
   line: { stroke: "#ffffff", width: 4, dashed: true, flat: false },
   freehand: { stroke: "#ff4d4d", width: 5, flat: false },
-  text: { color: "#ffffff", background: "#171817", size: 40, bold: false, flat: false },
+  // text: angle is degrees clockwise about its top-left corner; curve is -100 (a smile) to 100 (an arch), 0 straight.
+  text: { color: "#ffffff", background: "#171817", size: 40, font: "sans", angle: 0, curve: 0, bold: false, flat: false },
   zone: { stroke: "#2f80ed", width: 3, fill: "#2f80ed", pattern: "solid", fillOpacity: 0.25, flat: false },
   shape: { stroke: "#ffffff", width: 3, fill: "#ffffff", pattern: "solid", fillOpacity: 0.15, dashed: false, flat: false },
   token: { fill: "#d6262e", color: "#ffffff", stroke: "#ffffff", size: 34, width: 2 },
@@ -149,7 +166,8 @@ export const textLines = (item) => String(item.text || "").split("\n");
 
 export const textFont = (item, scale) => {
   const style = styleOf(item);
-  return `${style.bold ? 700 : 500} ${Math.max(1, style.size * scale)}px ${TEXT_FONT}`;
+  const family = (TEXT_FONTS[style.font] || TEXT_FONTS.sans).stack;
+  return `${style.bold ? 700 : 500} ${Math.max(1, style.size * scale)}px ${family}`;
 };
 
 /** The text's box in pixels: {x, y, width, height}. `measure(line, font)` gives a line's width. */
@@ -163,6 +181,66 @@ export const textBox = (item, w, h, measure) => {
   const widest = Math.max(...lines.map((line) => (measure ? measure(line, font) : line.length * size * 0.56)));
   const [x, y] = px(item.points[0], w, h);
   return { x, y, width: widest + pad * 2, height: lines.length * size * 1.25 + pad * 2, pad, size, font };
+};
+
+const textTurn = (item) => ((styleOf(item).angle || 0) * Math.PI) / 180;
+
+/**
+ * Curved text: each letter's place and turn, in the box's own pixels (origin at the box's top-left, before the text's
+ * turn), and the rectangle that holds them. Null when the text is straight. A positive curve arches the words over
+ * the top, a negative one lets them sag; the widest line spans |curve|% of a half circle and lines below keep
+ * the same centre, so they stay parallel.
+ */
+const curvedLetters = (item, box, measure) => {
+  const curve = styleOf(item).curve || 0;
+  if (!curve) return null;
+  const lines = textLines(item);
+  const lineHeight = box.size * 1.25;
+  const widthOf = (text) => (measure ? measure(text, box.font) : text.length * box.size * 0.56);
+  const widths = lines.map(widthOf);
+  const arch = curve > 0;
+  const centreRadius = Math.max(...widths, 1) / Math.max((Math.abs(curve) / 100) * Math.PI, 0.01);
+  const list = [];
+  lines.forEach((line, row) => {
+    const radius = Math.max(box.size, arch ? centreRadius - row * lineHeight : centreRadius + row * lineHeight);
+    const letters = [...line];
+    letters.forEach((letter, index) => {
+      const along = widthOf(letters.slice(0, index).join("")) + widthOf(letter) / 2 - widths[row] / 2;
+      const angle = along / radius;
+      list.push({ letter, x: radius * Math.sin(angle), y: arch ? -radius * Math.cos(angle) : radius * Math.cos(angle), turn: arch ? angle : -angle });
+    });
+  });
+  if (!list.length) return null;
+  const xs = list.map((l) => l.x);
+  const ys = list.map((l) => l.y);
+  const [reachX, reachY] = [box.size * 0.6, box.size * 0.7];
+  const shiftX = box.width / 2;
+  const shiftY = -(Math.min(...ys) - reachY);
+  list.forEach((l) => { l.x += shiftX; l.y += shiftY; });
+  return { list, rect: { x0: Math.min(...xs) + shiftX - reachX, y0: 0, x1: Math.max(...xs) + shiftX + reachX, y1: Math.max(...ys) + shiftY + reachY } };
+};
+
+/** What a text drawing covers: its box, its letters when curved, the rectangle to hit or select, and its turn. */
+const textShape = (item, w, h, measure) => {
+  const box = textBox(item, w, h, measure);
+  const curved = curvedLetters(item, box, measure);
+  return { box, letters: curved?.list || null, rect: curved?.rect || { x0: 0, y0: 0, x1: box.width, y1: box.height }, turn: textTurn(item) };
+};
+
+const TURN_REACH = 0.07; // the turn handle floats this far (fractions of the frame height) above a text's top-left corner
+
+/** Where a text's turn handle sits (frame fractions): above its top-left corner, turned with it. */
+export const textTurnHandle = (item, aspect = 16 / 9) => {
+  const angle = textTurn(item);
+  const [x, y] = item.points[0];
+  return [x + (Math.sin(angle) * TURN_REACH) / aspect, y - Math.cos(angle) * TURN_REACH];
+};
+
+/** The angle in degrees a text turns to when its turn handle is dragged to `point` (frame fractions); near upright it snaps upright. */
+export const textAngleFor = (item, point, aspect = 16 / 9) => {
+  const [x, y] = item.points[0];
+  const degrees = (Math.atan2((point[0] - x) * aspect, -(point[1] - y)) * 180) / Math.PI;
+  return Math.abs(degrees) < 2.5 ? 0 : Math.round(degrees * 10) / 10;
 };
 
 /**
@@ -183,13 +261,17 @@ export const flatTextMatrix = (item, w, h, box) => {
   return [(tr[0] - tl[0]) / box.width, (tr[1] - tl[1]) / box.width, (bl[0] - tl[0]) / box.height, (bl[1] - tl[1]) / box.height, tl[0], tl[1]];
 };
 
-/** A text drawing's pixel bounds [left, top, right, bottom], laid on the grass when it is flat. */
+/** A text drawing's pixel bounds [left, top, right, bottom], turned and curved as drawn, and laid on the grass when it is flat. */
 export const textBounds = (item, w, h, measure) => {
-  const box = textBox(item, w, h, measure);
+  const { box, rect, turn } = textShape(item, w, h, measure);
   const matrix = flatTextMatrix(item, w, h, box);
-  if (!matrix) return [box.x, box.y, box.x + box.width, box.y + box.height];
-  const [a, b, c, d, e, f] = matrix;
-  const corners = [[0, 0], [box.width, 0], [0, box.height], [box.width, box.height]].map(([x, y]) => [a * x + c * y + e, b * x + d * y + f]);
+  const [sin, cos] = [Math.sin(turn), Math.cos(turn)];
+  const corners = [[rect.x0, rect.y0], [rect.x1, rect.y0], [rect.x0, rect.y1], [rect.x1, rect.y1]].map(([x, y]) => {
+    const [tx, ty] = [x * cos - y * sin, x * sin + y * cos];
+    if (!matrix) return [box.x + tx, box.y + ty];
+    const [a, b, c, d, e, f] = matrix;
+    return [a * tx + c * ty + e, b * tx + d * ty + f];
+  });
   return [Math.min(...corners.map((p) => p[0])), Math.min(...corners.map((p) => p[1])), Math.max(...corners.map((p) => p[0])), Math.max(...corners.map((p) => p[1]))];
 };
 
@@ -536,11 +618,42 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
       break;
     }
     case "text": {
-      let box = textBox(item, w, h, measure);
+      const shape = textShape(item, w, h, measure);
+      let box = shape.box;
       const flat = flatTextMatrix(item, w, h, box);
       if (flat) { // laid on the grass: draw in the text's own pixels under the matrix
         ctx.transform(...flat);
         box = { ...box, x: 0, y: 0 };
+      }
+      if (shape.turn) { // turned about the box's top-left corner
+        ctx.translate(box.x, box.y);
+        ctx.rotate(shape.turn);
+        ctx.translate(-box.x, -box.y);
+      }
+      ctx.font = box.font;
+      ctx.fillStyle = style.color;
+      if (shape.letters) {
+        // Curved: a box would not fit, so a background becomes a thick edge round the letters.
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const place = (letter, paint) => {
+          ctx.save();
+          ctx.translate(box.x + letter.x, box.y + letter.y);
+          ctx.rotate(letter.turn);
+          paint(letter.letter);
+          ctx.restore();
+        };
+        if (style.background) {
+          ctx.strokeStyle = style.background;
+          ctx.lineJoin = "round";
+          ctx.lineWidth = box.size * 0.32;
+          shape.letters.forEach((letter) => place(letter, (text) => ctx.strokeText(text, 0, 0)));
+        } else {
+          ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
+          ctx.shadowBlur = box.size * 0.18;
+        }
+        shape.letters.forEach((letter) => place(letter, (text) => ctx.fillText(text, 0, 0)));
+        break;
       }
       if (style.background) {
         ctx.fillStyle = style.background;
@@ -549,9 +662,8 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
         if (ctx.roundRect) ctx.roundRect(box.x, box.y, box.width, box.height, radius);
         else ctx.rect(box.x, box.y, box.width, box.height);
         ctx.fill();
+        ctx.fillStyle = style.color;
       }
-      ctx.font = box.font;
-      ctx.fillStyle = style.color;
       ctx.textBaseline = "top";
       if (!style.background) {
         // Legible on any pitch without a box: a soft dark edge.
@@ -724,16 +836,19 @@ export const hitTest = (item, x, y, w, h, tolerance = 6, measure) => {
     case "token":
       return Math.hypot(x - points[0][0], y - points[0][1]) <= (style.size / 2) * scale + tolerance;
     case "text": {
-      const box = textBox(item, w, h, measure);
+      const { box, rect, turn } = textShape(item, w, h, measure);
       const flat = flatTextMatrix(item, w, h, box);
+      let [lx, ly] = [x - box.x, y - box.y];
       if (flat) { // into the text's own pixels, through the inverse of the matrix that lays it down
         const [a, b, c, d, e, f] = flat;
         const det = a * d - b * c;
         if (!det) return false;
-        const [lx, ly] = [(d * (x - e) - c * (y - f)) / det, (-b * (x - e) + a * (y - f)) / det];
-        return lx >= -tolerance && lx <= box.width + tolerance && ly >= -tolerance && ly <= box.height + tolerance;
+        [lx, ly] = [(d * (x - e) - c * (y - f)) / det, (-b * (x - e) + a * (y - f)) / det];
       }
-      return x >= box.x - tolerance && x <= box.x + box.width + tolerance && y >= box.y - tolerance && y <= box.y + box.height + tolerance;
+      // Undo the text's turn about its corner, then test the rectangle that holds it.
+      const [sin, cos] = [Math.sin(turn), Math.cos(turn)];
+      [lx, ly] = [lx * cos + ly * sin, -lx * sin + ly * cos];
+      return lx >= rect.x0 - tolerance && lx <= rect.x1 + tolerance && ly >= rect.y0 - tolerance && ly <= rect.y1 + tolerance;
     }
     default:
       return false;
@@ -753,6 +868,7 @@ export const handlesFor = (item, aspect = 16 / 9) => {
   if (item.kind === "freehand" || item.kind === "token") return []; // tokens move whole
   const handles = item.points.map((point, index) => ({ index, point }));
   if (item.kind === "shape" && item.points.every(Array.isArray)) handles.push({ index: "rot", point: rotationHandle(item, aspect) });
+  if (item.kind === "text" && Array.isArray(item.points[0]) && !item.projected?.text) handles.push({ index: "rot", point: textTurnHandle(item, aspect) });
   if (OVAL_KINDS.has(item.kind)) {
     handles.push({ index: "r", point: [item.points[0][0] + item.geometry.rx, item.points[0][1]] });
   }

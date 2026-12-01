@@ -1,7 +1,7 @@
 // The drawings for one clip, with undo and redo. Every change goes through
 // commit(), which keeps a snapshot; the server validates the same shape
 // (app/telestration/annotations.py).
-import { angleFor, DEFAULT_STYLE } from "./shapes.js";
+import { angleFor, DEFAULT_STYLE, textAngleFor } from "./shapes.js";
 
 export const COORD_MIN = -0.5;
 export const COORD_MAX = 1.5;
@@ -40,7 +40,9 @@ export const moveItem = (item, dx, dy) => ({
 export const dragHandle = (item, index, point, aspect = 16 / 9, flatAngle = null) => {
   const next = copy(item);
   const [x, y] = clampPoint(point);
-  if (index === "rot") {
+  if (index === "rot" && item.kind === "text") {
+    next.style = { ...next.style, angle: textAngleFor(item, [x, y], aspect) };
+  } else if (index === "rot") {
     const angle = angleFor(item, [x, y], aspect, flatAngle);
     next.geometry = { ...next.geometry, angle };
     if (!angle) delete next.geometry.angle;

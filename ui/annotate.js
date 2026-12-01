@@ -3,7 +3,7 @@
 // tracking (M3) will link their points to players.
 import { projectRequest, newProject, rememberProject } from "./projects.js";
 import { saveImage, sendToClip, showSaved, showSaveError } from "./save-clip.js";
-import { angleFor, changedTiles, cropDrawn, drawItem, drawItems, handlesFor, itemAt, lensSpecs, minimapBox, OVAL_KINDS, shapePolygon, styleOf, textBounds, textBox, textFont, visibleAt, DEFAULT_STYLE, PATTERNS, SHAPES } from "./annotate/shapes.js";
+import { angleFor, changedTiles, cropDrawn, drawItem, drawItems, handlesFor, itemAt, lensSpecs, minimapBox, OVAL_KINDS, shapePolygon, styleOf, textBounds, textBox, textFont, visibleAt, DEFAULT_STYLE, PATTERNS, SHAPES, TEXT_FONTS } from "./annotate/shapes.js";
 import { createDocument, dragHandle, moveItem, newItem, ringGeometry, roundGeometry, tallGeometry, simplify, clampPoint } from "./annotate/document.js";
 import { animation, freezeStart, outputToSource, playStart, setFreeze, stops, totalSeconds } from "./annotate/timeline.js";
 import { MAX_PARTS, cutClip, cutToSource, deletePart, duplicatePart, movePart, partAt, partSpans, sourceToCut, spansOf, splitAt, trimPart } from "./annotate/parts.js";
@@ -612,6 +612,9 @@ const FIELDS = {
   width: { label: "Thickness", type: "range", min: 1, max: 20, step: 1, show: (v) => `${v}` },
   fillOpacity: { label: "Fill strength", type: "range", min: 0, max: 1, step: 0.05, show: (v) => `${Math.round(v * 100)}%` },
   size: { label: "Text size", type: "range", min: 12, max: 120, step: 2, show: (v) => `${v}` },
+  font: { label: "Font", type: "select", options: Object.fromEntries(Object.entries(TEXT_FONTS).map(([key, { label }]) => [key, label])) },
+  angle: { label: "Rotate", type: "range", min: -180, max: 180, step: 1, show: (v) => `${v}°` },
+  curve: { label: "Curve", type: "range", min: -100, max: 100, step: 5, show: (v) => (v > 0 ? `${v}% arch` : v < 0 ? `${-v}% sag` : "Straight") },
   softness: { label: "Soft edge", type: "range", min: 0, max: 1, step: 0.05, show: (v) => `${Math.round(v * 100)}%` },
   outline: { label: "Shape", type: "select", options: { oval: "Oval", box: "Box" } },
   zoom: { label: "Zoom", type: "range", min: 1.2, max: 6, step: 0.1, show: (v) => `${Number(v).toFixed(1)}×` },
@@ -3296,6 +3299,10 @@ function cursorAt(at) {
 function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
   const original = rebased(doc.find(id));
   if (!original) return;
+  if (original.kind === "text" && type === "handle" && index === "rot") { // the turn handle: only the angle changes
+    doc.replace({ ...original, style: { ...original.style, angle: preview.style.angle } });
+    return;
+  }
   if (original.kind === "text" && glides(original)) {
     doc.replace(glideTo(original, preview.points[0]));
     glideStatus(original);
