@@ -11,6 +11,7 @@ import json
 import os
 import platform as platform_module
 import re
+import ssl
 import sys
 import threading
 import webbrowser
@@ -62,9 +63,20 @@ def install_method(platform: str, desktop: bool, machine: str = "", packaged: bo
     return "download"
 
 
+def trusted_context() -> ssl.SSLContext:
+    """TLS trust for the feed check. The frozen Mac engine has no system certificate folder
+    Python can find, so every https request failed and the update notice never appeared;
+    the bundled certifi list (also used by the scrapers) works on every system."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except (ImportError, OSError):
+        return ssl.create_default_context()
+
+
 def fetch_feed(url: str, timeout: float = 6.0) -> bytes:
     request = Request(url, headers={"User-Agent": "VizorPlay update check", "Accept": "application/json"})
-    with urlopen(request, timeout=timeout) as response:  # noqa: S310 - https only, see feed_url
+    with urlopen(request, timeout=timeout, context=trusted_context()) as response:  # noqa: S310 - https only, see feed_url
         data = response.read(MAX_FEED_BYTES + 1)
     if len(data) > MAX_FEED_BYTES:
         raise ValueError("The update feed is unexpectedly large.")

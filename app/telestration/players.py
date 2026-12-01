@@ -58,8 +58,15 @@ def status(folder: Path) -> dict[str, Any]:
 
 
 def _open_url(url: str) -> Any:
+    import ssl
     from urllib.request import Request, urlopen
-    return urlopen(Request(url, headers={"User-Agent": "VizorPlay model download"}), timeout=30)  # noqa: S310 - fixed https URL
+    try:  # the frozen Mac engine finds no system certificates; use the bundled list (as the update check does)
+        import certifi
+        context = ssl.create_default_context(cafile=certifi.where())
+    except (ImportError, OSError):
+        context = ssl.create_default_context()
+    return urlopen(Request(url, headers={"User-Agent": "VizorPlay model download"}), timeout=30,  # noqa: S310 - fixed https URL
+                   context=context)
 
 
 def install(folder: Path, cancel: threading.Event, progress: Callable[[int, int], None],

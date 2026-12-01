@@ -315,8 +315,8 @@ class LibraryApiTests(unittest.TestCase):
         csv = self.root / "feed.csv"
         csv.write_bytes(CSV)
         saved = self.store.upsert({"id": first["id"], "csv_path": str(csv), "source": "whoscored",
-                                   "source_url": "https://site/match/1", "home_team": "H", "away_team": "A",
-                                   "markers": {"1H": "00:01:00"}})
+                                   "source_url": "https://site/match/1", "scraped_url": "https://site/match/1",
+                                   "home_team": "H", "away_team": "A", "markers": {"1H": "00:01:00"}})
         second = self.request("/api/projects", {"name": "Untitled project"})["project"]
         with patch("packaging.clipmaker_api_server.scrape_match") as scrape:
             result = self.request("/api/scrape", {"url": "https://site/match/1", "project_id": second["id"]})["match"]
@@ -345,6 +345,35 @@ class LibraryApiTests(unittest.TestCase):
         self.assertNotEqual(result["match_id"], before["match_id"])
         self.assertTrue(Path(result["csv_path"]).is_relative_to(self.root / "matches" / result["match_id"]))
         self.assertIsNotNone(self.store.get_match(before["match_id"]))
+
+    def test_scraping_after_the_new_address_was_autosaved_still_starts_a_new_match(self):
+        """The Intake screen saves the pasted address before it scrapes; that must not make the
+        project's first match look like the one being scraped (the first scrape then stayed)."""
+        project = self.request("/api/projects", {"name": "Mine"})["project"]
+        csv = self.root / "feed.csv"
+        csv.write_bytes(CSV)
+        before = self.store.upsert({"id": project["id"], "csv_path": str(csv), "source": "whoscored",
+                                    "source_url": "https://site/match/1", "home_team": "H", "away_team": "A"})
+        self.store.upsert({"id": project["id"], "source_url": "https://site/match/2"})  # the autosave
+        other = self.request("/api/projects", {"name": "Elsewhere"})["project"]
+
+        def scraped(url, directory):
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "new.csv").write_bytes(CSV)
+            return {"csv_path": str(directory / "new.csv"), "source": "whoscored", "source_url": url,
+                    "home_team": "X", "away_team": "Y", "event_count": 2, "events": []}
+
+        with patch("packaging.clipmaker_api_server.scrape_match", side_effect=scraped):
+            result = self.request("/api/scrape", {"url": "https://site/match/2", "project_id": project["id"]})["match"]
+        self.assertEqual((result["home_team"], result["away_team"]), ("X", "Y"))
+        self.assertNotEqual(result["match_id"], before["match_id"])
+        kept = self.store.get_match(before["match_id"])
+        self.assertEqual((kept["home_team"], kept["source_url"]), ("H", "https://site/match/1"))
+        # Another project scraping the same link is not handed the first match either.
+        with patch("packaging.clipmaker_api_server.scrape_match", side_effect=scraped) as again:
+            elsewhere = self.request("/api/scrape", {"url": "https://site/match/2", "project_id": other["id"]})["match"]
+        self.assertEqual(elsewhere["home_team"], "X")
+        self.assertTrue(elsewhere.get("reused") or again.called)
 
     def test_the_matches_route_adds_switches_and_removes(self):
         project = self.request("/api/projects", {"name": "Two"})["project"]
