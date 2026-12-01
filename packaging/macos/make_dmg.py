@@ -1,7 +1,7 @@
 """Build the VizorPlay disk image: the app and an Applications shortcut, laid out so a
 user drags one onto the other, with a short note about macOS's first-launch prompt.
 
-    python packaging/macos/make_dmg.py --app path/VizorPlay.app --output VizorPlay_1.0.3_aarch64.dmg
+    python packaging/macos/make_dmg.py --app path/VizorPlay.app --output VizorPlay_1.0.4_aarch64.dmg
 
 dmgbuild (MIT) writes Finder's window layout straight into the image, so this needs no
 Finder session and works on a headless CI runner. The image is not notarized: there is no

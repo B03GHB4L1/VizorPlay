@@ -19,14 +19,14 @@ means not tested, not provider certification. The current release gates are in
 `RELEASE_1_0_CHECKLIST.md`.
 
 Manually dispatch **Desktop release** on `B4L1/release-packaging` to prepare a
-candidate without publishing. Download `VizorPlay-1.0.3-candidate` from that
+candidate without publishing. Download `VizorPlay-1.0.4-candidate` from that
 run's artifacts: it includes installers, the Mac disk images, the exact tested source archive,
 Homebrew formula, WinGet manifests, acceptance receipts, a candidate manifest
 and SHA256SUMS. Artifacts expire after 30 days. Verify checksums before use.
 
 ## Windows and Linux
 
-Only after separate owner authorization, pushing `v1.0.3` starts acceptance and
+Only after separate owner authorization, pushing `v1.0.4` starts acceptance and
 attaches its exact tested candidate to the GitHub release. No tag should be
 created merely to test the workflow. Windows NSIS and Ubuntu 22.04 `.deb` are
 the supported native paths. Untested RPM packages are excluded from this
@@ -48,8 +48,8 @@ Edge or Google Chrome (Edge ships with Windows 10 and 11); no browser is bundled
 There are two Mac routes. The disk image is the main one; Homebrew is the
 alternative.
 
-**Disk images (the main route).** `VizorPlay_1.0.3_aarch64.dmg` (Apple Silicon,
-macOS 14 or later) and `VizorPlay_1.0.3_x64.dmg` (Intel, macOS 12 or later) hold
+**Disk images (the main route).** `VizorPlay_1.0.4_aarch64.dmg` (Apple Silicon,
+macOS 14 or later) and `VizorPlay_1.0.4_x64.dmg` (Intel, macOS 12 or later) hold
 `VizorPlay.app` with its engine inside, plus an Applications shortcut, so
 installing is one drag and needs no Terminal. They are built and tested by
 `.github/workflows/mac-dmg.yml` and `mac-dmg-intel.yml` (mount, copy out, check the
@@ -94,7 +94,7 @@ The candidate includes a rendered `vizorplay.rb` formula with its source SHA-256
 To render a tag-archive formula locally when troubleshooting, run:
 
 ```text
-python packaging/render_homebrew_formula.py --version 1.0.3 --sha256 HASH --output Formula/vizorplay.rb
+python packaging/render_homebrew_formula.py --version 1.0.4 --sha256 HASH --output Formula/vizorplay.rb
 ```
 
 The resulting formula belongs in the separate `homebrew-vizorplay` tap.
@@ -111,7 +111,7 @@ brew upgrade vizorplay
 Ubuntu, Debian, and Linux Mint users install a downloaded package with:
 
 ```text
-sudo apt install ./VizorPlay_1.0.3_amd64.deb
+sudo apt install ./VizorPlay_1.0.4_amd64.deb
 ```
 
 Installing a newer package with the same command upgrades the existing app and
@@ -122,9 +122,9 @@ other distributions remain outside the verified 1.0 candidate scope.
 
 Acceptance installs a 0.9.0 predecessor built from the last commit before the
 program rename (so it is `clipmaker.exe` / `/usr/bin/clipmaker`), saves
-project data, upgrades to 1.0.3, checks the old program and engine are gone, relaunches and renders/exports, reinstalls,
+project data, upgrades to 1.0.4, checks the old program and engine are gone, relaunches and renders/exports, reinstalls,
 then uninstalls while preserving the isolated project. macOS likewise upgrades
-a local test formula from 0.9.0 to 1.0.3 and reopens the project, then opens the
+a local test formula from 0.9.0 to 1.0.4 and reopens the project, then opens the
 Homebrew-built VizorPlay.app, checks its signature and lack of quarantine, that it
 starts its own engine with the projects folder it was given, and that closing it
 stops the engine (tests/macos_app_smoke.py). macOS has no WebDriver for app
@@ -181,7 +181,7 @@ of a build with a new key. If it leaks, publish a build with a new key at once.
 
 The acceptance build signs the Windows installer (`createUpdaterArtifacts`) and
 fails if the secret is missing. `tests/windows_update.py` then installs it,
-serves a feed announcing 1.0.3 over HTTPS from a throwaway local certificate
+serves a feed announcing 1.0.4 over HTTPS from a throwaway local certificate
 authority, and drives the real footer button: an update signed for other bytes
 is refused while the app keeps working, the genuine update installs, VizorPlay
 reopens by itself and the project is unchanged. The release candidate refuses

@@ -312,7 +312,7 @@ def analysis_reel(project, frames, events, kickoffs, corrections, before, after,
 STORE_ID = re.compile(r"[a-zA-Z0-9_-]{1,160}")
 
 # A saved match (the library): its events, kick-offs and where its videos are.
-MATCH_KEYS = ("home_team", "away_team", "source_url", "source", "event_count", "home_score", "away_score",
+MATCH_KEYS = ("home_team", "away_team", "source_url", "scraped_url", "source", "event_count", "home_score", "away_score",
               "score_status", "video_name", "video_path", "csv_path", "feed_csv_path", "feed_source", "markers",
               "period_videos", "had_extra_time", "had_penalties", "live_gaps")
 # Changing these changes which moments of which video a clip window covers.
@@ -466,11 +466,13 @@ class MatchStore:
             return [project for project in self._projects() if match_id in project.get("match_ids", [])]
 
     def find_match(self, source_url: str) -> dict[str, Any] | None:
-        """The saved match scraped from this address, if it still has its event table."""
+        """The saved match scraped from this address, if it still has its event table. Only `scraped_url`
+        counts: `source_url` is also what the Intake box autosaves while typing, and trusting it made a new
+        link return another match's data, in any project."""
         source_url = source_url.strip()
         if not source_url:
             return None
-        return next((match for match in self.matches() if match.get("source_url") == source_url
+        return next((match for match in self.matches() if match.get("scraped_url") == source_url
                      and match.get("csv_path") and Path(match["csv_path"]).is_file()), None)
 
     # -- snapshots (unchanged) -----------------------------------------------------------
@@ -517,6 +519,7 @@ class MatchStore:
             "home_team": str(match.get("home_team") or "").strip(),
             "away_team": str(match.get("away_team") or "").strip(),
             "source_url": str(match.get("source_url") or "").strip(),
+            "scraped_url": str(match.get("scraped_url") or "").strip(),
             "source": str(match.get("source") or "").strip(),
             "event_count": int(match.get("event_count") or 0),
             "home_score": int(match.get("home_score") or 0),
@@ -605,6 +608,11 @@ class MatchStore:
             if match_fields:
                 match_id = project.get("active_match_id") or uuid.uuid4().hex
                 existing = self._read(self.match_path(match_id), "match") or {}
+                if existing.get("csv_path") and "csv_path" not in match_fields:
+                    # The address a match's events came from only changes when events are loaded. The Intake
+                    # screen autosaves whatever is typed in the address box; keeping that here made a new
+                    # link look like the loaded match's own, so scraping it returned the first match again.
+                    match_fields.pop("source_url", None)
                 if existing and any(key in match_fields and match_fields[key] != existing.get(key)
                                     for key in ALIGNMENT_KEYS):
                     project_fields.update(preview_windows=[], preview_range={})
@@ -2175,6 +2183,7 @@ def scrape_match(url: str, output_dir: Path) -> dict[str, Any]:
         "score_status": "FT",
         "source": result.get("source", source),
         "source_url": url,
+        "scraped_url": url,
         "event_count": len(frame),
         "csv_path": csv_path,
         "events": preview,
@@ -3201,7 +3210,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                                            "analysis_state": project.get("analysis_state", {})})
             return
         if path == "/api/health":
-            self.send_json(HTTPStatus.OK, {"status": "ok", "version": "1.0.3", "pid": os.getpid(), "parent_pid": os.getppid(),
+            self.send_json(HTTPStatus.OK, {"status": "ok", "version": "1.0.4", "pid": os.getpid(), "parent_pid": os.getppid(),
                 "desktop_owner_pid": getattr(self.server, "desktop_owner_pid", None)})
             return
         if path == "/api/folders/output/default":
@@ -3504,7 +3513,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                         self.send_json(HTTPStatus.OK, {"match": {**saved, **load_event_rows(saved["csv_path"]),
                                                                  "reused": True}})
                         return
-                    if feed_of(current)[0] and current.get("source_url") != url:
+                    if feed_of(current)[0] and current.get("scraped_url") != url:
                         self.store.start_new_match(project_id)  # a different match; the old one stays saved
                 directory = self.store.match_dir(project_id, create=True) / "match-data" if project_id else self.match_data_dir
                 scraped = scrape_match(url, directory)

@@ -11,6 +11,7 @@ import json
 import os
 import platform as platform_module
 import re
+import ssl
 import sys
 import threading
 import webbrowser
@@ -18,7 +19,7 @@ from typing import Callable, Mapping
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-CURRENT_VERSION = "1.0.3"
+CURRENT_VERSION = "1.0.4"
 RELEASES_URL = "https://github.com/B03GHB4L1/VizorPlay/releases/latest"
 DEFAULT_FEED = RELEASES_URL + "/download/latest.json"
 MAX_FEED_BYTES = 64 * 1024
@@ -62,9 +63,23 @@ def install_method(platform: str, desktop: bool, machine: str = "", packaged: bo
     return "download"
 
 
+def trusted_context() -> ssl.SSLContext:
+    """TLS trust for the feed check: this computer's own trusted certificates (the Windows store, a
+    company proxy's authority, SSL_CERT_FILE) plus the bundled certifi list. The frozen Mac engine finds
+    no system certificate folder, so without certifi every https check failed and the update notice
+    never appeared; certifi alone would drop the authorities this computer trusts."""
+    context = ssl.create_default_context()
+    try:
+        import certifi
+        context.load_verify_locations(cafile=certifi.where())
+    except (ImportError, OSError, ssl.SSLError):
+        pass
+    return context
+
+
 def fetch_feed(url: str, timeout: float = 6.0) -> bytes:
     request = Request(url, headers={"User-Agent": "VizorPlay update check", "Accept": "application/json"})
-    with urlopen(request, timeout=timeout) as response:  # noqa: S310 - https only, see feed_url
+    with urlopen(request, timeout=timeout, context=trusted_context()) as response:  # noqa: S310 - https only, see feed_url
         data = response.read(MAX_FEED_BYTES + 1)
     if len(data) > MAX_FEED_BYTES:
         raise ValueError("The update feed is unexpectedly large.")

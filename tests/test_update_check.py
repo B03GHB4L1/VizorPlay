@@ -94,6 +94,29 @@ class FeedCheckTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "large"):
                 update_check.fetch_feed("https://example.test/latest.json")
 
+    def test_feed_check_trusts_the_bundled_certificates(self):
+        """A Mac app's engine finds no system certificates: without its own list the check always failed."""
+        import ssl
+        from unittest.mock import patch
+        response = Mock()
+        response.read.return_value = b"{}"
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        with patch.object(update_check, "urlopen", return_value=response) as opened:
+            update_check.fetch_feed("https://example.test/latest.json")
+        context = opened.call_args.kwargs["context"]
+        self.assertIsInstance(context, ssl.SSLContext)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+        import certifi
+        # The computer's own trust stays (Windows store, company proxies, SSL_CERT_FILE); certifi is added.
+        with patch("ssl.create_default_context") as create:
+            update_check.trusted_context()
+        create.assert_called_once_with()
+        create.return_value.load_verify_locations.assert_called_once_with(cafile=certifi.where())
+        system = ssl.create_default_context().cert_store_stats()["x509_ca"]
+        self.assertGreater(update_check.trusted_context().cert_store_stats()["x509_ca"], max(system, 100) - 1)
+
     def test_one_check_per_engine_run(self):
         checker = Mock(return_value={"available": False})
         status = update_check.UpdateStatus(desktop=True, checker=checker)
