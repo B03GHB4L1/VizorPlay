@@ -461,6 +461,53 @@ the offside line's last defender and the minimap are mostly automatic, and
 - **O1** Outlines for followed players on freezes; drawings under players.
   **O2** Through moving segments; "move this player".
 
+### "Move this player" in detail (asked 2026-11-29)
+
+The look the user wants (from a clip of another analyst's video): the frame
+freezes, the player is lifted off the picture with a coloured glow under their
+feet and their name above them, and glides from where they were to where they
+should have been. Their old spot is left empty, as plain grass.
+
+What exists today: freezes, and markers (token, ring, spotlight, text) that
+glide 2 s and hold on a freeze (`MOVABLE` in `ui/annotate/board.js`). A ring
+and a name can glide already, but the player's own picture stays where it was.
+
+How it works for the analyst:
+
+- On a freeze, choose **Move player** and click a player (or a followed player).
+  The app shows the cut-out it found; the analyst can widen or tighten it if
+  the edge is wrong.
+- Drag the player to the new place. The move uses the same glide and hold as
+  the other markers (and the same path line, optional), and a ring or glow
+  and a name label ride along with them.
+- More than one move per freeze, and more than one player, as markers allow.
+
+How it is made:
+
+- **Cut-out.** First version needs no model: `ui/annotate/fit.js` already
+  separates a player from the grass inside a box with a grass mask (used to
+  fit the vignette and magnifier to a player's body); the same mask, cleaned
+  and feathered at the edge, gives the cut-out. The O segmentation pack, once
+  it exists, replaces it for harder cases.
+- **Empty spot.** The hole is filled from the grass around it (copy and blend
+  from nearby pitch, keeping pitch lines straight where one passes through),
+  so the old place reads as empty.
+- **Saved and exported** like other drawings: the cut-out is stored with the
+  freeze as a small PNG with transparency plus the fill patch, and the export
+  draws both through the same path as board backgrounds, so saved clips match
+  the editor.
+- **When it cannot cut cleanly** (two players overlapping, a player on a white
+  line or the ad boards, a shadow joined to the body) it says so and offers to
+  adjust the outline by hand; it never quietly moves half a player or a piece
+  of a neighbour.
+
+- **O3** "Move player" on freezes with the grass-mask cut-out, grass fill,
+  glow and name label, saved and exported. Tests: cut-out of a lone player on
+  grass stays within the player's box; the fill leaves no player-coloured
+  pixels at the old spot; a project with a moved player saves, reopens and
+  exports with the player at the new place at the right frames; an
+  overlapping pair is reported, not cut.
+
 ---
 
 ## B. Presentation builder
