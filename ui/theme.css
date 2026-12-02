@@ -57,3 +57,6 @@
 :root[data-theme="dark"] .code-stage { background: #000; }
 /* A card in a sequence is drawn the same dark green with light words in the export, so the preview keeps it. */
 :root[data-theme="dark"] .annotate-card-show { background: #10201b; color: #f4f7f2; }
+/* Notes over the video are dark with light words in both themes; the generated dark rules would flip the words dark. */
+:root[data-theme="dark"] :is(.viewer-message, .play-status) { background: #11130fe6; color: #f4f4f0; }
+:root[data-theme="dark"] .play-status small { color: #c9cbc4; }

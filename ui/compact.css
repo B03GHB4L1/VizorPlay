@@ -465,3 +465,33 @@ button.drawer-link { display: block; padding: 12px 0; text-align: left; backgrou
 .prepare-actions button:disabled { opacity: .6; cursor: default; }
 .analysis-match { display: flex; align-items: center; gap: 6px; margin-left: auto; margin-right: 12px; font-size: 11px; color: #62655d; }
 .analysis-match select { min-height: 28px; max-width: 260px; padding: 2px 8px; border: 1px solid #d7d8d2; border-radius: 4px; background: #fff; color: #151916; font: inherit; }
+
+/* Said over the video while it waits for its picture (ui/playback-guard.js). */
+.play-status {
+  position: absolute;
+  z-index: 5;
+  inset: auto 12px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 4px;
+  background: #11130fe6;
+  color: #f4f4f0;
+  font-size: 12px;
+  pointer-events: none;
+}
+.play-status[hidden] { display: none; }
+.play-status strong { display: block; font-weight: 600; }
+.play-status small { display: block; margin-top: 2px; color: #c9cbc4; font-size: 11px; line-height: 1.4; }
+.play-status-spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid #ffffff40;
+  border-top-color: #c8f135;
+  border-radius: 50%;
+  animation: play-status-spin 0.9s linear infinite;
+}
+@keyframes play-status-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .play-status-spinner { animation: none; border-top-color: #ffffff40; border-right-color: #c8f135; } }

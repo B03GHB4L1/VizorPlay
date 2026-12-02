@@ -665,6 +665,8 @@ class Playback:
         self.encoder: str | None = None
         self.readrate: list[str] | None = None
         self.support: dict | None = None  # what the player reported it decodes (ui/codecs.js)
+        # Videos the player froze or stalled on although they looked playable: always converted, remembered across runs.
+        self.unsafe: dict[str, list] = self._load_unsafe()
         shutil.rmtree(folder / "sessions", ignore_errors=True)  # left over from a crash
 
     @property
@@ -698,6 +700,36 @@ class Playback:
         stat = path.stat()
         return os.path.normcase(str(path.resolve())), (stat.st_size, stat.st_mtime_ns)
 
+    def _load_unsafe(self) -> dict[str, list]:
+        try:
+            data = json.loads((self.folder / "unsafe_videos.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {key: list(value) for key, value in data.items() if isinstance(value, list)} if isinstance(data, dict) else {}
+
+    def mark_unsafe(self, path: Path) -> None:
+        """The player showed this video wrongly (frozen picture, a seek that never finished): convert it from now on.
+
+        The container and codecs said it would play, so no rule on them can catch it; the player's own behaviour did."""
+        key, signature = self._key(path)
+        with self.lock:
+            self.unsafe[key] = list(signature)
+            self.plans.pop(key, None)
+            snapshot = dict(self.unsafe)
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            target = self.folder / "unsafe_videos.json"
+            part = target.with_suffix(".part")
+            part.write_text(json.dumps(snapshot), encoding="utf-8")
+            os.replace(part, target)
+        except OSError:
+            pass  # still converted for this run
+
+    def is_unsafe(self, path: Path) -> bool:
+        key, signature = self._key(path)
+        with self.lock:
+            return self.unsafe.get(key) == list(signature)
+
     def plan(self, path: Path) -> tuple[dict, str]:
         key, signature = self._key(path)
         with self.lock:
@@ -707,6 +739,8 @@ class Playback:
         info = probe(self.find_ffmpeg(), path)
         support = self.support
         tier = choose_tier(info, path.suffix) if self.platform == "darwin" else tier_for_support(info, support or {})
+        if self.is_unsafe(path) and info.get("video") and info.get("duration"):
+            tier = "transcode"
         with self.lock:
             if support is self.support:
                 self.plans[key] = (signature, info, tier)

@@ -1,4 +1,5 @@
 import { saveProject, flushProject, newProject, rememberProject, projectRequest, beginProjectOperation, deleteButton } from "./projects.js";
+import { watchStalls, showProgress } from "./playback-guard.js";
 
 const body = document.body;
 const drawerButton = document.querySelector("[data-drawer-toggle]");
@@ -757,6 +758,20 @@ matchVideo.addEventListener("loadedmetadata", () => {
   if (pendingSeek !== null) setScrubTime(pendingSeek);
   pendingSeek = null;
   syncPlaybackUi();
+});
+// A file the player was given directly but froze or stalled on: the engine converts it (HLS) from now on.
+const progress = showProgress(matchVideo, matchFrame);
+watchStalls(matchVideo, async (url) => {
+  const at = matchVideo.currentTime;
+  progress.say("Converting this video", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
+  try {
+    const { file } = await apiRequest("/api/files/convert", { method: "POST", body: JSON.stringify({ url }) });
+    if (file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
+    pendingSeek = at;
+    showSelectedVideo(file, false);
+    showToast("This video froze in the player, so it is now converted as it plays.");
+    progress.clear();
+  } catch (error) { progress.clear(); showToast(error.message); }
 });
 const clearFootage = () => {
   showPrepareNote(false);

@@ -3580,6 +3580,17 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK if job else HTTPStatus.NOT_FOUND,
                                {"job": job} if job else {"error": "Unknown preparation"})
                 return
+            if path == "/api/files/convert":
+                # The player froze or stalled on a video it was given directly: from now on it plays converted (HLS).
+                found = re.fullmatch(r"/api/media/([0-9a-f]{32})", str(body.get("url") or ""))
+                selected = self.media_files.get(found.group(1)) if found else None
+                if selected is None or not selected.is_file():
+                    raise ValueError("That video is no longer available. Open it again.")
+                self.server.playback.mark_unsafe(selected)  # type: ignore[attr-defined]
+                token = uuid.uuid4().hex
+                self.media_files[token] = selected
+                self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected)})
+                return
             if path == "/api/files/reopen":
                 match = self.store.get(str(body.get("match_id") or "").strip())
                 if match is None:

@@ -1,5 +1,6 @@
 import { saveProject, flushProject, newProject, rememberProject } from "./projects.js";
 import { annotateClip, revealFolder, saveClip } from "./save-clip.js";
+import { watchStalls, showProgress } from "./playback-guard.js";
 import {
   duration, exportWindows, formatClock, isTrimmed, normaliseClips, parseClock,
   restoreSelection, totalDuration, trimClip,
@@ -635,6 +636,24 @@ const loadSource = (url) => {
     video.src = url;
   });
 };
+
+// A file the player was given directly but froze or stalled on: the engine converts it (HLS) from now on.
+const progress = showProgress(video, video.parentElement);
+watchStalls(video, async (url) => {
+  const at = video.currentTime;
+  progress.say("Converting this video", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
+  try {
+    const { file } = await apiRequest("/api/files/convert", { method: "POST", body: JSON.stringify({ url }) });
+    sourceUrls.set(file.path, file.url);
+    sources.clear();
+    if (file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
+    showToast("This video froze in the player, so it is now converted as it plays.");
+    video.pause();
+    delete video.dataset.src;
+    progress.clear();
+    await showClip(focusIndex, { play: true, at });
+  } catch (error) { progress.clear(); showToast(error.message); }
+});
 
 const footageLimit = (clip) =>
   !fallbackMode && video.dataset.period === sourceKey(clip) && Number.isFinite(video.duration)
