@@ -187,7 +187,7 @@ jobs:
             fi
             printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > build/updater-config.json
             npm run tauri build -- --config "$PWD/build/updater-config.json" --bundles ${{ matrix.bundles }}
-            test -s src-tauri/target/release/bundle/nsis/*1.0.4*-setup.exe.sig
+            test -s src-tauri/target/release/bundle/nsis/*1.0.5*-setup.exe.sig
           else
             if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
               echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is unavailable, so the Linux .deb cannot be signed for in-app updates."
@@ -195,7 +195,7 @@ jobs:
             fi
             npm run tauri build -- --bundles ${{ matrix.bundles }}
             # Tauri signs only AppImages itself; sign the .deb with the same key.
-            deb="$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*1.0.4*.deb' -type f -print -quit)"
+            deb="$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*1.0.5*.deb' -type f -print -quit)"
             npx tauri signer sign --private-key "$TAURI_SIGNING_PRIVATE_KEY" --password '' "$deb"
             test -s "$deb.sig"
           fi
@@ -207,8 +207,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $installer = @(Get-ChildItem build/upgrade-baseline/*-setup.exe)
           if ($installer.Count -ne 1) { throw 'Expected exactly one NSIS installer' }
-          $candidate = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*1.0.4*-setup.exe)
-          if ($candidate.Count -ne 1) { throw 'Expected exactly one 1.0.4 NSIS candidate' }
+          $candidate = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*1.0.5*-setup.exe)
+          if ($candidate.Count -ne 1) { throw 'Expected exactly one 1.0.5 NSIS candidate' }
           $destination = Join-Path $env:RUNNER_TEMP 'VizorPlay-installed'
           $process = Start-Process -FilePath $installer[0].FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru -WindowStyle Hidden
           if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
@@ -225,8 +225,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
         run: |
           $ErrorActionPreference = 'Stop'
-          $candidate = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*1.0.4*-setup.exe)
-          if ($candidate.Count -ne 1) { throw 'Expected exactly one 1.0.4 NSIS candidate' }
+          $candidate = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*1.0.5*-setup.exe)
+          if ($candidate.Count -ne 1) { throw 'Expected exactly one 1.0.5 NSIS candidate' }
           python tests/windows_update.py --installer $candidate[0].FullName --evidence build/update-evidence
           if ($LASTEXITCODE -ne 0) { throw 'In-app update acceptance failed' }
       - name: Install Linux package and exercise the installed window
@@ -236,13 +236,13 @@ jobs:
           WEBKIT_DISABLE_DMABUF_RENDERER: '1'
         run: |
           sudo apt-get install -y ./build/upgrade-baseline/*.deb
-          package="$(find src-tauri/target/release/bundle/deb -name '*1.0.4*.deb' -print -quit)"
+          package="$(find src-tauri/target/release/bundle/deb -name '*1.0.5*.deb' -print -quit)"
           test -n "$package"
           xvfb-run -a dbus-run-session -- python tests/native_smoke.py --app /usr/bin/clipmaker --candidate-app /usr/bin/vizorplay --package "$package" --upgrade-from 0.9.0 --upgrade-fixture "pre-rename predecessor (clipmaker) built from fcd36ad"
       - name: Retain the exact package that passed native acceptance
         shell: bash
         run: |
-          package="$(find src-tauri/target/release/bundle/${{ matrix.bundles }} -maxdepth 1 -name '*1.0.4*.${{ matrix.package_ext }}' -type f -print -quit)"
+          package="$(find src-tauri/target/release/bundle/${{ matrix.bundles }} -maxdepth 1 -name '*1.0.5*.${{ matrix.package_ext }}' -type f -print -quit)"
           updater=()
           if [ "${{ runner.os }}" = Windows ]; then
             updater=(--signature "$package.sig" --evidence build/update-evidence/result.json)
@@ -284,7 +284,7 @@ jobs:
       - name: Install a local formula from this exact commit
         run: |
           mkdir -p build/homebrew-candidate
-          archive="$PWD/build/homebrew-candidate/vizorplay-1.0.4-source.tar.gz"
+          archive="$PWD/build/homebrew-candidate/vizorplay-1.0.5-source.tar.gz"
           git archive --format=tar.gz --prefix=vizorplay/ --output="$archive" HEAD
           sha256="$(shasum -a 256 "$archive" | cut -d ' ' -f 1)"
           brew tap-new local/vizorplay
@@ -292,7 +292,7 @@ jobs:
           python packaging/render_homebrew_formula.py --version 0.9.0 --sha256 "$sha256" --source-url "file://$archive" --output "$formula"
           brew install --build-from-source local/vizorplay/vizorplay
           brew test local/vizorplay/vizorplay
-          python packaging/render_homebrew_formula.py --version 1.0.4 --sha256 "$sha256" --source-url "file://$archive" --output build/homebrew-candidate/upgrade.rb
+          python packaging/render_homebrew_formula.py --version 1.0.5 --sha256 "$sha256" --source-url "file://$archive" --output build/homebrew-candidate/upgrade.rb
       - name: Upgrade installed Homebrew formula and preserve local project
         timeout-minutes: 40
         env:
@@ -309,7 +309,7 @@ jobs:
           VIZORPLAY_RUNTIME_DIR: ${{ runner.temp }}/vizorplay-runtime
         run: python tests/macos_app_smoke.py --app "$(brew --prefix)/opt/vizorplay/VizorPlay.app" --evidence build/macos-app-evidence
       - name: Retain the exact source archive tested by Homebrew
-        run: python packaging/release_candidate.py receipt --platform macOS --payload build/homebrew-candidate/vizorplay-1.0.4-source.tar.gz --evidence build/homebrew-evidence/result.json --evidence build/homebrew-upgrade/result.json --evidence build/macos-app-evidence/result.json --output build/release-packages
+        run: python packaging/release_candidate.py receipt --platform macOS --payload build/homebrew-candidate/vizorplay-1.0.5-source.tar.gz --evidence build/homebrew-evidence/result.json --evidence build/homebrew-upgrade/result.json --evidence build/macos-app-evidence/result.json --output build/release-packages
       - uses: actions/upload-artifact@v4
         with:
           name: tested-package-macOS

@@ -60,7 +60,7 @@ jobs:
         run: python packaging/release_candidate.py assemble --input tested-packages --output release-artifacts
       - uses: actions/upload-artifact@v4
         with:
-          name: VizorPlay-1.0.4-candidate
+          name: VizorPlay-1.0.5-candidate
           path: release-artifacts/
           retention-days: 30
           if-no-files-found: error
@@ -74,7 +74,7 @@ jobs:
           fi
 
   publish:
-    if: github.ref == 'refs/tags/v1.0.4'
+    if: github.ref == 'refs/tags/v1.0.5'
     needs: candidate
     permissions:
       contents: write
@@ -82,7 +82,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: VizorPlay-1.0.4-candidate
+          name: VizorPlay-1.0.5-candidate
           path: release-artifacts
       - name: Verify candidate checksums before publication
         working-directory: release-artifacts
@@ -115,5 +115,5 @@ jobs:
           fail_on_unmatched_files: true
           body_path: source/docs/release-notes/${{ github.ref_name }}.md
           # Installed copies read their update feed from the Latest release. VizorPlay's
-          # v1.0.4 tag sorts below ClipMaker's old v1.2, so mark it Latest explicitly.
+          # v1.0.5 tag sorts below ClipMaker's old v1.2, so mark it Latest explicitly.
           make_latest: 'true'

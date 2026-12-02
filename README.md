@@ -61,14 +61,14 @@ Pick your computer below. A [user manual (PDF)](https://b03ghb4l1.github.io/Vizo
 
 | Your computer | Download this file | Needs |
 |---|---|---|
-| Windows 10 or 11 (64-bit) | `VizorPlay_1.0.4_x64-setup.exe` | - |
-| Mac with an Apple chip (M1, M2, M3, M4) | `VizorPlay_1.0.4_aarch64.dmg` | macOS 14 (Sonoma) or newer |
-| Mac with an Intel chip | `VizorPlay_1.0.4_x64.dmg` | macOS 12 (Monterey) or newer |
-| Ubuntu 22.04 or newer, Debian, Linux Mint (64-bit) | `VizorPlay_1.0.4_amd64.deb` | - |
+| Windows 10 or 11 (64-bit) | `VizorPlay_1.0.5_x64-setup.exe` | - |
+| Mac with an Apple chip (M1, M2, M3, M4) | `VizorPlay_1.0.5_aarch64.dmg` | macOS 14 (Sonoma) or newer |
+| Mac with an Intel chip | `VizorPlay_1.0.5_x64.dmg` | macOS 12 (Monterey) or newer |
+| Ubuntu 22.04 or newer, Debian, Linux Mint (64-bit) | `VizorPlay_1.0.5_amd64.deb` | - |
 
 ### Windows 10 and 11
 
-1. Download `VizorPlay_1.0.4_x64-setup.exe` from the [Releases](../../releases) page.
+1. Download `VizorPlay_1.0.5_x64-setup.exe` from the [Releases](../../releases) page.
 2. Close VizorPlay if it is open, then open the file you downloaded. It
    installs for your own account, so you don't need an administrator password.
 3. If Windows says "Windows protected your PC", click **More info**, then
@@ -152,12 +152,12 @@ installer you can verify.) When it finishes, follow the Homebrew steps above
 
 ### Linux (Ubuntu 22.04 or newer, Debian, Linux Mint)
 
-1. Download `VizorPlay_1.0.4_amd64.deb` from the [Releases](../../releases) page.
+1. Download `VizorPlay_1.0.5_amd64.deb` from the [Releases](../../releases) page.
 2. Close VizorPlay if it is open. Then double-click the file to install it, or
    open a terminal in your Downloads folder and type:
 
    ```sh
-   sudo apt install ./VizorPlay_1.0.4_amd64.deb
+   sudo apt install ./VizorPlay_1.0.5_amd64.deb
    ```
 
 3. Open **VizorPlay** from your apps menu.
@@ -198,6 +198,14 @@ When a new version comes out, a message appears at the bottom of the app.
 ---
 
 ## Version history
+
+### VizorPlay 1.0.5
+
+- New: Move player in Annotate lifts a player off a frozen frame and glides them to a new place; followed players carry name tags, and drawings can follow them
+- New: text can be rotated and curved, with more text styles; change the length of several drawings at once
+- New: Filters show how many events each qualifier group has left in your scope and flag choices that now match nothing
+- A video that freezes in the player is converted as it plays and carries on from the same place, with a note on screen
+- Fixed: exports failing on file names with an apostrophe, and one damaged project hiding all the others
 
 ### VizorPlay 1.0.4
 
