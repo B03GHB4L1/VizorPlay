@@ -209,7 +209,9 @@ export const tokensFromPlayers = (players, calibration, aspect, colours) => {
 
 // ---------------------------------------------------------------------------
 // Moving boards (M8). A board token's `moves` are keys [seconds from the board's
-// start, x, y]; it starts at its point, glides from key to key and holds.
+// start, x, y]; it starts at its point, glides from key to key and holds. A key may
+// carry a fourth entry, the route drawn by hand to reach it ([[x, y], ...] between
+// the key before and this one); without it the glide is a straight line.
 // ---------------------------------------------------------------------------
 export const MOVE_SECONDS = 3; // added to a board for each "move to a later frame": glide 2 s, then hold 1 s
 export const GLIDE_SECONDS = 2;
@@ -221,23 +223,78 @@ const round3 = (v) => Math.round(v * 1000) / 1000;
 /** The keys of a token, its start included: [[0, x, y], ...moves]. */
 const keysOf = (item) => [[0, ...item.points[0]], ...(item.moves || [])];
 
-/** Where token `item` is `seconds` after its board starts. */
-export const positionAt = (item, seconds) => {
-  const keys = keysOf(item);
-  if (seconds <= 0 || keys.length === 1) return keys[0].slice(1);
-  for (let i = 1; i < keys.length; i += 1) {
-    const [s1, x1, y1] = keys[i];
-    if (seconds < s1) {
-      const [s0, x0, y0] = keys[i - 1];
-      const p = easeInOut((seconds - s0) / (s1 - s0));
-      return [x0 + (x1 - x0) * p, y0 + (y1 - y0) * p];
+const WIDE = 16 / 9; // a route's length is measured as on a wide frame, so the glide keeps an even pace
+const span = (a, b) => Math.hypot((b[0] - a[0]) * WIDE, b[1] - a[1]);
+
+/** The point `p` (0 to 1) of the way along `line`, and the corners passed before it (the start left out). */
+const along = (line, p) => {
+  const lengths = line.slice(1).map((point, i) => span(line[i], point));
+  const total = lengths.reduce((sum, length) => sum + length, 0);
+  if (total <= 0) return { at: line[line.length - 1].slice(), passed: [] };
+  let left = Math.min(1, Math.max(0, p)) * total;
+  for (let i = 0; i < lengths.length; i += 1) {
+    if (left <= lengths[i] || i === lengths.length - 1) {
+      const f = lengths[i] ? Math.min(1, left / lengths[i]) : 1;
+      const [a, b] = [line[i], line[i + 1]];
+      return { at: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], passed: line.slice(1, i + 1) };
     }
+    left -= lengths[i];
   }
-  return keys[keys.length - 1].slice(1);
+  return { at: line[line.length - 1].slice(), passed: line.slice(1, -1) };
 };
 
+/** Where token `item` is `seconds` after it starts, and the places it passed to get there, its start first. */
+export const routeTo = (item, seconds) => {
+  const keys = keysOf(item);
+  const passed = [keys[0].slice(1, 3)];
+  if (seconds <= 0 || keys.length === 1) return { at: passed[0].slice(), passed };
+  for (let i = 1; i < keys.length; i += 1) {
+    const [s0, x0, y0] = keys[i - 1];
+    const [s1, x1, y1, via] = keys[i];
+    const line = [[x0, y0], ...(via || []), [x1, y1]];
+    if (seconds < s1) {
+      const { at, passed: more } = along(line, easeInOut((seconds - s0) / (s1 - s0)));
+      return { at, passed: [...passed, ...more] };
+    }
+    passed.push(...line.slice(1));
+  }
+  return { at: passed[passed.length - 1].slice(), passed };
+};
+
+/** Where token `item` is `seconds` after its board starts. */
+export const positionAt = (item, seconds) => routeTo(item, seconds).at;
+
+/** A route drawn by hand ([[x, y], ...] from where the drag began to where it ended), thinned to the corners that
+ *  shape it: the ends left out (they are the key before and the new key), at most 60 points. Empty when the drag
+ *  went more or less straight. */
+export const handRoute = (points, tolerance = 0.004) => {
+  if (points.length < 3) return [];
+  const keep = new Set([0, points.length - 1]);
+  const off = (p, a, b) => {
+    const [dx, dy] = [(b[0] - a[0]) * WIDE, b[1] - a[1]];
+    const length = Math.hypot(dx, dy);
+    if (!length) return span(p, a);
+    return Math.abs(dx * (a[1] - p[1]) - (a[0] - p[0]) * WIDE * dy) / length;
+  };
+  const split = (first, last) => {
+    let [far, index] = [0, -1];
+    for (let i = first + 1; i < last; i += 1) {
+      const distance = off(points[i], points[first], points[last]);
+      if (distance > far) [far, index] = [distance, i];
+    }
+    if (index > 0 && far > tolerance) {
+      keep.add(index);
+      split(first, index);
+      split(index, last);
+    }
+  };
+  split(0, points.length - 1);
+  let corners = [...keep].sort((a, b) => a - b).slice(1, -1).map((i) => points[i].map(round5));
+  while (corners.length > 60) corners = corners.filter((_, i) => i % 2 === 0);
+  return corners;
+};
 /** The markers that can glide from one place to another (on a board, or on a freeze frame of the video). */
-export const MOVABLE = new Set(["token", "ring", "spotlight", "text"]);
+export const MOVABLE = new Set(["token", "ring", "spotlight", "text", "player"]);
 /** Whether `item` may be given moves: a marker held in one place (not following a player, not flat on the pitch). */
 export const canMove = (item) => MOVABLE.has(item.kind) && !item.style?.flat
   && !item.points.some((point) => !Array.isArray(point));
@@ -249,10 +306,10 @@ export const placedAt = (value, clip, item, t) => {
   if (!item.moves?.length) return item;
   if (item.on === undefined) {
     // The trail grows behind it as it goes: nothing before the glide starts, so the place it is heading for
-    // is not given away before the freeze.
-    const seconds = t - item.show.from;
-    const here = positionAt(item, seconds);
-    const path = [...keysOf(item).filter(([at]) => at <= seconds).map(([, x, y]) => [x, y]), here]
+    // is not given away before the freeze. `trail: false` hides it.
+    const { at: here, passed } = routeTo(item, t - item.show.from);
+    if (item.trail === false) return { ...item, points: [here] };
+    const path = [...passed, here]
       .filter((point, index, all) => index === 0 || Math.hypot(point[0] - all[index - 1][0], point[1] - all[index - 1][1]) > 1e-6);
     return path.length > 1 ? { ...item, points: [here], path } : { ...item, points: [here] };
   }
@@ -266,7 +323,7 @@ export const placedAt = (value, clip, item, t) => {
  * freeze frame first holds it still until that freeze starts, so it does not drift while the clip plays.
  * `freezeAt` is the output time the freeze under `t` begins (omitted when `t` is not in a freeze).
  */
-export const dragMove = (item, t, point, freezeAt) => {
+export const dragMove = (item, t, point, freezeAt, via = []) => {
   if (item.on !== undefined) return item; // boards: use setMove with the board's own clock
   const seconds = t - item.show.from;
   if (seconds < 0.05) return { ...item, points: [point.map(round5)] };
@@ -276,7 +333,7 @@ export const dragMove = (item, t, point, freezeAt) => {
   if (hold >= 0.05 && hold > lastKey + 0.05 && hold < seconds - 0.05) { // also for a second freeze later on
     base = { ...item, moves: [...(item.moves || []), [round3(hold), ...positionAt(item, hold).map(round5)]] };
   }
-  return setMove(base, seconds, point);
+  return setMove(base, seconds, point, via);
 };
 
 /** A drawing on the video whose show-from time was just set from `oldFrom` to `item.show.from` (a trim): its glide
@@ -288,16 +345,22 @@ export const keepGlide = (item, oldFrom) => {
   return shiftMoves({ ...item, points: [start] }, oldFrom);
 };
 
-/** The token with its place `seconds` into the board set to `point`: the start, or a key there. */
-export const setMove = (item, seconds, point) => {
+/** The token with its place `seconds` into the board set to `point`: the start, or a key there. `via` is the
+ *  route drawn by hand to reach it (handRoute); none makes the glide there straight. */
+export const setMove = (item, seconds, point, via = []) => {
   const at = point.map(round5);
-  if (seconds < 0.05) return { ...item, points: [at] };
+  if (seconds < 0.05) return item.moves?.length ? { ...item, points: [at], moves: straightAfter(item.moves, -1) } : { ...item, points: [at] };
   const kept = (item.moves || []).filter(([s]) => Math.abs(s - seconds) >= 0.05);
-  const moves = [...kept, [round3(seconds), ...at]].sort((a, b) => a[0] - b[0]);
-  return { ...item, moves };
+  const key = via.length ? [round3(seconds), ...at, via.map((p) => p.map(round5))] : [round3(seconds), ...at];
+  const moves = [...kept, key].sort((a, b) => a[0] - b[0]);
+  return { ...item, moves: straightAfter(moves, moves.indexOf(key)) };
 };
 
-/** The token without its moves (it stays where it starts). */
+/** `moves` with the key after index `changed` (-1: the start) made straight: a route drawn by hand left from the
+ *  place that changed, so it would now start somewhere the marker is not. */
+const straightAfter = (moves, changed) => moves.map((key, i) => (i === changed + 1 && key.length > 3 ? key.slice(0, 3) : key));
+
+/** The token without its moves (it stays where it starts). How it should glide next (`route`, `trail`) is kept. */
 export const clearMoves = (item) => {
   const { moves, ...rest } = item;
   return rest;

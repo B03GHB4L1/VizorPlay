@@ -40,7 +40,10 @@ class FollowBoxUiTests(unittest.TestCase):
         self.assertIn('(current.moved || (current.type !== "move" && current.type !== "handle"))', self.script)
 
     def test_boxes_are_fitted_automatically_on_new_follows_and_on_a_button(self):
-        self.assertIn('import { fitBox } from "./annotate/fit.js";', self.script)
+        self.assertIn('import { fitBox, pitchHues } from "./annotate/fit.js";', self.script)
+        # Sun and shade: the grass colours come from the whole frame, not the small piece round the box.
+        self.assertIn("bottom: ey === vh }, {}, frameHues());", self.script)
+        self.assertIn("bottom: ey === vh }, frameHues(), lines);", self.script)
         self.assertIn("const box = fitPlayerBox(drawn) || drawn;", self.script)  # the analyst's box is kept when no outline is found
         self.assertIn('action === "fit"', self.script)
         self.assertIn("data-follow-fit", self.html)
@@ -52,3 +55,26 @@ class FollowBoxUiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SplitByHandUiTests(unittest.TestCase):
+    """Move player: drag a divider where two players meet, and the cut is tried again (2026-12-02)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = (Path(__file__).resolve().parents[1] / "ui" / "annotate.js").read_text(encoding="utf-8")
+        cls.html = (Path(__file__).resolve().parents[1] / "ui" / "annotate.html").read_text(encoding="utf-8")
+
+    def test_a_refused_cut_offers_dividers_and_retries_with_them(self):
+        self.assertIn("const SPLITTABLE", self.script)
+        self.assertIn("frameHues(), lines);", self.script)
+        self.assertIn('gesture = { type: "divide"', self.script)
+        self.assertIn("cutPlayer(splitting.box, [...splitting.dividers, [current.start, current.end]])", self.script)
+
+    def test_escape_and_changing_tool_give_up_splitting(self):
+        self.assertIn('if (splitting) { splitting = null; trackStatus("Gave up splitting them."); }', self.script)
+        self.assertIn("  splitting = null;\n  tool = next;", self.script)
+
+    def test_the_tool_explains_dividers(self):
+        self.assertIn("drag a line across where the two meet", self.script)
+        self.assertIn("draw a line where they meet", self.html)

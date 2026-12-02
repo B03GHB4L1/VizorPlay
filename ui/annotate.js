@@ -4,22 +4,23 @@
 import { projectRequest, newProject, rememberProject } from "./projects.js";
 import { saveImage, sendToClip, showSaved, showSaveError } from "./save-clip.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
-import { angleFor, changedTiles, cropDrawn, drawItem, drawItems, handlesFor, itemAt, lensSpecs, minimapBox, OVAL_KINDS, shapePolygon, styleOf, textBounds, textBox, textFont, visibleAt, DEFAULT_STYLE, PATTERNS, SHAPES, TEXT_FONTS } from "./annotate/shapes.js";
-import { createDocument, dragHandle, moveItem, newItem, ringGeometry, roundGeometry, tallGeometry, simplify, clampPoint } from "./annotate/document.js";
+import { angleFor, changedTiles, cropDrawn, CUTOUTS, drawItem, playerBox, drawItems, handlesFor, itemAt, lensSpecs, minimapBox, OVAL_KINDS, shapePolygon, styleOf, textBounds, textBox, textFont, visibleAt, DEFAULT_STYLE, PATTERNS, SHAPES, TEXT_FONTS } from "./annotate/shapes.js";
+import { createDocument, dragHandle, moveItem, newId, newItem, ringGeometry, roundGeometry, tallGeometry, simplify, clampPoint } from "./annotate/document.js";
 import { animation, freezeStart, outputToSource, playStart, setFreeze, stops, totalSeconds } from "./annotate/timeline.js";
 import { MAX_PARTS, cutClip, cutToSource, deletePart, duplicatePart, movePart, partAt, partSpans, sourceToCut, spansOf, splitAt, trimPart } from "./annotate/parts.js";
 import { DEFAULT_TEAM_COLOURS, TEAMS, THEMES, BOARD_SECONDS, PICTURE_COLOURS, PICTURE_FITS, pictureInsert, addBoard, boardAt, boardFrame, changeBoard, changeBoardView, drawBoard,
-  itemsAt, newToken, moveInsert, removeInsert, textOn, tokensFromPlayers, placedAt, setMove, dragMove, canMove, keepGlide, clearMoves, moveBoard, playersOnPitch } from "./annotate/board.js";
+  itemsAt, newToken, moveInsert, removeInsert, textOn, tokensFromPlayers, placedAt, setMove, dragMove, canMove, keepGlide, clearMoves, handRoute, moveBoard, playersOnPitch } from "./annotate/board.js";
 import { LANDMARKS, LINES, VIEWS, calibrate, landmark, projectedLines } from "./annotate/pitch.js";
 import { flatAngle, isFlat, PITCH_KINDS, placeFlat, projectItems, rebasedTextSize } from "./annotate/flat.js";
 import { clipPitchTrack, keyAt, pitchKeys, withCamera, withKey, withoutKey } from "./annotate/camera.js";
 import { minimapPlayers, motionOf, pitchPositions, speedAt } from "./annotate/motion.js";
 import { drawSpeedChart, SPEED_PAPER } from "./annotate/speedchart.js";
-import { fitBox } from "./annotate/fit.js";
+import { fitBox, pitchHues } from "./annotate/fit.js";
+import { cutOut, cutReason } from "./annotate/cutout.js";
 import { editorUrl, showLibrary } from "./annotate/library.js";
 import { cardName, clipSeconds, drawTextCard, entryAt, showSequence } from "./annotate/sequence.js";
 import { REVIEW, LOST, boxAt, flaggedRuns, isLinked, lastFrame, linkTo, linkedTracks, mergeRows, newTrack, pruneTracks,
-  resolveItem, resolvePoint, setKeyframe, spanEnd, BODY_KINDS, bodyLink, bodyScale } from "./annotate/tracks.js";
+  resolveItem, resolvePoint, setKeyframe, spanEnd, BODY_KINDS, bodyLink, bodyScale, attachTo, withAttached, withFollowItems, trackLabel } from "./annotate/tracks.js";
 
 const $ = (selector) => document.querySelector(selector);
 const params = new URLSearchParams(location.search);
@@ -262,7 +263,13 @@ const boardNow = () => (clip ? boardAt(doc.value, timing, outTime) : null);
 // Flat drawings keep their place on the pitch as the camera moves (P2, annotate/camera.js).
 // Fixed points are carried with the camera first, then points linked to players are found on this frame.
 const flatPlaced = (item) => placeFlat(placedAt(doc.value, timing, item, outTime), clipTrack(), frameNow());
-const placeNow = (item) => withPitch(resolveItem(flatPlaced(item), tracks(), frameNow()));
+const placeNow = (item) => {
+  const placed = withPitch(resolveItem(flatPlaced(item), tracks(), frameNow()));
+  if (item.kind !== "follow") return placed;
+  const track = trackById(item.points[0].track);
+  const at = track && boxAt(track, frameNow());
+  return at ? { ...placed, box: at.box } : placed;
+};
 // An offside line's or measure's place on the grass on this frame, so it can be hit-tested and outlined as drawn.
 const withPitch = (item) => ((PITCH_KINDS.has(item.kind) || ((item.kind === "shape" || item.kind === "text") && isFlat(item))) && !item.offPitch
   ? projectItems([item], pitchHere()?.calibration || null)[0]
@@ -276,8 +283,12 @@ const boardSeconds = (item) => outTime - freezeStart(item.on, timing, doc.freeze
 // A marker dragged on a board, or on a freeze frame of the video (or one that already has moves), glides there
 // at this moment instead of jumping: it is a move key at the playhead.
 const glides = (item) => canMove(item) && (item.on !== undefined || (!boardNow() && (item.moves?.length || source().freeze !== null)));
-const glideTo = (item, point) => (item.on !== undefined ? setMove(item, boardSeconds(item), point)
-  : dragMove(item, outTime, point, source().freezeStart ?? undefined));
+// `route` is where the pointer went during the drag: a marker set to move "along the drag" glides that way.
+const glideTo = (item, point, route = null) => {
+  const via = item.route === "hand" && route ? handRoute(route) : [];
+  return item.on !== undefined ? setMove(item, boardSeconds(item), point, via)
+    : dragMove(item, outTime, point, source().freezeStart ?? undefined, via);
+};
 // A marker that glides, made still where it is at the playhead (for one that is laid flat or follows a player).
 const stillHere = (item) => {
   if (!item.moves?.length) return item;
@@ -291,29 +302,52 @@ const glideStatus = (item) => {
     ? `Move set at ${seconds.toFixed(1)} s into the board: it glides there. Drag it at the board's start to change where it begins.`
     : `Move set: it glides there by ${outTime.toFixed(1)} s. Scrub to another moment in the freeze and drag again to add a stop; Clear moves in its settings puts it back.`);
 };
-const playerName = (track) => track.label || `Player ${tracks().indexOf(track) + 1}`;
+const playerName = (track) => trackLabel(track, tracks());
 
 const boxPixels = ([fx, fy, w, h]) => [(fx - w / 2) * canvas.width, (fy - h) * canvas.height, w * canvas.width, h * canvas.height];
 // The corners of a player box [footX, footY, w, h] (fractions), named by compass point.
 const boxCorners = ([fx, fy, w, h]) => [[fx - w / 2, fy - h, "nw"], [fx + w / 2, fy - h, "ne"], [fx - w / 2, fy, "sw"], [fx + w / 2, fy, "se"]];
-const drawPlayerBox = (track) => {
+// A followed player's tracking box (editor only, never exported). `strong`: the selected player, or the one a
+// selected drawing follows, with corner handles; the others thin, with their name, so they can be found and picked.
+const drawPlayerBox = (track, strong = true) => {
   const at = boxAt(track, frameNow());
   if (!at) return;
+  const ratio = window.devicePixelRatio || 1;
   const resizing = gesture?.type === "resize" && gesture.trackId === track.id;
-  const box = resizing ? gesture.box : at.box;
+  let box = resizing ? gesture.box : at.box;
+  const dragged = gesture?.type === "move" && gesture.moved && gesture.preview && doc.find(gesture.id)?.kind === "follow"
+    && linkedTracks(doc.find(gesture.id)).has(track.id);
+  if (dragged) box = [gesture.preview.points[0][0], gesture.preview.points[0][1], box[2], box[3]]; // the box moves with the drag
   const [x, y, w, h] = boxPixels(box);
   ctx.save();
-  ctx.setLineDash([5, 4]);
-  ctx.lineWidth = 1.5 * (window.devicePixelRatio || 1);
-  ctx.strokeStyle = at.held || at.state === REVIEW ? "#e8a317" : at.state === 1 || resizing ? "#c8f135" : "rgba(255, 255, 255, 0.7)";
+  ctx.setLineDash(strong ? [5, 4] : [3, 4]);
+  ctx.lineWidth = (strong ? 1.5 : 1) * ratio;
+  ctx.strokeStyle = at.held || at.state === REVIEW ? "#e8a317" : at.state === 1 || resizing || dragged ? "#c8f135"
+    : strong ? "rgba(255, 255, 255, 0.85)" : "rgba(255, 255, 255, 0.5)";
   ctx.strokeRect(x, y, w, h);
-  // Corner handles: drag one to fit the box to the player (a tight box tracks better).
   ctx.setLineDash([]);
+  // The player's name on a small tab over the box, unless their name tag (in the video) already shows it.
+  const tagged = itemsAt(doc.value, timing, outTime).some((item) => item.kind === "follow" && styleOf(item).tag && linkedTracks(item).has(track.id));
+  const name = tagged ? "" : playerName(track);
+  ctx.font = `600 ${10 * ratio}px system-ui, sans-serif`;
+  if (name) {
+    const tab = ctx.measureText(name).width + 8 * ratio;
+    ctx.fillStyle = strong ? "rgba(23, 24, 23, 0.85)" : "rgba(23, 24, 23, 0.55)";
+    ctx.fillRect(x, y - 15 * ratio, tab, 14 * ratio);
+    ctx.fillStyle = strong ? "#ffffff" : "rgba(255, 255, 255, 0.8)";
+    ctx.textBaseline = "middle";
+    ctx.fillText(name, x + 4 * ratio, y - 8 * ratio);
+  }
   ctx.restore();
-  boxCorners(box).forEach(([cx, cy]) => drawSquareHandle([cx, cy]));
+  // Corner handles: drag one to fit the box to the player (a tight box tracks better).
+  if (strong) boxCorners(box).forEach(([cx, cy]) => drawSquareHandle([cx, cy]));
 };
-// Where a point dropped near a followed player's feet links to them.
-const snapPoint = (point) => {
+// Ends that follow a player from wherever on them they are dropped (an arrow pointing at a player's chest);
+// other ends follow only from the feet.
+const ON_BODY_ENDS = new Set(["arrow", "line"]);
+// Where a point dropped near a followed player's feet links to them; with `onBody`, anywhere on their box links
+// too, keeping its place beside them.
+const snapPoint = (point, onBody = false) => {
   if (boardNow()) return point; // a board has no players to follow
   const [x, y] = toPixels(point);
   for (const track of tracks()) {
@@ -322,7 +356,8 @@ const snapPoint = (point) => {
     const [fx, fy] = toPixels(at.box);
     if (Math.hypot(fx - x, fy - y) <= handleRadius() * 2.2) return { track: track.id, dx: 0, dy: 0 };
   }
-  return point;
+  const on = onBody && playerAt(point);
+  return on ? linkTo(on, point, frameNow()) : point;
 };
 
 // Text placed or dropped with the pointer on a followed player (inside their box, or on their feet) follows them,
@@ -353,24 +388,66 @@ const linkToPlayerAt = (point, pointerAt = point) => {
   return null;
 };
 
+// Moved players' pictures (O3), loaded once each from the project; a redraw follows when one arrives.
+const cutoutPath = (id) => `/api/projects/${encodeURIComponent(projectId)}/cutouts/${id}`;
+const loadCutout = (id) => {
+  let image = CUTOUTS.get(id);
+  if (!image) {
+    image = new Image();
+    image.onload = () => scheduleRender();
+    image.src = cutoutPath(id);
+    CUTOUTS.set(id, image);
+  }
+  return image.decode ? image.decode().catch(() => {}) : Promise.resolve();
+};
+const cutoutsReady = (items) => Promise.all((items || []).filter((item) => item.kind === "player").map((item) => loadCutout(item.cut.id)));
+
 const render = () => {
   if (!clip) return;
+  (doc.value.items || []).forEach((item) => { if (item.kind === "player" && !CUTOUTS.has(item.cut.id)) loadCutout(item.cut.id); });
   const { w, h } = size();
   ctx.clearRect(0, 0, w, h);
   const time = currentTime();
   const board = boardNow();
   if (board) drawBoard(ctx, w, h, board.background, pictureOf);
-  const items = shown().map((item) => (gesture?.previews?.[item.id] || (gesture?.preview && item.id === gesture.preview.id ? gesture.preview : item)));
+  const items = shown().map((item) => (gesture?.previews?.[item.id] || (gesture?.preview && item.id === gesture.preview.id ? gesture.preview : item)))
+    .map((item) => (item.kind === "follow" && item.box && Array.isArray(item.points[0]) && item.points[0][0] !== item.box[0]
+      ? { ...item, box: [item.points[0][0], item.points[0][1], item.box[2], item.box[3]] } : item)); // a dragged box takes its tag along
   const here = board ? null : pitchHere();
   const pitch = here?.calibration || null;
   drawItems(ctx, projectItems(items, pitch), w, h, time, board ? null : video);
   if (calib) return drawCalibration();
   if (pitchLines && pitch) drawPitchLines(pitch, here.state === "check");
   const original = doc.find(selectedId);
-  if (original && !board) linkedTracks(original).forEach((id) => { const track = trackById(id); if (track) drawPlayerBox(track); });
-  if (!board && ["ring", "spotlight", "vignette", "magnifier", "arrow", "line", "zone", "text"].includes(tool)) {
+  if (!board) {
+    // Every followed player shown now has their tracking box; the selected one (or the one the selected drawing
+    // follows) on top, with corners.
+    const strong = original ? linkedTracks(original) : new Set();
+    items.filter((item) => item.kind === "follow").forEach((item) => {
+      const track = trackById(item.points[0].track);
+      if (track && !strong.has(track.id)) drawPlayerBox(track, false);
+    });
+    strong.forEach((id) => { const track = trackById(id); if (track) drawPlayerBox(track); });
+  }
+  if (!board && ["ring", "spotlight", "vignette", "magnifier", "arrow", "line", "zone", "text", "measure"].includes(tool)) {
     // Feet a new drawing can link to.
-    tracks().forEach((track) => { const at = boxAt(track, frameNow()); if (at) drawHandle([at.box[0], at.box[1]], true); });
+    tracks().forEach((track) => { const at = boxAt(track, frameNow()); if (at) drawLinkDot([at.box[0], at.box[1]]); });
+  }
+  if (splitting && tool === "player" && splitting.freeze === source().freeze) {
+    // The player being split, and the dividers drawn so far (and the one being drawn).
+    const [bx, by, bw, bh] = boxPixels(splitting.box);
+    ctx.save();
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 2 * (window.devicePixelRatio || 1);
+    ctx.strokeStyle = "#c8f135";
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.setLineDash([]);
+    ctx.lineCap = "round";
+    ctx.lineWidth = 3 * (window.devicePixelRatio || 1);
+    ctx.strokeStyle = "#ff3b6b";
+    const lines = gesture?.type === "divide" ? [...splitting.dividers, [gesture.start, gesture.end]] : splitting.dividers;
+    lines.forEach(([a, b]) => { const [ax, ay] = toPixels(a); const [ex, ey] = toPixels(b); ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(ex, ey); ctx.stroke(); });
+    ctx.restore();
   }
   if (gesture?.type === "box") {
     const [x0, y0] = toPixels(gesture.start);
@@ -399,7 +476,9 @@ const render = () => {
   }
   const selected = items.find((item) => item.id === selectedId);
   if (selected && !draft) {
-    handlesFor(selected, aspect()).forEach(({ index, point }) => (typeof index === "string" ? drawSquareHandle(point) : drawHandle(point)));
+    const source = doc.find(selected.id);
+    handlesFor(selected, aspect()).forEach(({ index, point }) => (typeof index === "string" ? drawSquareHandle(point)
+      : isLinked(source?.points[index]) ? drawLinkDot(point) : drawHandle(point)));
   }
   // Several drawings selected: a thin outline round each.
   if (selectedIds.length > 1) items.filter((item) => selectedIds.includes(item.id)).forEach((item) => outlineBox(itemBounds(item)));
@@ -436,6 +515,14 @@ function itemBounds(item) {
     const r = (styleOf(item).size / 2) * (h / 1080);
     return [points[0][0] - r, points[0][1] - r, points[0][0] + r, points[0][1] + r];
   }
+  if (item.kind === "player") {
+    const [x0, y0, x1, y1] = playerBox(item);
+    return [x0 * w, y0 * h, x1 * w, y1 * h];
+  }
+  if (item.kind === "follow" && item.box) {
+    const [x, y, bw, bh] = boxPixels(item.box);
+    return [x, y, x + bw, y + bh];
+  }
   const outline = item.kind === "shape" && points.length === 2 ? shapePolygon(item, points) : points; // a turned shape's own extent
   const xs = outline.map((p) => p[0]);
   const ys = outline.map((p) => p[1]);
@@ -464,6 +551,25 @@ function drawHandle(point, strong = false) {
   ctx.lineWidth = ratio;
   ctx.fill();
   ctx.stroke();
+  ctx.restore();
+}
+// A followed player's feet, where a drawing can be dropped to follow them: larger than a handle so it is easy to
+// see and hit.
+function drawLinkDot(point) {
+  const ratio = window.devicePixelRatio || 1;
+  const [x, y] = toPixels(point);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, 6 * ratio, 0, Math.PI * 2);
+  ctx.fillStyle = "#c8f135";
+  ctx.strokeStyle = "rgba(23, 24, 23, 0.9)";
+  ctx.lineWidth = 1.5 * ratio;
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y, 2 * ratio, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(23, 24, 23, 0.9)";
+  ctx.fill();
   ctx.restore();
 }
 // A square handle: a size or a corner (resize), as opposed to a round point handle.
@@ -550,8 +656,8 @@ const HINTS = {
   spotlight: "Drag from a player's feet outwards; drag the top handle to change the beam.",
   vignette: "Drag from the middle of a player outwards: everything outside the oval darkens. Started on a followed player, it stays on them and grows with them. Drag its side or top handle to change its shape.",
   magnifier: "Drag from the middle of a player outwards to size the lens. Started on a followed player, it stays on them and grows with them. The zoom is in the settings.",
-  arrow: "Drag from where the arrow starts to where it points.",
-  line: "Drag to draw a line.",
+  arrow: "Drag from where the arrow starts to where it points. An end on a followed player follows them.",
+  line: "Drag to draw a line. An end on a followed player follows them.",
   freehand: "Hold and draw.",
   text: "Click where the text goes, type, then press Enter (Shift+Enter for a new line). Click on a followed player to make the text follow them.",
   zone: "Click each corner. Finish with Enter, a double-click or a click on the first corner.",
@@ -559,15 +665,18 @@ const HINTS = {
   minimap: "Click where the minimap's top-left corner goes. It shows the players you follow on a small pitch, and needs the pitch marked.",
   offside: "Click the spot to draw the offside line through, such as a defender's boot. The line lies across the pitch and follows the camera.",
   measure: "Drag from one spot on the grass to another to read the distance between them in metres. An end dropped on a followed player's feet follows that player.",
-  follow: "Drag a box around a player, head to boots. It is fitted to them, and a ring follows them; drag it back if it slips.",
+  follow: "Drag a box around a player, head to boots: their tracking box follows them through the clip (it is never in the export). Then add what viewers see: turn on their name tag, drop a ring on their feet, drop text or an arrow end on them, or pick them under Follow in any drawing's settings.",
+  player: "On a freeze, drag a box round a player, head to boots, to lift them off the picture. If another player touches them, drag a line across where the two meet to cut them apart.",
   token: "Click to place a player token. On a board it belongs to that board; on the video it is a fixed marker that does not follow anyone.",
 };
-const FOLLOWABLE = ["ring", "spotlight", "vignette", "magnifier", "text"];
+// Drawings that can follow a player: kept where they are beside the player as they move.
+const FOLLOWABLE = ["ring", "spotlight", "vignette", "magnifier", "text", "arrow", "line", "freehand", "zone", "shape"];
 let followTarget = null; // the drawing "Follow player" will link, or null for a new ring
 
 const setTool = (next) => {
   finishText();
   zoneDraft = null;
+  splitting = null;
   tool = next;
   document.querySelectorAll("button[data-tool]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.tool === tool)));
   $("[data-shape-button]").setAttribute("aria-pressed", String(tool === "shape"));
@@ -589,18 +698,23 @@ const select = (id) => {
   scheduleRender();
 };
 
-const KIND_NAMES = { ring: "Ring", spotlight: "Spotlight", vignette: "Vignette", magnifier: "Magnifier", arrow: "Arrow", line: "Line", freehand: "Freehand", text: "Text", zone: "Zone", token: "Token", shape: "Shape", offside: "Offside line", measure: "Measure", minimap: "Minimap" };
+const KIND_NAMES = { ring: "Ring", spotlight: "Spotlight", vignette: "Vignette", magnifier: "Magnifier", arrow: "Arrow", line: "Line", freehand: "Freehand", text: "Text", zone: "Zone", token: "Token", shape: "Shape", offside: "Offside line", measure: "Measure", minimap: "Minimap", player: "Moved player", follow: "Followed player" };
 const itemName = (item) => (item.kind === "text" ? `Text: ${item.text.split("\n")[0].slice(0, 24)}`
   : item.kind === "shape" ? SHAPES[item.geometry?.shape] || "Shape"
-  : item.kind === "token" ? ["Token", item.label, item.name].filter(Boolean).join(" ") : KIND_NAMES[item.kind]);
+  : item.kind === "token" ? ["Token", item.label, item.name].filter(Boolean).join(" ")
+  : item.kind === "player" ? (item.name ? `${item.name} (moved)` : "Moved player") // the name first: a short bar clips the end
+  : item.kind === "follow" ? (trackById(item.points[0].track) ? `${playerName(trackById(item.points[0].track))} (followed)` : "Followed player")
+  : KIND_NAMES[item.kind]);
 // Some settings read differently on a token.
 const KIND_LABELS = {
   token: { fill: "Colour", color: "Number colour", stroke: "Outline", size: "Size", width: "Outline width" },
   vignette: { fill: "Shade colour", fillOpacity: "Darkness" },
   magnifier: { stroke: "Rim colour", width: "Rim thickness" },
   minimap: { fill: "Pitch colour", color: "Other players", stroke: "Line colour", size: "Size", width: "Line thickness" },
+  player: { stroke: "Glow colour", fillOpacity: "Glow", size: "Name size" },
+  follow: { fill: "Tag colour", size: "Tag size" },
 };
-const KIND_RANGES = { token: { size: { min: 16, max: 80 }, width: { min: 0, max: 8 } }, minimap: { size: { min: 30, max: 100 }, width: { min: 1, max: 6 } } };
+const KIND_RANGES = { follow: { size: { min: 10, max: 40 } }, token: { size: { min: 16, max: 80 }, width: { min: 0, max: 8 } }, minimap: { size: { min: 30, max: 100 }, width: { min: 1, max: 6 } } };
 
 const FIELDS = {
   stroke: { label: "Line colour", type: "color" },
@@ -622,6 +736,7 @@ const FIELDS = {
   dashed: { label: "Dashed", type: "checkbox" },
   flat: { label: "Flat on the pitch", type: "checkbox" },
   bold: { label: "Bold", type: "checkbox" },
+  tag: { label: "Name tag in the video", type: "checkbox" },
 };
 
 const updateStyle = (key, value) => {
@@ -733,11 +848,13 @@ const renderInspector = () => {
   } else {
     const style = item ? styleOf(item) : toolStyle[kind];
     if (kind === "token") fields.append(...tokenFields(item));
+    else if (kind === "player" && item) fields.append(playerNameField(item), movesRow(item));
     else if (item && item.on === undefined && canMove(item)) fields.append(movesRow(item));
     if (kind === "shape") fields.append(shapeField(item), ...(item ? [turnField(item)] : []));
     let flatNote = null;
     Object.keys(DEFAULT_STYLE[kind]).forEach((key) => {
       if (key === "flat" && PITCH_KINDS.has(kind)) return; // always on the pitch
+      if (kind === "follow" && key !== "tag" && !style.tag) return; // the tag's colour and size, once it is on
       if (key === "flat" && !pitchKeys(doc.value).length) {
         // Flat drawings need the clip's pitch first (P1).
         fields.append(Object.assign(document.createElement("p"), { className: "annotate-muted",
@@ -806,6 +923,7 @@ const renderInspector = () => {
       fields.append(label);
     });
     if (flatNote) fields.append(flatNote);
+    if (kind === "follow" && item) fields.append(followNote(item));
     if (PITCH_KINDS.has(kind)) fields.append(pitchToolNote(item, kind));
     if (kind === "minimap") fields.append(minimapNote(item));
   }
@@ -1071,6 +1189,23 @@ function wireShapeMenu() {
 }
 
 // Team, number and name of a token (or the team of the next one).
+// A moved player's name, shown on a pill above their head (O3).
+function playerNameField(item) {
+  const label = document.createElement("label");
+  const input = Object.assign(document.createElement("input"), { type: "text", maxLength: 30, value: item.name || "", placeholder: "Optional" });
+  input.dataset.playerName = "";
+  input.onchange = () => {
+    const current = doc.find(item.id);
+    if (!current) return;
+    const next = { ...current, name: input.value.trim().slice(0, 30) };
+    if (!next.name) delete next.name;
+    doc.replace(next);
+  };
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); input.blur(); canvas.focus(); } });
+  label.append("Name ", input);
+  return label;
+}
+
 function tokenFields(item) {
   const team = document.createElement("label");
   const choose = document.createElement("select");
@@ -1120,7 +1255,59 @@ function movesRow(item) {
     clear.onclick = () => { const current = doc.find(item.id); if (current) doc.replace(clearMoves(current)); };
     row.append(clear);
   }
-  return row;
+  const wrap = document.createElement("div");
+  wrap.className = "annotate-move-options";
+  wrap.append(row, moveRouteField(item));
+  if (!board) wrap.append(trailField(item));
+  return wrap;
+}
+
+// What a followed player's box is for, and which name their tag will show: the controls come first, this after.
+function followNote(item) {
+  const track = trackById(item.points[0].track);
+  const name = track ? playerName(track) : "";
+  const tagged = Boolean(styleOf(item).tag);
+  const note = Object.assign(document.createElement("p"), { className: "annotate-muted" });
+  note.append(tagged
+    ? `The tag shows “${name}”. Change the name under Follow a player. `
+    : "The box is for you; viewers see the name tag and whatever you attach to the player. ",
+  "Deleting the player deletes what follows them.");
+  return note;
+}
+
+// How the next drag makes a marker glide: in a straight line, or along the way the pointer went.
+function moveRouteField(item) {
+  const label = document.createElement("label");
+  const select = document.createElement("select");
+  select.dataset.moveRoute = "";
+  [["", "Straight line"], ["hand", "Along my drag"]].forEach(([value, text]) => select.append(new Option(text, value)));
+  select.value = item.route || "";
+  select.onchange = () => {
+    const current = doc.find(item.id);
+    if (!current) return;
+    const { route, ...rest } = current;
+    doc.replace(select.value ? { ...rest, route: select.value } : rest);
+    trackStatus(select.value ? "Drag it along the way it should go; it glides along that path. Moves made before keep their shape."
+      : "Its next move glides in a straight line. Moves made before keep their shape.");
+  };
+  label.append("Moves ", select);
+  return label;
+}
+
+// Whether the dashed line showing where a marker went is drawn (in the editor and the export).
+function trailField(item) {
+  const label = document.createElement("label");
+  label.className = "annotate-check";
+  const box = Object.assign(document.createElement("input"), { type: "checkbox", checked: item.trail !== false });
+  box.dataset.moveTrail = "";
+  box.onchange = () => {
+    const current = doc.find(item.id);
+    if (!current) return;
+    const { trail, ...rest } = current;
+    doc.replace(box.checked ? rest : { ...rest, trail: false });
+  };
+  label.append(box, " Show its trail");
+  return label;
 }
 
 // The colours of the teams on board `frame` (found from the shirts), or the defaults.
@@ -1194,10 +1381,17 @@ function renderFollowPanel(item) {
   speedTrack = track;
   showSpeed();
   $("[data-follow-start]").hidden = linked.length > 0;
+  $("[data-follow-start]").textContent = tracks().length ? "Follow a new player" : "Follow player";
+  const pick = $("[data-follow-choose]");
+  const players = tracks().filter((each) => boxAt(each, frameNow()));
+  pick.closest("label").hidden = linked.length > 0 || !players.length || item.on !== undefined || Boolean(boardNow()); // a board has no players
+  pick.replaceChildren(new Option("Choose a player", ""), ...players.map((each) => new Option(playerName(each), each.id)));
+  $("[data-follow-stop]").hidden = item.kind === "follow";
   document.querySelectorAll("[data-follow-linked]").forEach((row) => { row.hidden = !track; });
   const state = $("[data-follow-state]");
   if (!linked.length) {
-    state.textContent = "Make this drawing follow a player through the clip.";
+    state.textContent = item.style?.flat ? "This drawing lies flat on the pitch, so it stays on the grass. Turn that off to make it follow a player."
+      : "Make this drawing follow a player through the clip: it keeps its place beside them.";
   } else if (!track) {
     state.textContent = `Corners follow ${linked.length} players. Drag a corner to correct that player on this frame.`;
   } else {
@@ -1292,9 +1486,12 @@ const removeSelected = () => {
   if (selectedFreeze !== null && !selectedIds.length) return removeFreeze(selectedFreeze);
   const ids = new Set(selectedIds.length ? selectedIds : selectedId ? [selectedId] : []);
   if (!ids.size) return;
-  doc.commitDocument((value) => pruneTracks({ ...value, items: value.items.filter((item) => !ids.has(item.id)) }));
+  const gone = withAttached(doc.value, ids);
+  doc.commitDocument((value) => pruneTracks({ ...value, items: value.items.filter((item) => !gone.has(item.id)) }));
   select(null);
-  if (ids.size > 1) trackStatus(`${ids.size} drawings deleted. Undo brings them back.`);
+  const attached = gone.size - ids.size;
+  if (attached) trackStatus(`Deleted, with the ${attached === 1 ? "drawing" : `${attached} drawings`} that followed them. Undo brings them back.`);
+  else if (ids.size > 1) trackStatus(`${ids.size} drawings deleted. Undo brings them back.`);
 };
 
 // Several drawings at once: Shift+click adds or removes one; one left behaves as a normal selection.
@@ -1524,6 +1721,17 @@ async function cancelTracking(trackId, quiet = false) {
 // A box fitted to the player inside `box` ([footX, footY, w, h] fractions of the frame) on the frame on screen,
 // or null when their outline cannot be told from what is round them (annotate/fit.js).
 const fitCut = document.createElement("canvas");
+// The pitch's colours over the whole frame (sun and shade can each be most of a small piece of it), read small.
+const frameHues = () => {
+  const small = Object.assign(document.createElement("canvas"), { width: 192, height: 108 });
+  try {
+    const ctx = small.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(video, 0, 0, small.width, small.height);
+    return pitchHues(ctx.getImageData(0, 0, small.width, small.height).data);
+  } catch {
+    return null; // the picture cannot be read back: each piece reads its own
+  }
+};
 const fitPlayerBox = (box) => {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
@@ -1546,7 +1754,7 @@ const fitPlayerBox = (box) => {
     return null; // the picture cannot be read back
   }
   const rect = [(x0 - sx) * scale, (y0 - sy) * scale, (x1 - sx) * scale, (y1 - sy) * scale];
-  const found = fitBox(image, rect, { left: sx === 0, right: ex === vw, top: sy === 0, bottom: ey === vh });
+  const found = fitBox(image, rect, { left: sx === 0, right: ex === vw, top: sy === 0, bottom: ey === vh }, {}, frameHues());
   if (!found) return null;
   const [a0, b0, a1, b1] = [sx + found[0] / scale, sy + found[1] / scale, sx + found[2] / scale, sy + found[3] / scale];
   return [(a0 + a1) / 2 / vw, b1 / vh, (a1 - a0) / vw, (b1 - b0) / vh].map((value) => Math.round(value * 1e5) / 1e5);
@@ -1614,7 +1822,8 @@ const followSelected = (action) => {
     startTracking(track.id, frame, at.box);
   }
   if (action === "stop") {
-    cancelTracking(track.id, true);
+    // The player stays followed while their tracking box is there; only the tracking itself is let go otherwise.
+    if (!doc.items.some((each) => each.kind === "follow" && linkedTracks(each).has(track.id))) cancelTracking(track.id, true);
     const placed = resolveItem(item, tracks(), frame);
     const geometry = placed.geometry && { ...placed.geometry, rx: Math.round(placed.geometry.rx * 1e5) / 1e5, ry: Math.round(placed.geometry.ry * 1e5) / 1e5 };
     doc.commitDocument((value) => pruneTracks({ ...value, items: value.items.map((each) => (each.id === item.id ? { ...each,
@@ -1624,6 +1833,106 @@ const followSelected = (action) => {
 };
 
 // A box drawn round a player: follow them with the chosen drawing, or a new ring.
+// Move player (O3): cut the player inside `box` ([footX, footY, w, h] fractions) off the frozen frame, keep the
+// picture in the project, and add a drawing that shows the grass where they stood and the player, who can then be
+// dragged to where they should have been (the same glide and hold as other markers).
+let cutting = false;
+// A player the cut-out refused because another touches them: their box and the dividers drawn so far. The next
+// drag on the picture draws a divider where the two meet and the cut is tried again; Esc gives up.
+let splitting = null;
+const SPLITTABLE = /^shape|^thin|runs past the box|bigger than the box/;
+const CUTOUT_SIDE = 1024; // app/telestration/cutouts.py: MAX_SIDE, two halves side by side
+const cutPlayer = async (box, dividers = []) => {
+  if (cutting) return;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const at = source();
+  if (!vw || !vh || at.freeze === null) return;
+  const [fx, fy, w, h] = box;
+  const [x0, x1, y0, y1] = [(fx - w / 2) * vw, (fx + w / 2) * vw, (fy - h) * vh, fy * vh];
+  const [mx, my] = [Math.max(12, (x1 - x0) * 0.6), Math.max(12, (y1 - y0) * 0.35)]; // grass all round to fill from
+  const [sx, sy] = [Math.max(0, Math.floor(x0 - mx)), Math.max(0, Math.floor(y0 - my))];
+  const [ex, ey] = [Math.min(vw, Math.ceil(x1 + mx)), Math.min(vh, Math.ceil(y1 + my))];
+  if (ex - sx < 8 || ey - sy < 12) { trackStatus(cutReason("box too small"), true); return; }
+  const piece = Object.assign(document.createElement("canvas"), { width: ex - sx, height: ey - sy });
+  const pieceCtx = piece.getContext("2d", { willReadFrequently: true });
+  let image;
+  try {
+    pieceCtx.drawImage(video, sx, sy, ex - sx, ey - sy, 0, 0, piece.width, piece.height);
+    image = pieceCtx.getImageData(0, 0, piece.width, piece.height);
+  } catch {
+    trackStatus("The frame cannot be read back, so the player cannot be cut out.", true);
+    return;
+  }
+  const rect = [x0 - sx, y0 - sy, x1 - sx, y1 - sy];
+  const lines = dividers.map(([a, b]) => [a[0] * vw - sx, a[1] * vh - sy, b[0] * vw - sx, b[1] * vh - sy]);
+  const cut = cutOut(image, rect, { left: sx === 0, right: ex === vw, top: sy === 0, bottom: ey === vh }, frameHues(), lines);
+  if (cut.reason && SPLITTABLE.test(cut.reason)) {
+    splitting = { box, dividers, freeze: at.freeze };
+    trackStatus(dividers.length
+      ? "Still joined to another player. Drag another line across where they meet, or press Esc to give up."
+      : "Another player is touching them. Drag a line across where the two meet to cut them apart (Esc to give up).", true);
+    scheduleRender();
+    return;
+  }
+  if (cut.reason) { trackStatus(`Could not cut this player out: ${cutReason(cut.reason)}`, true); return; }
+  splitting = null;
+  // One picture, two halves: the grass patch on the left, the player on the right (app/telestration/cutouts.py).
+  // Each half at most 1024 px (the engine's limit): a close-up or a 4K frame is scaled down; it is placed by its
+  // box on the frame, so it still covers the same spot.
+  const { width, height } = cut.player;
+  const fit = Math.min(1, CUTOUT_SIDE / width, CUTOUT_SIDE / height);
+  const [half, tall] = [Math.max(1, Math.round(width * fit)), Math.max(1, Math.round(height * fit))];
+  const atlas = Object.assign(document.createElement("canvas"), { width: half * 2, height: tall });
+  const atlasCtx = atlas.getContext("2d");
+  [cut.patch, cut.player].forEach((part, index) => {
+    const full = Object.assign(document.createElement("canvas"), { width, height });
+    full.getContext("2d").putImageData(new ImageData(part.data, width, height), 0, 0);
+    atlasCtx.drawImage(full, 0, 0, width, height, index * half, 0, half, tall);
+  });
+  cutting = true;
+  trackStatus("Cutting the player out...");
+  try {
+    const blob = await new Promise((resolve) => atlas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("The cut-out could not be made.");
+    const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/cutouts`, {
+      method: "POST", body: blob, headers: { "Content-Type": "application/octet-stream" } });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
+    const loaded = new Image();
+    loaded.src = URL.createObjectURL(blob); // drawn at once from what was just cut, not fetched back
+    await loaded.decode().catch(() => {});
+    CUTOUTS.set(payload.id, loaded);
+    const round = (v) => Math.round(v * 1e5) / 1e5;
+    const frac = (x, y) => [round(Math.min(1, Math.max(0, (sx + x) / vw))), round(Math.min(1, Math.max(0, (sy + y) / vh)))];
+    const [bx0, by0] = frac(cut.box[0], cut.box[1]);
+    const [bx1, by1] = frac(cut.box[2], cut.box[3]);
+    const feet = frac(cut.feet[0], cut.feet[1]);
+    const freeze = doc.freezes.find((f) => f.atFrame === at.freeze);
+    const from = Math.round(at.freezeStart * 1000) / 1000;
+    const to = Math.round((at.freezeStart + (freeze?.seconds || 0)) * 1000) / 1000;
+    const item = { ...newItem("player", [feet], { from, to: Math.max(to, from + 0.04), style: toolStyle.player }),
+      cut: { id: payload.id, box: [bx0, by0, bx1, by1], at: feet } };
+    doc.add(item);
+    setTool("select");
+    select(item.id);
+    trackStatus("Player lifted. Move the playhead to when they should arrive, then drag them to where they should have been.");
+  } catch (error) {
+    trackStatus(`Could not cut this player out: ${error.message}`, true);
+  } finally {
+    cutting = false;
+  }
+};
+const cutFromBox = (start, end) => {
+  const [x0, x1] = [Math.min(start[0], end[0]), Math.max(start[0], end[0])];
+  const [y0, y1] = [Math.min(start[1], end[1]), Math.max(start[1], end[1])];
+  if ((x1 - x0) * canvas.width < 6 || (y1 - y0) * canvas.height < 10) {
+    trackStatus("Drag a box around the whole player, head to boots.", true);
+    return;
+  }
+  cutPlayer([(x0 + x1) / 2, y1, x1 - x0, y1 - y0]);
+};
+
 const followFromBox = (start, end) => {
   const [x0, x1] = [Math.min(start[0], end[0]), Math.max(start[0], end[0])];
   const [y0, y1] = [Math.min(start[1], end[1]), Math.max(start[1], end[1])];
@@ -1646,18 +1955,18 @@ const followFromBox = (start, end) => {
       next.items = value.items.map((item) => (item.id === target.id
         ? { ...stillHere(item), points: item.points.map((point, index) => (index !== 0 ? point
           : BODY_KINDS.has(item.kind) ? bodyLink(track, frame) : linkTo(track, placed.points[0], frame))) } : item));
-    } else {
-      const ring = newItem("ring", [{ track: track.id, dx: 0, dy: 0 }], {
-        from: currentTime(), to: total(), style: toolStyle.ring, geometry: ringGeometry(Math.max(0.008, (x1 - x0) * 0.75), aspect()),
-      });
-      itemId = ring.id;
-      next.items = [...value.items, ring];
     }
+    // The player's own tracking box, a drawing of its own at the back, so the tracking stays whatever is added or
+    // removed on them.
+    const player = newItem("follow", [{ track: track.id, dx: 0, dy: 0 }], { from: target ? target.show.from : currentTime(), to: target ? target.show.to : total() });
+    if (!target) itemId = player.id;
+    next.items = [player, ...next.items || value.items];
     return next;
   });
   setTool("select");
   select(itemId);
   startTracking(track.id, frame, box);
+  if (!target) trackStatus("Following them. To show them in the video, turn on their name tag, drop a ring on their feet (the green dot), drop text or an arrow end on them, or pick them under Follow in any drawing's settings.");
 };
 
 // Where source frames `first` to `last` play on the timeline: [left %, width %], one for each place they play
@@ -3081,13 +3390,23 @@ canvas.addEventListener("pointerdown", (event) => {
         gesture = { type: "group", start: at, moved: false, bases: chosen.map(shownItem).filter(Boolean), previews: {} };
       } else if (hit) {
         select(hit.id);
-        gesture = { type: "move", id: hit.id, start: at, moved: false, base: hit, preview: hit };
+        gesture = { type: "move", id: hit.id, start: at, moved: false, base: hit, preview: hit, route: [hit.points[0]] };
       } else {
         // A drag on empty picture draws a selection box; Shift keeps what is already selected.
         if (!addsToSelection(event)) select(null);
         gesture = { type: "marquee", start: clampPoint(at), end: clampPoint(at), keep: addsToSelection(event) ? chosen.slice() : [] };
       }
     }
+  } else if (tool === "player") {
+    // Move player (O3): on a freeze of the video, click a followed player or drag a box round one.
+    if (boardNow()) { trackStatus("Move player works on a freeze of the video, not on a board.", true); return; }
+    if (source().freeze === null) { trackStatus("Insert a freeze first (under Add at this frame); players are moved on a freeze.", true); return; }
+    if (splitting && splitting.freeze !== source().freeze) splitting = null; // another freeze: a new player
+    if (splitting) { gesture = { type: "divide", start: clampPoint(at), end: clampPoint(at) }; scheduleRender(); return; }
+    const followed = playerAt(clampPoint(at));
+    const there = followed && boxAt(followed, frameNow());
+    if (there) { cutPlayer(there.box); return; }
+    gesture = { type: "box", start: clampPoint(at), end: clampPoint(at), cut: true };
   } else if (tool === "follow") {
     if (boardNow()) { trackStatus("Follow players on the clip itself; a board has no video.", true); return; }
     gesture = { type: "box", start: clampPoint(at), end: clampPoint(at) };
@@ -3179,10 +3498,20 @@ canvas.addEventListener("pointermove", (event) => {
   } else if (gesture.type === "move" && item) {
     gesture.end = clampPoint(at); // where it was dropped: text dropped on a followed player follows them
     gesture.preview = moveItem(item, at[0] - gesture.start[0], at[1] - gesture.start[1]); // `item` is placed for this frame
+    const original = doc.find(item.id);
+    if (original?.route === "hand" && glides(original) && Array.isArray(gesture.preview.points[0])) {
+      // Moving along the drag: the route so far is drawn as the marker's trail while dragging.
+      const here = gesture.preview.points[0];
+      const last = gesture.route[gesture.route.length - 1];
+      if (Math.hypot((here[0] - last[0]) * canvas.width, (here[1] - last[1]) * canvas.height) >= 3 && gesture.route.length < 2000) {
+        gesture.route.push(here);
+      }
+      gesture.preview = { ...gesture.preview, path: [...gesture.route, here] };
+    }
   } else if (gesture.type === "handle" && item) {
     const calibration = pitchHere()?.calibration;
     gesture.preview = dragHandle(item, gesture.index, at, aspect(), calibration ? (turn, point) => flatAngle(turn, point, calibration) : null);
-  } else if (gesture.type === "box") {
+  } else if (gesture.type === "box" || gesture.type === "divide") {
     gesture.end = clampPoint(at);
   } else if (gesture.type === "draw") {
     const draft = gesture.draft;
@@ -3227,7 +3556,7 @@ const endGesture = () => {
       // A vignette or magnifier started on a followed player sits over their whole body and follows them.
       const onPlayer = BODY_KINDS.has(draft.kind) && playerAt(draft.points[0]);
       const points = onPlayer ? [bodyLink(onPlayer, frameNow())]
-        : ["freehand", "shape"].includes(draft.kind) ? draft.points : draft.points.map(snapPoint);
+        : ["freehand", "shape"].includes(draft.kind) ? draft.points : draft.points.map((point) => snapPoint(point, ON_BODY_ENDS.has(draft.kind)));
       const item = placeNew(newItem(draft.kind, points, { from: draft.show.from, to: draft.show.to, style: draft.style, geometry: draft.geometry }));
       if (isFlat(item)) item.at = frameNow();
       doc.add(item);
@@ -3246,8 +3575,14 @@ const endGesture = () => {
     selectMany([...new Set([...current.keep, ...caught])]);
   } else if (current.type === "group") {
     if (current.moved) moveGroup(current);
+  } else if (current.type === "divide") {
+    const length = Math.hypot((current.end[0] - current.start[0]) * canvas.width, (current.end[1] - current.start[1]) * canvas.height);
+    if (!splitting) return;
+    if (length < 6) trackStatus("Drag a line across where the two players meet.", true);
+    else cutPlayer(splitting.box, [...splitting.dividers, [current.start, current.end]]);
   } else if (current.type === "box") {
-    followFromBox(current.start, current.end);
+    if (current.cut) cutFromBox(current.start, current.end);
+    else followFromBox(current.start, current.end);
   } else if (current.type === "resize") {
     const same = current.box.every((value, i) => Math.abs(value - current.base[i]) < 1e-4);
     if (!same) {
@@ -3294,10 +3629,16 @@ function cursorAt(at) {
   return itemAt(shown(), x, y, canvas.width, canvas.height, currentTime(), measure) ? "move" : "";
 }
 
+// A linked point moved by (dx, dy) beside its player, kept within reach of them.
+const shifted = (point, dx, dy) => {
+  const keep = (v) => Math.round(Math.min(1, Math.max(-1, v)) * 1e5) / 1e5;
+  return { ...point, dx: keep(point.dx + dx), dy: keep(point.dy + dy) };
+};
+
 // A drag on a drawing: plain points move; a point linked to a player corrects
 // that player on this frame (a keyframe), and a fixed point dropped on a
 // followed player's feet starts following them.
-function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
+function applyEdit({ type, id, index, base, preview, end: pointerAt, route }) {
   const original = rebased(doc.find(id));
   if (!original) return;
   if (original.kind === "text" && type === "handle" && index === "rot") { // the turn handle: only the angle changes
@@ -3305,7 +3646,7 @@ function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
     return;
   }
   if (original.kind === "text" && glides(original)) {
-    doc.replace(glideTo(original, preview.points[0]));
+    doc.replace(glideTo(original, preview.points[0], route && [...route, preview.points[0]]));
     glideStatus(original);
     return;
   }
@@ -3346,24 +3687,30 @@ function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
   if (type === "handle") {
     const point = original.points[index];
     const [dx, dy] = [preview.points[index][0] - base.points[index][0], preview.points[index][1] - base.points[index][1]];
-    if (isLinked(point)) return correctTrack(point.track, dx, dy);
+    if (isLinked(point)) { // an end on a player: it moves beside them (the box corrects the player)
+      doc.replace({ ...original, points: original.points.map((each, i) => (i === index ? shifted(each, dx, dy) : each)) });
+      return;
+    }
     if (index === 0 && glides(original) && original.points.length === 1) { // a marker's centre: it glides there
       doc.replace(glideTo(original, preview.points[0]));
       glideStatus(original);
       return;
     }
-    const snapped = PITCH_KINDS.has(original.kind) ? preview.points[index] : snapPoint(preview.points[index]); // on the grass, never on a player
+    const snapped = PITCH_KINDS.has(original.kind) ? preview.points[index] : snapPoint(preview.points[index], ON_BODY_ENDS.has(original.kind)); // on the grass, never on a player
     doc.replace({ ...original, points: original.points.map((each, i) => (i === index ? snapped : each)) });
     return;
   }
   const linked = [...linkedTracks(original)];
   if (!linked.length && glides(original)) {
-    doc.replace(glideTo(original, preview.points[0]));
+    doc.replace(glideTo(original, preview.points[0], route && [...route, preview.points[0]]));
     glideStatus(original);
   } else if (!linked.length) {
     doc.replace({ ...original, points: preview.points });
   } else if (linked.length === 1 && original.points.every(isLinked)) {
-    correctTrack(linked[0], preview.points[0][0] - base.points[0][0], preview.points[0][1] - base.points[0][1]);
+    const [dx, dy] = [preview.points[0][0] - base.points[0][0], preview.points[0][1] - base.points[0][1]];
+    // The tracking box moves the player on this frame; a drawing that follows them moves beside them instead.
+    if (original.kind === "follow") correctTrack(linked[0], dx, dy);
+    else doc.replace({ ...original, points: original.points.map((point) => shifted(point, dx, dy)) });
   } else {
     trackStatus("This drawing's corners follow players. Drag one corner to correct that player on this frame.");
   }
@@ -3387,7 +3734,7 @@ canvas.addEventListener("dblclick", (event) => {
 // ---------------------------------------------------------------------------
 // Keyboard
 // ---------------------------------------------------------------------------
-const TOOL_KEYS = { v: "select", r: "ring", s: "spotlight", i: "vignette", e: "magnifier", a: "arrow", l: "line", f: "freehand", t: "text", z: "zone", p: "follow", k: "token", g: "shape", o: "offside", m: "measure", n: "minimap" };
+const TOOL_KEYS = { v: "select", r: "ring", s: "spotlight", i: "vignette", e: "magnifier", a: "arrow", l: "line", f: "freehand", t: "text", z: "zone", p: "follow", k: "token", u: "player", g: "shape", o: "offside", m: "measure", n: "minimap" };
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") setMenu(false);
   if (!clip) return;
@@ -3422,7 +3769,8 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     finishZone();
   } else if (event.key === "Escape") {
-    if (zoneDraft) zoneDraft = null;
+    if (splitting) { splitting = null; trackStatus("Gave up splitting them."); }
+    else if (zoneDraft) zoneDraft = null;
     else if (selectedPart !== null) selectPart(null);
     else if (selectedFreeze !== null) { selectedFreeze = null; renderFreezes(); renderInspector(); }
     else select(null);
@@ -3494,7 +3842,7 @@ const overlayKey = (value, n, pitch = null, record = clip) => {
     if (placed?.kind === "minimap") placed = withMinimap(placed, value.tracks || [], pitch?.at(frame)?.calibration || null, frame);
     if (placed && !placed.offPitch) shown.push(placed, state);
   });
-  const key = JSON.stringify([board ? [board.atFrame, board.background] : null, ...shown.map((entry) => (entry.points ? [entry.id, entry.points, entry.projected?.players] : entry))]);
+  const key = JSON.stringify([board ? [board.atFrame, board.background] : null, ...shown.map((entry) => (entry.points ? [entry.id, entry.points, entry.projected?.players, entry.box] : entry))]);
   return { t, board, shown, key, frame };
 };
 
@@ -3555,6 +3903,7 @@ const exportVideo = async () => {
 const drawOverlays = async (record, value, session, run, report) => {
     const { id, frames, width, height } = session;
     await picturesReady((value.freezes || []).flatMap((freeze) => (freeze.background?.kind === "picture" ? [freeze.background.id] : [])));
+    await cutoutsReady(value.items);
     const exportPitch = clipPitchTrack(value, record.width / record.height); // flat drawings, as on screen
     const sheet = document.createElement("canvas");
     sheet.width = width;
@@ -3772,6 +4121,16 @@ const wire = () => {
   $("[data-to-here]").onclick = () => setTiming("to", currentTime());
   $("[data-delete]").onclick = removeSelected;
   $("[data-follow-start]").onclick = () => followSelected("start");
+  $("[data-follow-choose]").onchange = (event) => {
+    const item = doc.find(selectedId);
+    const track = trackById(event.target.value);
+    if (!item || !track) return;
+    if (item.style?.flat) { trackStatus("A drawing flat on the pitch stays on the grass; turn Flat off first.", true); return; }
+    const frame = frameNow();
+    const still = stillHere(item);
+    doc.replace(attachTo(still, resolveItem(still, tracks(), frame), track, frame));
+    trackStatus(`It now follows ${playerName(track)}, keeping its place beside them. Drag it to change where it sits.`);
+  };
   $("[data-follow-confirm]").onclick = () => followSelected("confirm");
   $("[data-follow-next]").onclick = () => followSelected("next");
   $("[data-follow-retrack]").onclick = () => followSelected("retrack");
@@ -4088,7 +4447,7 @@ function showClip(id, opened) {
   video.classList.remove("is-standby");
   clipId = id;
   clip = opened.clip;
-  doc = createDocument(opened.annotations);
+  doc = createDocument(withFollowItems(opened.annotations, newId));
   doc.onChange(docChanged);
   selectedId = null;
   selectedIds = [];
@@ -4167,7 +4526,7 @@ const start = async () => {
     rememberProject(project);
     const opened = await projectRequest(`/api/editor/${encodeURIComponent(projectId)}/${encodeURIComponent(clipId)}`);
     clip = opened.clip;
-    doc = createDocument(opened.annotations);
+    doc = createDocument(withFollowItems(opened.annotations, newId));
     cacheClip(clipId, opened);
     projectRequest(picturePath()).then(({ pictures }) => setPictures(pictures)).catch(() => pictureStatus("The picture library could not be read.", true));
     refreshTiming();

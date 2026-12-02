@@ -508,6 +508,59 @@ How it is made:
   exports with the player at the new place at the right frames; an
   overlapping pair is reported, not cut.
 
+### Progress (2026-12-02)
+
+- **O0 licence check: no SAM-family model passes yet.** MobileSAM's weights
+  are Apache 2.0 (encoder about 27 MB; no CPU timing published), and SAM 2's
+  code and weights are Apache 2.0 with SA-V under CC BY 4.0. But both were
+  trained on SA-1B, whose licence is research-only and non-commercial. That
+  fails the training-data rule in AGENTS.md, unlike the COCO-trained tracker
+  for T. **Parked by the user (2026-12-02):** the model pack (O1, O2 and the
+  hard cases of O3) is set aside for later; no model work until they bring
+  it back.
+- **O3 built without a model** (branch `B4L1/player-outlines`): Move player
+  tool (key U) on a freeze of the video; drag a box round a player or click a
+  followed one. The cut-out (`ui/annotate/cutout.js`) uses the grass mask from
+  `fit.js`; the hole is filled from its row and column, with pitch lines
+  carried straight through. Picture stored per project under `cutouts/` (one
+  PNG: grass patch and player side by side), drawing kind `player` with glow,
+  optional name and the usual glide. Refuses with a plain reason when another
+  player or a line touches them, they run past the box, or there is no grass.
+  Checked in the app on 1024×576 footage: lift, glide, name, reload and export
+  all match.
+- **Added the same day:** cut-out pictures no saved drawing uses are set
+  aside, brought back by an undo, and deleted after an hour (a trashed clip
+  takes its own); any marker that glides can move **along the drag** (a route
+  drawn by hand, stored with its move) instead of a straight line, and its
+  trail can be turned off.
+- **Following without a ring (asked 2026-12-02):** a followed player is now
+  their own drawing, "Followed player", shown as a tracking box with their
+  name in the editor and never in the export. Follow adds no ring; the Ring
+  tool moved to Draw. Rings, text, arrows, lines, freehand, zones and shapes
+  follow a player by being dropped on their feet (larger green dots) or by
+  picking them under Follow in the drawing's settings, keeping their place
+  beside them. Dragging such a drawing moves it beside the player; dragging
+  the box corrects the tracking. Deleting the player deletes what follows
+  them (undo brings it back). Older clips get a Followed player per tracked
+  player when opened.
+- **Players on pitch lines (2026-12-02):** a long, straight, pale strip that
+  runs on past the box is taken out of the player as line (`ui/annotate/lines.js`);
+  where the player is on both sides of it (a white shirt, a leg across it) it is
+  kept. The grass is read in sun and shade at once (two colours and the blend
+  between them, from the whole frame), and a player that runs on far past the
+  box into the next one is refused, not stretched. Also used by the tracking
+  box fit.
+- **Splitting overlapping players (2026-12-02):** when a cut is refused because
+  another player touches them, the next drag draws a divider where the two
+  meet and the cut is tried again (more dividers if still joined; Esc gives up).
+  Nothing crosses a divider. Hand-adjusting the outline itself is still missing.
+- **Shadow (done, `ui/annotate/shadow.js`):** grass clearly darker than the
+  pitch round the player (judged on a 5x5 average, 42-80% of the surrounding
+  brightness) and joined to their body is added to the gap, so the patch is lit
+  grass. It is not carried to the new spot. Not checked on real footage yet.
+- **Still missing from O3:** widening or tightening the outline by hand when
+  it is refused or wrong; moving the shadow along with the player.
+
 ---
 
 ## B. Presentation builder

@@ -42,6 +42,26 @@ export const DEFAULT_STYLE = {
   measure: { stroke: "#ffffff", width: 4, dashed: false, flat: true },
   // P3b: a small pitch in a corner of the picture with the followed players on it; `size` is its width in tens of pixels.
   minimap: { stroke: "#ffffff", width: 2, fill: "#1f6f3a", fillOpacity: 0.85, color: "#ffd400", home: "#d6262e", away: "#1f5fd1", size: 60 },
+  // O3: a player lifted off a freeze. `stroke` is the glow under their feet, `fillOpacity` how strong it is (0: none),
+  // `size` the name label's height.
+  player: { stroke: "#2fe0c4", fillOpacity: 0.7, size: 26 },
+  // A followed player: their tracking box, shown in the editor only; what viewers see is drawings linked to them,
+  // and their name tag when `tag` is on (a small label over their head; `fill` its colour, `size` its text height).
+  follow: { tag: false, fill: "#c8f135", size: 24 },
+};
+
+/**
+ * Cut-outs of moved players (O3), by cut-out id: an image two halves wide, the grass patch for the old spot on the
+ * left and the player on a see-through background on the right (ui/annotate/cutout.js). The editor loads them;
+ * a moved player whose picture has not arrived yet is drawn as a dashed outline.
+ */
+export const CUTOUTS = new Map();
+
+/** Where a moved player's picture goes now: [x0, y0, x1, y1] in fractions, the cut box shifted with their feet. */
+export const playerBox = (item, point = item.points[0]) => {
+  const [x0, y0, x1, y1] = item.cut.box;
+  const [dx, dy] = [point[0] - item.cut.at[0], point[1] - item.cut.at[1]];
+  return [x0 + dx, y0 + dy, x1 + dx, y1 + dy];
 };
 
 /** Kinds drawn as an oval on the picture, sized by geometry rx and ry (fractions of the frame's width and height). */
@@ -314,11 +334,56 @@ const tracePath = (ctx, points) => {
 /** The pixel point a drawing grows from and pulses around. */
 const anchorOf = (item, points, w, h, measure) => {
   if (OVAL_KINDS.has(item.kind)) return points[0];
+  if (item.kind === "follow" && item.box) return [item.box[0] * w, (item.box[1] - item.box[3]) * h]; // over the head
   if (item.kind === "text") {
     const box = textBox(item, w, h, measure);
     return [box.x + box.width / 2, box.y + box.height / 2];
   }
   return [points.reduce((sum, p) => sum + p[0], 0) / points.length, points.reduce((sum, p) => sum + p[1], 0) / points.length];
+};
+
+/**
+ * A followed player's name tag: a small dark label with their name over their head, a coloured edge and a point
+ * down to them, going where they go. `item.box` is their box on this frame, `item.label` their name.
+ */
+const drawTag = (ctx, item, style, w, h, scale) => {
+  const [fx, fy, , bh] = item.box;
+  if (fx < 0 || fx > 1 || fy < 0 || fy - bh > 1) return; // the player has left the picture: no label pointing at nothing
+  const size = (style.size || 24) * scale;
+  ctx.font = `700 ${size}px ${TEXT_FONT}`;
+  const text = ctx.measureText(item.label).width;
+  const [padX, tall, notch, gap, edge] = [size * 0.6, size * 1.6, size * 0.42, size * 0.3, Math.max(2, size * 0.2)];
+  const width = text + padX * 2 + edge;
+  const x = fx * w;
+  const bottom = Math.max(tall + 2, (fy - bh) * h - gap - notch); // the label's lower edge, kept in the picture
+  const x0 = Math.min(Math.max(2, x - width / 2), w - width - 2);
+  const y0 = bottom - tall;
+  const radius = tall * 0.28;
+  ctx.setLineDash([]);
+  ctx.fillStyle = "rgba(14, 15, 14, 0.82)";
+  ctx.beginPath();
+  ctx.roundRect(x0, y0, width, tall, radius);
+  ctx.fill();
+  // The point under it, on the player, unless the label had to move aside at the edge of the picture.
+  const tip = Math.min(Math.max(x, x0 + radius + notch), x0 + width - radius - notch);
+  ctx.beginPath();
+  ctx.moveTo(tip - notch, bottom - 0.5);
+  ctx.lineTo(tip + notch, bottom - 0.5);
+  ctx.lineTo(tip, bottom + notch);
+  ctx.closePath();
+  ctx.fill();
+  // The coloured edge: the team's or the analyst's colour.
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x0, y0, width, tall, radius);
+  ctx.clip();
+  ctx.fillStyle = style.fill || "#c8f135";
+  ctx.fillRect(x0, y0, edge, tall);
+  ctx.restore();
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(item.label, x0 + edge + padX, y0 + tall / 2 + size * 0.04);
 };
 
 /** Where a marker that glides goes: a faint dashed line through its places with an arrowhead at the last. */
@@ -380,6 +445,8 @@ const drawBoxVignette = (ctx, cx, cy, x, y, soft, style, w, h) => {
 
 /** `source` (a video or canvas the size of the frame) lets a magnifier show the picture under it; without it, only its rim. */
 export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
+  // A tracking box: the editor draws it, the export never does. Only its name tag, when asked for, is drawn.
+  if (item.kind === "follow" && !(styleOf(item).tag && item.box && item.label)) return;
   if (state.alpha <= 0.001 || state.scale <= 0.001 || state.draw <= 0) return;
   const scale = scaleFor(h);
   const style = styleOf(item);
@@ -402,6 +469,9 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
   ctx.setLineDash(style.dashed ? [width * 3, width * 2.2] : []);
   if (item.path?.length > 1) drawTrail(ctx, item.path.map((point) => px(point, w, h)), style.stroke || style.fill || "#ffd400", scale);
   switch (item.kind) {
+    case "follow":
+      drawTag(ctx, item, style, w, h, scale);
+      break;
     case "ring": {
       if (item.projected?.outline) {
         // Flat on the pitch (P1): a true circle on the grass, seen through the calibration.
@@ -672,6 +742,67 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
       textLines(item).forEach((line, index) => ctx.fillText(line, box.x + box.pad, box.y + box.pad + index * box.size * 1.25 + box.size * 0.1));
       break;
     }
+    case "player": {
+      const picture = CUTOUTS.get(item.cut.id);
+      const ready = picture && picture.width > 1 && (picture.complete !== false);
+      const [x0, y0, x1, y1] = item.cut.box;
+      const [mx0, my0, mx1, my1] = playerBox(item);
+      ctx.setLineDash([]);
+      // The grass over the place they stood stays put while they glide away from it.
+      if (ready) ctx.drawImage(picture, 0, 0, picture.width / 2, picture.height, x0 * w, y0 * h, (x1 - x0) * w, (y1 - y0) * h);
+      const [fx, fy] = points[0];
+      const tall = (my1 - my0) * h;
+      const strength = Math.min(1, Math.max(0, style.fillOpacity ?? 0.7));
+      if (strength > 0) {
+        // A soft pool of light under their feet, with a thin bright rim, like a stage marker.
+        const rx = Math.max((mx1 - mx0) * w * 0.8, tall * 0.28);
+        const ry = rx * 0.34;
+        ctx.save();
+        ctx.translate(fx, fy);
+        ctx.scale(1, ry / rx);
+        const pool = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+        pool.addColorStop(0, rgba(style.stroke, 0.85 * strength));
+        pool.addColorStop(0.6, rgba(style.stroke, 0.45 * strength));
+        pool.addColorStop(1, rgba(style.stroke, 0));
+        ctx.fillStyle = pool;
+        ctx.beginPath();
+        ctx.arc(0, 0, rx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        ctx.beginPath();
+        ctx.ellipse(fx, fy, rx * 0.72, ry * 0.72, 0, 0, Math.PI * 2);
+        ctx.lineWidth = Math.max(1, 2 * scale);
+        ctx.strokeStyle = rgba(style.stroke, Math.min(1, strength + 0.2));
+        ctx.stroke();
+      }
+      if (ready) {
+        ctx.drawImage(picture, picture.width / 2, 0, picture.width / 2, picture.height, mx0 * w, my0 * h, (mx1 - mx0) * w, (my1 - my0) * h);
+      } else {
+        ctx.setLineDash([4 * scale, 4 * scale]);
+        ctx.lineWidth = Math.max(1, 2 * scale);
+        ctx.strokeStyle = rgba(style.stroke, 0.9);
+        ctx.strokeRect(mx0 * w, my0 * h, (mx1 - mx0) * w, (my1 - my0) * h);
+        ctx.setLineDash([]);
+      }
+      if (item.name) {
+        // The name sits on a dark pill above their head.
+        const size = Math.max(1, (style.size || 26) * scale);
+        ctx.font = `700 ${size}px ${TEXT_FONT}`;
+        const label = ctx.measureText(item.name).width + size * 0.9;
+        const cx = (mx0 + mx1) / 2 * w;
+        const top = my0 * h - size * 1.9;
+        ctx.fillStyle = "rgba(23, 24, 23, 0.82)";
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(cx - label / 2, top, label, size * 1.45, size * 0.35);
+        else ctx.rect(cx - label / 2, top, label, size * 1.45);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(item.name, cx, top + size * 0.75);
+      }
+      break;
+    }
     case "token": {
       const [cx, cy] = points[0];
       const radius = (style.size / 2) * scale;
@@ -834,6 +965,15 @@ export const hitTest = (item, x, y, w, h, tolerance = 6, measure) => {
     }
     case "token":
       return Math.hypot(x - points[0][0], y - points[0][1]) <= (style.size / 2) * scale + tolerance;
+    case "player": {
+      const [x0, y0, x1, y1] = playerBox(item);
+      return x >= x0 * w - tolerance && x <= x1 * w + tolerance && y >= y0 * h - tolerance && y <= y1 * h + tolerance;
+    }
+    case "follow": { // `box` [footX, footY, w, h] is added by the editor for the frame shown
+      if (!item.box) return false;
+      const [fx, fy, bw, bh] = item.box;
+      return x >= (fx - bw / 2) * w - tolerance && x <= (fx + bw / 2) * w + tolerance && y >= (fy - bh) * h - tolerance && y <= fy * h + tolerance;
+    }
     case "text": {
       const { box, rect, turn } = textShape(item, w, h, measure);
       const flat = flatTextMatrix(item, w, h, box);
@@ -856,15 +996,17 @@ export const hitTest = (item, x, y, w, h, tolerance = 6, measure) => {
 
 /** The top-most item visible at `time` under (x, y), or null. Later items draw on top. */
 export const itemAt = (items, x, y, w, h, time, measure) => {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (visibleAt(items[index], time) && hitTest(items[index], x, y, w, h, 6, measure)) return items[index];
+  // A followed player's box is under every drawing: a ring at their feet is picked before the box round them.
+  const ordered = [...items.filter((item) => item.kind === "follow"), ...items.filter((item) => item.kind !== "follow")];
+  for (let index = ordered.length - 1; index >= 0; index -= 1) {
+    if (visibleAt(ordered[index], time) && hitTest(ordered[index], x, y, w, h, 6, measure)) return ordered[index];
   }
   return null;
 };
 
 /** Drag handles for a selected item: [{index, point}] in fractions; index "r" resizes a ring or spotlight. */
 export const handlesFor = (item, aspect = 16 / 9) => {
-  if (item.kind === "freehand" || item.kind === "token") return []; // tokens move whole
+  if (["freehand", "token", "player", "follow"].includes(item.kind)) return []; // these move whole (a box has its own corners)
   const handles = item.points.map((point, index) => ({ index, point }));
   if (item.kind === "shape" && item.points.every(Array.isArray)) handles.push({ index: "rot", point: rotationHandle(item, aspect) });
   if (item.kind === "text" && Array.isArray(item.points[0]) && !item.projected?.text) handles.push({ index: "rot", point: textTurnHandle(item, aspect) });
