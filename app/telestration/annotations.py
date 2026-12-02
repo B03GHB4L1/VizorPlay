@@ -58,7 +58,7 @@ STYLE_RULES: dict[str, tuple[str, float, float]] = {
     "curve": ("number", -100, 100),  # text: -100 sags like a smile, 100 arches over the top, 0 is straight
 }
 COLOUR_KEYS = {"stroke", "fill", "color", "background", "home", "away"}  # home and away: a minimap's two teams' dots
-FLAG_KEYS = {"dashed", "bold", "flat"}
+FLAG_KEYS = {"dashed", "bold", "flat", "tag"}  # tag: a followed player's name tag in the video
 FLAT_KINDS = {"ring", "arrow", "line", "freehand", "zone", "shape", "text", "offside", "measure"}  # drawn flat on the pitch through the clip's calibration (P1, P3)
 PITCH_KINDS = {"offside", "measure"}  # P3: only meaningful on the pitch, so always flat, fixed in place and on the video
 # The clip's pitch calibration (P1): pitch marks clicked on frames of the clip (keys), and the camera's
@@ -497,6 +497,8 @@ def _item(value: Any, limit: float, tracks: set[str], boards: set[int], frames: 
             raise ValueError("A followed player is their own tracking box, on their feet.")
         if "on" in value:
             raise ValueError("Players are followed on the video, not on a board.")
+    elif "tag" in clean["style"]:
+        raise ValueError("Only a followed player has a name tag.")
     if "on" in value:
         # Drawn on a board: shown only on it, and fixed in place (no player on a board to follow).
         board = value["on"]

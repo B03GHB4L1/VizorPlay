@@ -249,3 +249,28 @@ class CutoutRouteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NameTagTests(unittest.TestCase):
+    """A followed player's name tag in the video (2026-12-02)."""
+
+    track = {"id": "t1", "label": "Saka", "keyframes": {"0": [0.5, 0.6, 0.04, 0.12]}, "from": 0, "boxes": []}
+
+    def clean(self, *items):
+        return annotations.clean_document({"version": 1, "items": list(items), "tracks": [self.track]}, duration=2, frames=50)
+
+    def follow(self, style):
+        return {"id": "p1", "kind": "follow", "points": [{"track": "t1", "dx": 0, "dy": 0}], "style": style,
+                "show": {"from": 0, "to": 2}}
+
+    def test_a_followed_player_keeps_their_name_tag(self):
+        saved = self.clean(self.follow({"tag": True, "fill": "#FF3355", "size": 18}))
+        self.assertEqual(saved["items"][0]["style"], {"tag": True, "fill": "#ff3355", "size": 18})
+        with self.assertRaises(ValueError):
+            self.clean(self.follow({"tag": "yes"}))
+
+    def test_only_a_followed_player_has_a_name_tag(self):
+        ring = {"id": "r1", "kind": "ring", "points": [[0.5, 0.5]], "geometry": {"rx": 0.03, "ry": 0.01},
+                "style": {"tag": True}, "show": {"from": 0, "to": 2}}
+        with self.assertRaisesRegex(ValueError, "name tag"):
+            self.clean(ring)

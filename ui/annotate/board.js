@@ -349,16 +349,20 @@ export const keepGlide = (item, oldFrom) => {
  *  route drawn by hand to reach it (handRoute); none makes the glide there straight. */
 export const setMove = (item, seconds, point, via = []) => {
   const at = point.map(round5);
-  if (seconds < 0.05) return { ...item, points: [at] };
+  if (seconds < 0.05) return item.moves?.length ? { ...item, points: [at], moves: straightAfter(item.moves, -1) } : { ...item, points: [at] };
   const kept = (item.moves || []).filter(([s]) => Math.abs(s - seconds) >= 0.05);
   const key = via.length ? [round3(seconds), ...at, via.map((p) => p.map(round5))] : [round3(seconds), ...at];
   const moves = [...kept, key].sort((a, b) => a[0] - b[0]);
-  return { ...item, moves };
+  return { ...item, moves: straightAfter(moves, moves.indexOf(key)) };
 };
 
-/** The token without its moves (it stays where it starts). */
+/** `moves` with the key after index `changed` (-1: the start) made straight: a route drawn by hand left from the
+ *  place that changed, so it would now start somewhere the marker is not. */
+const straightAfter = (moves, changed) => moves.map((key, i) => (i === changed + 1 && key.length > 3 ? key.slice(0, 3) : key));
+
+/** The token without its moves (it stays where it starts). How it should glide next (`route`, `trail`) is kept. */
 export const clearMoves = (item) => {
-  const { moves, trail, route, ...rest } = item;
+  const { moves, ...rest } = item;
   return rest;
 };
 

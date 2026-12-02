@@ -58,3 +58,22 @@ test("retiming the clip keeps each key's route", () => {
   const shifted = shiftMoves({ ...item, show: { from: 1.5, to: 5 } }, 1);
   assert.deepEqual(shifted.moves, [[1.5, 0.6, 0.5, [[0.4, 0.3]]]]);
 });
+
+// A route drawn by hand leaves from the stop before it: when that stop changes, the route is made straight, so the
+// marker never jumps to where it used to be (2026-12-02 review).
+test("moving the start, or adding a stop before a hand-drawn route, makes that route straight", () => {
+  const curved = { id: "m", kind: "ring", points: [[0.1, 0.5]], moves: [[2, 0.9, 0.5, [[0.5, 0.2]]], [4, 0.9, 0.9]], show: { from: 0, to: 6 } };
+  assert.equal(setMove(curved, 0, [0.2, 0.5]).moves[0].length, 3); // the start moved
+  const added = setMove(curved, 1, [0.4, 0.6]);
+  assert.deepEqual(added.moves.map((key) => key.length), [3, 3, 3]); // the new stop, then the route after it, straight
+  const later = setMove(curved, 4, [0.8, 0.8]);
+  assert.equal(later.moves[0].length, 4, "a change after the route leaves it alone");
+});
+
+test("a retime that drops the stop a route left from makes it straight", () => {
+  const curved = { id: "m", kind: "ring", points: [[0.1, 0.5]], moves: [[1, 0.3, 0.5], [3, 0.9, 0.5, [[0.6, 0.2]]]], show: { from: 1.5, to: 6 } };
+  const shifted = shiftMoves(curved, 0);
+  assert.deepEqual(shifted.moves, [[1.5, 0.9, 0.5]]);
+  const kept = shiftMoves({ ...curved, show: { from: 0, to: 6 } }, 0);
+  assert.equal(kept.moves[1].length, 4);
+});

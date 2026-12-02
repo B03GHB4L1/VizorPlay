@@ -45,8 +45,9 @@ export const DEFAULT_STYLE = {
   // O3: a player lifted off a freeze. `stroke` is the glow under their feet, `fillOpacity` how strong it is (0: none),
   // `size` the name label's height.
   player: { stroke: "#2fe0c4", fillOpacity: 0.7, size: 26 },
-  // A followed player: their tracking box, shown in the editor only; what viewers see is drawings linked to them.
-  follow: {},
+  // A followed player: their tracking box, shown in the editor only; what viewers see is drawings linked to them,
+  // and their name tag when `tag` is on (a small label over their head; `fill` its colour, `size` its text height).
+  follow: { tag: false, fill: "#c8f135", size: 24 },
 };
 
 /**
@@ -333,11 +334,56 @@ const tracePath = (ctx, points) => {
 /** The pixel point a drawing grows from and pulses around. */
 const anchorOf = (item, points, w, h, measure) => {
   if (OVAL_KINDS.has(item.kind)) return points[0];
+  if (item.kind === "follow" && item.box) return [item.box[0] * w, (item.box[1] - item.box[3]) * h]; // over the head
   if (item.kind === "text") {
     const box = textBox(item, w, h, measure);
     return [box.x + box.width / 2, box.y + box.height / 2];
   }
   return [points.reduce((sum, p) => sum + p[0], 0) / points.length, points.reduce((sum, p) => sum + p[1], 0) / points.length];
+};
+
+/**
+ * A followed player's name tag: a small dark label with their name over their head, a coloured edge and a point
+ * down to them, going where they go. `item.box` is their box on this frame, `item.label` their name.
+ */
+const drawTag = (ctx, item, style, w, h, scale) => {
+  const [fx, fy, , bh] = item.box;
+  if (fx < 0 || fx > 1 || fy < 0 || fy - bh > 1) return; // the player has left the picture: no label pointing at nothing
+  const size = (style.size || 24) * scale;
+  ctx.font = `700 ${size}px ${TEXT_FONT}`;
+  const text = ctx.measureText(item.label).width;
+  const [padX, tall, notch, gap, edge] = [size * 0.6, size * 1.6, size * 0.42, size * 0.3, Math.max(2, size * 0.2)];
+  const width = text + padX * 2 + edge;
+  const x = fx * w;
+  const bottom = Math.max(tall + 2, (fy - bh) * h - gap - notch); // the label's lower edge, kept in the picture
+  const x0 = Math.min(Math.max(2, x - width / 2), w - width - 2);
+  const y0 = bottom - tall;
+  const radius = tall * 0.28;
+  ctx.setLineDash([]);
+  ctx.fillStyle = "rgba(14, 15, 14, 0.82)";
+  ctx.beginPath();
+  ctx.roundRect(x0, y0, width, tall, radius);
+  ctx.fill();
+  // The point under it, on the player, unless the label had to move aside at the edge of the picture.
+  const tip = Math.min(Math.max(x, x0 + radius + notch), x0 + width - radius - notch);
+  ctx.beginPath();
+  ctx.moveTo(tip - notch, bottom - 0.5);
+  ctx.lineTo(tip + notch, bottom - 0.5);
+  ctx.lineTo(tip, bottom + notch);
+  ctx.closePath();
+  ctx.fill();
+  // The coloured edge: the team's or the analyst's colour.
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x0, y0, width, tall, radius);
+  ctx.clip();
+  ctx.fillStyle = style.fill || "#c8f135";
+  ctx.fillRect(x0, y0, edge, tall);
+  ctx.restore();
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(item.label, x0 + edge + padX, y0 + tall / 2 + size * 0.04);
 };
 
 /** Where a marker that glides goes: a faint dashed line through its places with an arrowhead at the last. */
@@ -399,7 +445,8 @@ const drawBoxVignette = (ctx, cx, cy, x, y, soft, style, w, h) => {
 
 /** `source` (a video or canvas the size of the frame) lets a magnifier show the picture under it; without it, only its rim. */
 export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
-  if (item.kind === "follow") return; // a tracking box: the editor draws it, the export never does
+  // A tracking box: the editor draws it, the export never does. Only its name tag, when asked for, is drawn.
+  if (item.kind === "follow" && !(styleOf(item).tag && item.box && item.label)) return;
   if (state.alpha <= 0.001 || state.scale <= 0.001 || state.draw <= 0) return;
   const scale = scaleFor(h);
   const style = styleOf(item);
@@ -422,6 +469,9 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
   ctx.setLineDash(style.dashed ? [width * 3, width * 2.2] : []);
   if (item.path?.length > 1) drawTrail(ctx, item.path.map((point) => px(point, w, h)), style.stroke || style.fill || "#ffd400", scale);
   switch (item.kind) {
+    case "follow":
+      drawTag(ctx, item, style, w, h, scale);
+      break;
     case "ring": {
       if (item.projected?.outline) {
         // Flat on the pitch (P1): a true circle on the grass, seen through the calibration.

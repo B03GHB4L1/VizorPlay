@@ -52,3 +52,54 @@ test("the tracking box is never drawn, and is picked only where no drawing is", 
   assert.equal(itemAt([feetRing, box], 500, 300, 1000, 500, 2).id, "r"); // the ring wins at their feet
   assert.equal(itemAt([feetRing, box], 500, 260, 1000, 500, 2).id, "p");
 });
+
+// A followed player's name tag (asked 2026-12-02): a game-style label over their head, in the video, going where
+// they go, with the name from the sidebar.
+const named = { ...track, label: "Saka" };
+const tagged = { ...follow, style: { tag: true, fill: "#ff3355", size: 18 } };
+const recorder = () => {
+  const calls = [];
+  const ctx = new Proxy({ measureText: (text) => ({ width: text.length * 10 }) }, {
+    get: (target, key) => target[key] || ((...args) => calls.push([key, ...args])),
+    set: (target, key, value) => { calls.push(["set", key, value]); return true; },
+  });
+  return { ctx, calls };
+};
+
+test("a followed player's place on a frame carries their box and name, for the tag", () => {
+  const placed = resolveItem(tagged, [named], 0);
+  assert.deepEqual(placed.box, [0.5, 0.6, 0.04, 0.12]);
+  assert.equal(placed.label, "Saka");
+  const other = newTrack(0, [0.2, 0.5, 0.04, 0.1]);
+  assert.equal(resolveItem({ ...tagged, points: [{ track: other.id, dx: 0, dy: 0 }] }, [named, other], 0).label, "Player 2");
+});
+
+test("the name tag is drawn over the head when it is on, and nothing when it is off", () => {
+  const { ctx, calls } = recorder();
+  drawItem(ctx, resolveItem(tagged, [named], 0), 1920, 1080);
+  const text = calls.find(([key]) => key === "fillText");
+  assert.ok(text, "the name is written");
+  assert.equal(text[1], "Saka");
+  const headY = (0.6 - 0.12) * 1080;
+  assert.ok(text[3] < headY, `the label (${text[3]}) is above the head (${headY})`);
+  assert.ok(Math.abs(text[2] + 40 / 2 - 0.5 * 1920) < 40, "and over the player"); // 4 letters, 10 px each
+  assert.ok(calls.some(([key, , value]) => key === "set" && value === "#ff3355"), "in the chosen colour");
+  const off = recorder();
+  drawItem(off.ctx, resolveItem(follow, [named], 0), 1920, 1080);
+  assert.equal(off.calls.length, 0);
+});
+
+test("the name tag stays in the picture when the player is at its edge", () => {
+  const { ctx, calls } = recorder();
+  const edge = newTrack(0, [0.995, 0.1, 0.02, 0.09], "Walker-Peters");
+  drawItem(ctx, resolveItem({ ...tagged, points: [{ track: edge.id, dx: 0, dy: 0 }] }, [edge], 0), 1920, 1080);
+  const [, , x, y] = calls.find(([key]) => key === "fillText");
+  assert.ok(x + 130 <= 1920 && y > 0, `label at ${x},${y} is inside the frame`);
+});
+
+test("no name tag is drawn once the player has left the picture", () => {
+  const { ctx, calls } = recorder();
+  const gone = newTrack(0, [1.04, 0.5, 0.02, 0.09], "Gone");
+  drawItem(ctx, resolveItem({ ...tagged, points: [{ track: gone.id, dx: 0, dy: 0 }] }, [gone], 0), 1920, 1080);
+  assert.ok(!calls.some(([key]) => key === "fillText"));
+});

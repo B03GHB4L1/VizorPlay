@@ -19,7 +19,7 @@ import { cutOut, cutReason } from "./annotate/cutout.js";
 import { editorUrl, showLibrary } from "./annotate/library.js";
 import { cardName, clipSeconds, drawTextCard, entryAt, showSequence } from "./annotate/sequence.js";
 import { REVIEW, LOST, boxAt, flaggedRuns, isLinked, lastFrame, linkTo, linkedTracks, mergeRows, newTrack, pruneTracks,
-  resolveItem, resolvePoint, setKeyframe, spanEnd, BODY_KINDS, bodyLink, bodyScale, attachTo, withAttached, withFollowItems } from "./annotate/tracks.js";
+  resolveItem, resolvePoint, setKeyframe, spanEnd, BODY_KINDS, bodyLink, bodyScale, attachTo, withAttached, withFollowItems, trackLabel } from "./annotate/tracks.js";
 
 const $ = (selector) => document.querySelector(selector);
 const params = new URLSearchParams(location.search);
@@ -301,7 +301,7 @@ const glideStatus = (item) => {
     ? `Move set at ${seconds.toFixed(1)} s into the board: it glides there. Drag it at the board's start to change where it begins.`
     : `Move set: it glides there by ${outTime.toFixed(1)} s. Scrub to another moment in the freeze and drag again to add a stop; Clear moves in its settings puts it back.`);
 };
-const playerName = (track) => track.label || `Player ${tracks().indexOf(track) + 1}`;
+const playerName = (track) => trackLabel(track, tracks());
 
 const boxPixels = ([fx, fy, w, h]) => [(fx - w / 2) * canvas.width, (fy - h) * canvas.height, w * canvas.width, h * canvas.height];
 // The corners of a player box [footX, footY, w, h] (fractions), named by compass point.
@@ -325,21 +325,28 @@ const drawPlayerBox = (track, strong = true) => {
     : strong ? "rgba(255, 255, 255, 0.85)" : "rgba(255, 255, 255, 0.5)";
   ctx.strokeRect(x, y, w, h);
   ctx.setLineDash([]);
-  // The player's name on a small tab over the box.
-  const name = playerName(track);
+  // The player's name on a small tab over the box, unless their name tag (in the video) already shows it.
+  const tagged = itemsAt(doc.value, timing, outTime).some((item) => item.kind === "follow" && styleOf(item).tag && linkedTracks(item).has(track.id));
+  const name = tagged ? "" : playerName(track);
   ctx.font = `600 ${10 * ratio}px system-ui, sans-serif`;
-  const tab = ctx.measureText(name).width + 8 * ratio;
-  ctx.fillStyle = strong ? "rgba(23, 24, 23, 0.85)" : "rgba(23, 24, 23, 0.55)";
-  ctx.fillRect(x, y - 15 * ratio, tab, 14 * ratio);
-  ctx.fillStyle = strong ? "#ffffff" : "rgba(255, 255, 255, 0.8)";
-  ctx.textBaseline = "middle";
-  ctx.fillText(name, x + 4 * ratio, y - 8 * ratio);
+  if (name) {
+    const tab = ctx.measureText(name).width + 8 * ratio;
+    ctx.fillStyle = strong ? "rgba(23, 24, 23, 0.85)" : "rgba(23, 24, 23, 0.55)";
+    ctx.fillRect(x, y - 15 * ratio, tab, 14 * ratio);
+    ctx.fillStyle = strong ? "#ffffff" : "rgba(255, 255, 255, 0.8)";
+    ctx.textBaseline = "middle";
+    ctx.fillText(name, x + 4 * ratio, y - 8 * ratio);
+  }
   ctx.restore();
   // Corner handles: drag one to fit the box to the player (a tight box tracks better).
   if (strong) boxCorners(box).forEach(([cx, cy]) => drawSquareHandle([cx, cy]));
 };
-// Where a point dropped near a followed player's feet links to them.
-const snapPoint = (point) => {
+// Ends that follow a player from wherever on them they are dropped (an arrow pointing at a player's chest);
+// other ends follow only from the feet.
+const ON_BODY_ENDS = new Set(["arrow", "line"]);
+// Where a point dropped near a followed player's feet links to them; with `onBody`, anywhere on their box links
+// too, keeping its place beside them.
+const snapPoint = (point, onBody = false) => {
   if (boardNow()) return point; // a board has no players to follow
   const [x, y] = toPixels(point);
   for (const track of tracks()) {
@@ -348,7 +355,8 @@ const snapPoint = (point) => {
     const [fx, fy] = toPixels(at.box);
     if (Math.hypot(fx - x, fy - y) <= handleRadius() * 2.2) return { track: track.id, dx: 0, dy: 0 };
   }
-  return point;
+  const on = onBody && playerAt(point);
+  return on ? linkTo(on, point, frameNow()) : point;
 };
 
 // Text placed or dropped with the pointer on a followed player (inside their box, or on their feet) follows them,
@@ -401,7 +409,9 @@ const render = () => {
   const time = currentTime();
   const board = boardNow();
   if (board) drawBoard(ctx, w, h, board.background, pictureOf);
-  const items = shown().map((item) => (gesture?.previews?.[item.id] || (gesture?.preview && item.id === gesture.preview.id ? gesture.preview : item)));
+  const items = shown().map((item) => (gesture?.previews?.[item.id] || (gesture?.preview && item.id === gesture.preview.id ? gesture.preview : item)))
+    .map((item) => (item.kind === "follow" && item.box && Array.isArray(item.points[0]) && item.points[0][0] !== item.box[0]
+      ? { ...item, box: [item.points[0][0], item.points[0][1], item.box[2], item.box[3]] } : item)); // a dragged box takes its tag along
   const here = board ? null : pitchHere();
   const pitch = here?.calibration || null;
   drawItems(ctx, projectItems(items, pitch), w, h, time, board ? null : video);
@@ -629,8 +639,8 @@ const HINTS = {
   spotlight: "Drag from a player's feet outwards; drag the top handle to change the beam.",
   vignette: "Drag from the middle of a player outwards: everything outside the oval darkens. Started on a followed player, it stays on them and grows with them. Drag its side or top handle to change its shape.",
   magnifier: "Drag from the middle of a player outwards to size the lens. Started on a followed player, it stays on them and grows with them. The zoom is in the settings.",
-  arrow: "Drag from where the arrow starts to where it points.",
-  line: "Drag to draw a line.",
+  arrow: "Drag from where the arrow starts to where it points. An end on a followed player follows them.",
+  line: "Drag to draw a line. An end on a followed player follows them.",
   freehand: "Hold and draw.",
   text: "Click where the text goes, type, then press Enter (Shift+Enter for a new line). Click on a followed player to make the text follow them.",
   zone: "Click each corner. Finish with Enter, a double-click or a click on the first corner.",
@@ -638,7 +648,7 @@ const HINTS = {
   minimap: "Click where the minimap's top-left corner goes. It shows the players you follow on a small pitch, and needs the pitch marked.",
   offside: "Click the spot to draw the offside line through, such as a defender's boot. The line lies across the pitch and follows the camera.",
   measure: "Drag from one spot on the grass to another to read the distance between them in metres. An end dropped on a followed player's feet follows that player.",
-  follow: "Drag a box around a player, head to boots: their tracking box follows them through the clip (it is never in the export). Then add what viewers see: drop a ring, text or arrow end on their feet, or pick them under Follow in any drawing's settings.",
+  follow: "Drag a box around a player, head to boots: their tracking box follows them through the clip (it is never in the export). Then add what viewers see: turn on their name tag, drop a ring on their feet, drop text or an arrow end on them, or pick them under Follow in any drawing's settings.",
   token: "Click to place a player token. On a board it belongs to that board; on the video it is a fixed marker that does not follow anyone.",
 };
 // Drawings that can follow a player: kept where they are beside the player as they move.
@@ -683,8 +693,9 @@ const KIND_LABELS = {
   magnifier: { stroke: "Rim colour", width: "Rim thickness" },
   minimap: { fill: "Pitch colour", color: "Other players", stroke: "Line colour", size: "Size", width: "Line thickness" },
   player: { stroke: "Glow colour", fillOpacity: "Glow", size: "Name size" },
+  follow: { fill: "Tag colour", size: "Tag size" },
 };
-const KIND_RANGES = { token: { size: { min: 16, max: 80 }, width: { min: 0, max: 8 } }, minimap: { size: { min: 30, max: 100 }, width: { min: 1, max: 6 } } };
+const KIND_RANGES = { follow: { size: { min: 10, max: 40 } }, token: { size: { min: 16, max: 80 }, width: { min: 0, max: 8 } }, minimap: { size: { min: 30, max: 100 }, width: { min: 1, max: 6 } } };
 
 const FIELDS = {
   stroke: { label: "Line colour", type: "color" },
@@ -706,6 +717,7 @@ const FIELDS = {
   dashed: { label: "Dashed", type: "checkbox" },
   flat: { label: "Flat on the pitch", type: "checkbox" },
   bold: { label: "Bold", type: "checkbox" },
+  tag: { label: "Name tag in the video", type: "checkbox" },
 };
 
 const updateStyle = (key, value) => {
@@ -819,12 +831,13 @@ const renderInspector = () => {
     if (kind === "token") fields.append(...tokenFields(item));
     else if (kind === "player" && item) fields.append(playerNameField(item), movesRow(item));
     else if (kind === "follow") fields.append(Object.assign(document.createElement("p"), { className: "annotate-muted",
-      textContent: "The tracking box shows here only, never in the export. Viewers see what you add on the player: drop a ring, text or arrow end on their feet (the green dot), or pick them under Follow in any drawing's settings. Deleting the player deletes those too." }));
+      textContent: "The tracking box shows here only, never in the export. Viewers see what you add on the player: a name tag (below), a ring, text or arrow end dropped on them, or any drawing set to follow them under Follow in its settings. Deleting the player deletes those too." }));
     else if (item && item.on === undefined && canMove(item)) fields.append(movesRow(item));
     if (kind === "shape") fields.append(shapeField(item), ...(item ? [turnField(item)] : []));
     let flatNote = null;
     Object.keys(DEFAULT_STYLE[kind]).forEach((key) => {
       if (key === "flat" && PITCH_KINDS.has(kind)) return; // always on the pitch
+      if (kind === "follow" && key !== "tag" && !style.tag) return; // the tag's colour and size, once it is on
       if (key === "flat" && !pitchKeys(doc.value).length) {
         // Flat drawings need the clip's pitch first (P1).
         fields.append(Object.assign(document.createElement("p"), { className: "annotate-muted",
@@ -1340,7 +1353,7 @@ function renderFollowPanel(item) {
   $("[data-follow-start]").textContent = tracks().length ? "Follow a new player" : "Follow player";
   const pick = $("[data-follow-choose]");
   const players = tracks().filter((each) => boxAt(each, frameNow()));
-  pick.closest("label").hidden = linked.length > 0 || !players.length;
+  pick.closest("label").hidden = linked.length > 0 || !players.length || item.on !== undefined || Boolean(boardNow()); // a board has no players
   pick.replaceChildren(new Option("Choose a player", ""), ...players.map((each) => new Option(playerName(each), each.id)));
   $("[data-follow-stop]").hidden = item.kind === "follow";
   document.querySelectorAll("[data-follow-linked]").forEach((row) => { row.hidden = !track; });
@@ -1793,6 +1806,7 @@ const followSelected = (action) => {
 // picture in the project, and add a drawing that shows the grass where they stood and the player, who can then be
 // dragged to where they should have been (the same glide and hold as other markers).
 let cutting = false;
+const CUTOUT_SIDE = 1024; // app/telestration/cutouts.py: MAX_SIDE, two halves side by side
 const cutPlayer = async (box) => {
   if (cutting) return;
   const vw = video.videoWidth;
@@ -1819,11 +1833,18 @@ const cutPlayer = async (box) => {
   const cut = cutOut(image, rect, { left: sx === 0, right: ex === vw, top: sy === 0, bottom: ey === vh }, frameHues());
   if (cut.reason) { trackStatus(`Could not cut this player out: ${cutReason(cut.reason)}`, true); return; }
   // One picture, two halves: the grass patch on the left, the player on the right (app/telestration/cutouts.py).
+  // Each half at most 1024 px (the engine's limit): a close-up or a 4K frame is scaled down; it is placed by its
+  // box on the frame, so it still covers the same spot.
   const { width, height } = cut.player;
-  const atlas = Object.assign(document.createElement("canvas"), { width: width * 2, height });
+  const fit = Math.min(1, CUTOUT_SIDE / width, CUTOUT_SIDE / height);
+  const [half, tall] = [Math.max(1, Math.round(width * fit)), Math.max(1, Math.round(height * fit))];
+  const atlas = Object.assign(document.createElement("canvas"), { width: half * 2, height: tall });
   const atlasCtx = atlas.getContext("2d");
-  atlasCtx.putImageData(new ImageData(cut.patch.data, width, height), 0, 0);
-  atlasCtx.putImageData(new ImageData(cut.player.data, width, height), width, 0);
+  [cut.patch, cut.player].forEach((part, index) => {
+    const full = Object.assign(document.createElement("canvas"), { width, height });
+    full.getContext("2d").putImageData(new ImageData(part.data, width, height), 0, 0);
+    atlasCtx.drawImage(full, 0, 0, width, height, index * half, 0, half, tall);
+  });
   cutting = true;
   trackStatus("Cutting the player out...");
   try {
@@ -1900,7 +1921,7 @@ const followFromBox = (start, end) => {
   setTool("select");
   select(itemId);
   startTracking(track.id, frame, box);
-  if (!target) trackStatus("Following them. Drop a ring, text or arrow end on their feet (the green dot), or pick them under Follow in any drawing's settings, to show them in the video.");
+  if (!target) trackStatus("Following them. To show them in the video, turn on their name tag, drop a ring on their feet (the green dot), drop text or an arrow end on them, or pick them under Follow in any drawing's settings.");
 };
 
 // Where source frames `first` to `last` play on the timeline: [left %, width %], one for each place they play
@@ -3488,7 +3509,7 @@ const endGesture = () => {
       // A vignette or magnifier started on a followed player sits over their whole body and follows them.
       const onPlayer = BODY_KINDS.has(draft.kind) && playerAt(draft.points[0]);
       const points = onPlayer ? [bodyLink(onPlayer, frameNow())]
-        : ["freehand", "shape"].includes(draft.kind) ? draft.points : draft.points.map(snapPoint);
+        : ["freehand", "shape"].includes(draft.kind) ? draft.points : draft.points.map((point) => snapPoint(point, ON_BODY_ENDS.has(draft.kind)));
       const item = placeNew(newItem(draft.kind, points, { from: draft.show.from, to: draft.show.to, style: draft.style, geometry: draft.geometry }));
       if (isFlat(item)) item.at = frameNow();
       doc.add(item);
@@ -3623,7 +3644,7 @@ function applyEdit({ type, id, index, base, preview, end: pointerAt, route }) {
       glideStatus(original);
       return;
     }
-    const snapped = PITCH_KINDS.has(original.kind) ? preview.points[index] : snapPoint(preview.points[index]); // on the grass, never on a player
+    const snapped = PITCH_KINDS.has(original.kind) ? preview.points[index] : snapPoint(preview.points[index], ON_BODY_ENDS.has(original.kind)); // on the grass, never on a player
     doc.replace({ ...original, points: original.points.map((each, i) => (i === index ? snapped : each)) });
     return;
   }
@@ -3768,7 +3789,7 @@ const overlayKey = (value, n, pitch = null, record = clip) => {
     if (placed?.kind === "minimap") placed = withMinimap(placed, value.tracks || [], pitch?.at(frame)?.calibration || null, frame);
     if (placed && !placed.offPitch) shown.push(placed, state);
   });
-  const key = JSON.stringify([board ? [board.atFrame, board.background] : null, ...shown.map((entry) => (entry.points ? [entry.id, entry.points, entry.projected?.players] : entry))]);
+  const key = JSON.stringify([board ? [board.atFrame, board.background] : null, ...shown.map((entry) => (entry.points ? [entry.id, entry.points, entry.projected?.players, entry.box] : entry))]);
   return { t, board, shown, key, frame };
 };
 

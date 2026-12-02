@@ -74,8 +74,17 @@ export const resolveItem = (item, tracks, frame) => {
   if (k !== 1) {
     placed.geometry = { ...item.geometry, rx: Math.min(0.5, item.geometry.rx * k), ry: Math.min(0.5, item.geometry.ry * k) };
   }
+  if (item.kind === "follow") { // their box on this frame, and their name, for the name tag
+    const track = map.get(item.points[0].track);
+    const at = track && boxAt(track, frame);
+    if (at) placed.box = at.box;
+    if (track) placed.label = trackLabel(track, map);
+  }
   return placed;
 };
+
+/** A followed player's name: the one the analyst gave them, or "Player n" in the order they were followed. */
+export const trackLabel = (track, tracks) => track.label || `Player ${[...trackMap(tracks).keys()].indexOf(track.id) + 1}`;
 
 /** The link from a fixed point to a player's feet on `frame` (on "body": to the middle of their box). */
 export const linkTo = (track, point, frame, on) => {
