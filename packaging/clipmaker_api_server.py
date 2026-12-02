@@ -2765,6 +2765,10 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             return
         token = uuid.uuid5(uuid.NAMESPACE_URL, str(video.resolve())).hex
         self.media_files[token] = video
+        try:
+            self.editor_clips.tidy_cutouts(project_id)  # pictures of moved players no drawing uses any more
+        except OSError:
+            pass  # not worth failing the page over; the next opening tries again
         self.send_json(HTTPStatus.OK, {
             "clip": record,
             "url": f"/api/media/{token}",

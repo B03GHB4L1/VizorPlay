@@ -8,7 +8,7 @@ import { createDocument, dragHandle, moveItem, newItem, ringGeometry, roundGeome
 import { animation, freezeStart, outputToSource, playStart, setFreeze, stops, totalSeconds } from "./annotate/timeline.js";
 import { MAX_PARTS, cutClip, cutToSource, deletePart, duplicatePart, movePart, partAt, partSpans, sourceToCut, spansOf, splitAt, trimPart } from "./annotate/parts.js";
 import { DEFAULT_TEAM_COLOURS, TEAMS, THEMES, BOARD_SECONDS, PICTURE_COLOURS, PICTURE_FITS, pictureInsert, addBoard, boardAt, boardFrame, changeBoard, changeBoardView, drawBoard,
-  itemsAt, newToken, moveInsert, removeInsert, textOn, tokensFromPlayers, placedAt, setMove, dragMove, canMove, keepGlide, clearMoves, moveBoard, playersOnPitch } from "./annotate/board.js";
+  itemsAt, newToken, moveInsert, removeInsert, textOn, tokensFromPlayers, placedAt, setMove, dragMove, canMove, keepGlide, clearMoves, handRoute, moveBoard, playersOnPitch } from "./annotate/board.js";
 import { LANDMARKS, LINES, VIEWS, calibrate, landmark, projectedLines } from "./annotate/pitch.js";
 import { flatAngle, isFlat, PITCH_KINDS, placeFlat, projectItems, rebasedTextSize } from "./annotate/flat.js";
 import { clipPitchTrack, keyAt, pitchKeys, withCamera, withKey, withoutKey } from "./annotate/camera.js";
@@ -276,8 +276,12 @@ const boardSeconds = (item) => outTime - freezeStart(item.on, timing, doc.freeze
 // A marker dragged on a board, or on a freeze frame of the video (or one that already has moves), glides there
 // at this moment instead of jumping: it is a move key at the playhead.
 const glides = (item) => canMove(item) && (item.on !== undefined || (!boardNow() && (item.moves?.length || source().freeze !== null)));
-const glideTo = (item, point) => (item.on !== undefined ? setMove(item, boardSeconds(item), point)
-  : dragMove(item, outTime, point, source().freezeStart ?? undefined));
+// `route` is where the pointer went during the drag: a marker set to move "along the drag" glides that way.
+const glideTo = (item, point, route = null) => {
+  const via = item.route === "hand" && route ? handRoute(route) : [];
+  return item.on !== undefined ? setMove(item, boardSeconds(item), point, via)
+    : dragMove(item, outTime, point, source().freezeStart ?? undefined, via);
+};
 // A marker that glides, made still where it is at the playhead (for one that is laid flat or follows a player).
 const stillHere = (item) => {
   if (!item.moves?.length) return item;
@@ -1159,7 +1163,46 @@ function movesRow(item) {
     clear.onclick = () => { const current = doc.find(item.id); if (current) doc.replace(clearMoves(current)); };
     row.append(clear);
   }
-  return row;
+  const wrap = document.createElement("div");
+  wrap.className = "annotate-move-options";
+  wrap.append(row, moveRouteField(item));
+  if (!board) wrap.append(trailField(item));
+  return wrap;
+}
+
+// How the next drag makes a marker glide: in a straight line, or along the way the pointer went.
+function moveRouteField(item) {
+  const label = document.createElement("label");
+  const select = document.createElement("select");
+  select.dataset.moveRoute = "";
+  [["", "Straight line"], ["hand", "Along my drag"]].forEach(([value, text]) => select.append(new Option(text, value)));
+  select.value = item.route || "";
+  select.onchange = () => {
+    const current = doc.find(item.id);
+    if (!current) return;
+    const { route, ...rest } = current;
+    doc.replace(select.value ? { ...rest, route: select.value } : rest);
+    trackStatus(select.value ? "Drag it along the way it should go; it glides along that path. Moves made before keep their shape."
+      : "Its next move glides in a straight line. Moves made before keep their shape.");
+  };
+  label.append("Moves ", select);
+  return label;
+}
+
+// Whether the dashed line showing where a marker went is drawn (in the editor and the export).
+function trailField(item) {
+  const label = document.createElement("label");
+  label.className = "annotate-check";
+  const box = Object.assign(document.createElement("input"), { type: "checkbox", checked: item.trail !== false });
+  box.dataset.moveTrail = "";
+  box.onchange = () => {
+    const current = doc.find(item.id);
+    if (!current) return;
+    const { trail, ...rest } = current;
+    doc.replace(box.checked ? rest : { ...rest, trail: false });
+  };
+  label.append(box, " Show its trail");
+  return label;
 }
 
 // The colours of the teams on board `frame` (found from the shirts), or the defaults.
@@ -3198,7 +3241,7 @@ canvas.addEventListener("pointerdown", (event) => {
         gesture = { type: "group", start: at, moved: false, bases: chosen.map(shownItem).filter(Boolean), previews: {} };
       } else if (hit) {
         select(hit.id);
-        gesture = { type: "move", id: hit.id, start: at, moved: false, base: hit, preview: hit };
+        gesture = { type: "move", id: hit.id, start: at, moved: false, base: hit, preview: hit, route: [hit.points[0]] };
       } else {
         // A drag on empty picture draws a selection box; Shift keeps what is already selected.
         if (!addsToSelection(event)) select(null);
@@ -3304,6 +3347,16 @@ canvas.addEventListener("pointermove", (event) => {
   } else if (gesture.type === "move" && item) {
     gesture.end = clampPoint(at); // where it was dropped: text dropped on a followed player follows them
     gesture.preview = moveItem(item, at[0] - gesture.start[0], at[1] - gesture.start[1]); // `item` is placed for this frame
+    const original = doc.find(item.id);
+    if (original?.route === "hand" && glides(original) && Array.isArray(gesture.preview.points[0])) {
+      // Moving along the drag: the route so far is drawn as the marker's trail while dragging.
+      const here = gesture.preview.points[0];
+      const last = gesture.route[gesture.route.length - 1];
+      if (Math.hypot((here[0] - last[0]) * canvas.width, (here[1] - last[1]) * canvas.height) >= 3 && gesture.route.length < 2000) {
+        gesture.route.push(here);
+      }
+      gesture.preview = { ...gesture.preview, path: [...gesture.route, here] };
+    }
   } else if (gesture.type === "handle" && item) {
     const calibration = pitchHere()?.calibration;
     gesture.preview = dragHandle(item, gesture.index, at, aspect(), calibration ? (turn, point) => flatAngle(turn, point, calibration) : null);
@@ -3423,7 +3476,7 @@ function cursorAt(at) {
 // A drag on a drawing: plain points move; a point linked to a player corrects
 // that player on this frame (a keyframe), and a fixed point dropped on a
 // followed player's feet starts following them.
-function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
+function applyEdit({ type, id, index, base, preview, end: pointerAt, route }) {
   const original = rebased(doc.find(id));
   if (!original) return;
   if (original.kind === "text" && type === "handle" && index === "rot") { // the turn handle: only the angle changes
@@ -3431,7 +3484,7 @@ function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
     return;
   }
   if (original.kind === "text" && glides(original)) {
-    doc.replace(glideTo(original, preview.points[0]));
+    doc.replace(glideTo(original, preview.points[0], route && [...route, preview.points[0]]));
     glideStatus(original);
     return;
   }
@@ -3484,7 +3537,7 @@ function applyEdit({ type, id, index, base, preview, end: pointerAt }) {
   }
   const linked = [...linkedTracks(original)];
   if (!linked.length && glides(original)) {
-    doc.replace(glideTo(original, preview.points[0]));
+    doc.replace(glideTo(original, preview.points[0], route && [...route, preview.points[0]]));
     glideStatus(original);
   } else if (!linked.length) {
     doc.replace({ ...original, points: preview.points });

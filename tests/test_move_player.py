@@ -80,6 +80,29 @@ class MovedPlayerDocumentTests(unittest.TestCase):
                 duration=2, frames=50)
 
 
+class RouteAndTrailTests(unittest.TestCase):
+    """A move can carry the route drawn by hand to reach it, and a marker's trail can be turned off."""
+
+    def test_a_route_and_a_hidden_trail_are_kept(self):
+        item = clean(moved(moves=[[1.5, 0.7, 0.66, [[0.6, 0.5], [0.65, 0.55]]]], trail=False, route="hand"))["items"][0]
+        self.assertEqual(item["moves"], [[1.5, 0.7, 0.66, [[0.6, 0.5], [0.65, 0.55]]]])
+        self.assertIs(item["trail"], False)
+        self.assertEqual(item["route"], "hand")
+
+    def test_an_empty_route_is_a_straight_move(self):
+        self.assertEqual(clean(moved(moves=[[1.5, 0.7, 0.66, []]]))["items"][0]["moves"], [[1.5, 0.7, 0.66]])
+
+    def test_bad_routes_and_settings_are_refused(self):
+        for overrides in ({"moves": [[1.5, 0.7, 0.66, [[0.6]]]]}, {"moves": [[1.5, 0.7, 0.66, [[0.6, 9]]]]},
+                          {"moves": [[1.5, 0.7, 0.66, [[0.5, 0.5]] * 61]]}, {"moves": [[1.5, 0.7, 0.66, "x"]]},
+                          {"trail": True}, {"route": "curvy"}):
+            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                clean(moved(**overrides))
+        arrow = {"id": "a1", "kind": "arrow", "points": [[0.1, 0.1], [0.2, 0.2]], "show": {"from": 0, "to": 1}, "trail": False}
+        with self.assertRaises(ValueError):
+            clean(arrow)
+
+
 class CutoutStoreTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp()) / "cutouts"
@@ -103,6 +126,61 @@ class CutoutStoreTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 cutouts.file_of(self.folder, bad)
         self.assertIsNone(cutouts.file_of(self.folder, "b" * 32))
+
+
+class CutoutCleanUpTests(unittest.TestCase):
+    """A moved player's picture goes when no saved drawing uses it, but an undo within the hour still finds it."""
+
+    def setUp(self):
+        self.project = Path(tempfile.mkdtemp())
+        self.folder = self.project / "cutouts"
+        (self.project / "annotations").mkdir()
+        self.first = cutouts.add(self.folder, png(40, 30))
+        self.second = cutouts.add(self.folder, png(40, 30))
+
+    def save(self, clip, *cut_ids):
+        """Save clip `clip` showing `cut_ids`, as the clip store does, and return the file."""
+        path = self.project / "annotations" / f"{clip}.json"
+        before = cutouts.cutout_ids(cutouts.read_document(path)) if path.is_file() else set()
+        document = {"items": [moved(cut={"id": c, "box": [0.4, 0.4, 0.5, 0.6], "at": [0.45, 0.6]}) for c in cut_ids]}
+        path.write_text(json.dumps(document), encoding="utf-8")
+        cutouts.settle(self.project, before, cutouts.cutout_ids(document), path)
+        return path
+
+    def test_a_removed_player_sets_its_picture_aside_and_an_undo_takes_it_back(self):
+        self.save("a", self.first, self.second)
+        self.save("a", self.second)  # the first moved player deleted
+        self.assertFalse((self.folder / f"{self.first}.png").exists())
+        self.assertTrue((self.folder / "removed" / f"{self.first}.png").is_file())
+        self.assertIsNotNone(cutouts.file_of(self.folder, self.first))  # still drawn while it waits
+        self.save("a", self.first, self.second)  # undo, saved
+        self.assertTrue((self.folder / f"{self.first}.png").is_file())
+
+    def test_after_an_hour_set_aside_and_never_used_pictures_are_deleted(self):
+        self.save("a", self.first)
+        self.save("a")  # deleted
+        stray = cutouts.add(self.folder, png(40, 30))  # cut, but the page closed before saving
+        now = __import__("time").time()
+        self.assertEqual(cutouts.sweep(self.project, now), 0)  # all still within the hour
+        self.assertEqual(cutouts.sweep(self.project, now + cutouts.GRACE_SECONDS + 5), 3)
+        for cut_id in (self.first, self.second, stray):
+            self.assertIsNone(cutouts.file_of(self.folder, cut_id))
+
+    def test_a_picture_another_clip_still_uses_is_kept(self):
+        self.save("b", self.first)
+        self.save("a", self.first)
+        self.save("a")
+        self.assertTrue((self.folder / f"{self.first}.png").is_file())
+        self.assertEqual(cutouts.sweep(self.project, __import__("time").time() + 2 * cutouts.GRACE_SECONDS), 1)
+        self.assertIsNotNone(cutouts.file_of(self.folder, self.first))
+
+    def test_a_clip_sent_to_the_trash_takes_its_own_pictures(self):
+        path = self.save("a", self.first, self.second)
+        self.save("b", self.second)
+        trash = self.project / "editor-trash" / "x"
+        cutouts.to_trash(self.project, cutouts.read_document(path), trash, path)
+        self.assertTrue((trash / "cutouts" / f"{self.first}.png").is_file())
+        self.assertTrue((self.folder / f"{self.second}.png").is_file())  # clip b still shows it
 
 
 class CutoutRouteTests(unittest.TestCase):

@@ -116,11 +116,12 @@ const retime = (value, items, map, total) => items.map((item) => shiftMoves({
 export const shiftMoves = (item, oldFrom, map = (t) => t) => {
   if (!item.moves?.length || item.on !== undefined) return item;
   const moves = [];
-  for (const [seconds, x, y] of item.moves) {
+  for (const [seconds, x, y, via] of item.moves) {
     const at = Math.round((map(oldFrom + seconds) - item.show.from) * 1000) / 1000;
     if (at <= 0) continue;
-    if (moves.length && at <= moves[moves.length - 1][0]) moves[moves.length - 1] = [moves[moves.length - 1][0], x, y];
-    else moves.push([at, x, y]);
+    const key = (time) => (via ? [time, x, y, via] : [time, x, y]); // a route drawn by hand goes with its key
+    if (moves.length && at <= moves[moves.length - 1][0]) moves[moves.length - 1] = key(moves[moves.length - 1][0]);
+    else moves.push(key(at));
   }
   const next = { ...item, moves };
   if (!moves.length) delete next.moves;

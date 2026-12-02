@@ -515,9 +515,9 @@ How it is made:
   code and weights are Apache 2.0 with SA-V under CC BY 4.0. But both were
   trained on SA-1B, whose licence is research-only and non-commercial. That
   fails the training-data rule in AGENTS.md, unlike the COCO-trained tracker
-  for T. The model pack (O1, O2 and the hard cases of O3) waits on a decision:
-  accept that risk, find a segmentation model with clean training data, or
-  stay model-free.
+  for T. **Parked by the user (2026-12-02):** the model pack (O1, O2 and the
+  hard cases of O3) is set aside for later; no model work until they bring
+  it back.
 - **O3 built without a model** (branch `B4L1/player-outlines`): Move player
   tool (key U) on a freeze of the video; drag a box round a player or click a
   followed one. The cut-out (`ui/annotate/cutout.js`) uses the grass mask from
@@ -528,9 +528,15 @@ How it is made:
   player or a line touches them, they run past the box, or there is no grass.
   Checked in the app on 1024×576 footage: lift, glide, name, reload and export
   all match.
+- **Added the same day:** cut-out pictures no saved drawing uses are set
+  aside, brought back by an undo, and deleted after an hour (a trashed clip
+  takes its own); any marker that glides can move **along the drag** (a route
+  drawn by hand, stored with its move) instead of a straight line, and its
+  trail can be turned off.
 - **Still missing from O3:** widening or tightening the outline by hand when
-  it is refused or wrong; the player's shadow stays in the patch (shadow reads
-  as grass); cut-out files are not removed when the drawing is deleted.
+  it is refused or wrong; players standing on a pitch line are refused (the
+  line joins them to the rest of the pitch); the player's shadow stays in the
+  patch (shadow reads as grass).
 
 ---
 

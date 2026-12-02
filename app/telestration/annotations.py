@@ -336,7 +336,8 @@ MOVE_KINDS = {"token", "ring", "spotlight", "text", "player"}
 def _moves(value: Any, kind: str, on_board: bool, limit: float) -> list[list[float]]:
     """Where a marker glides to: [[seconds, x, y], ...], in time order. On a board the seconds count from the
     board's start (M8); on the video they count from the drawing's own show-from time, so a ring dragged on a
-    freeze frame shows where a player should have been."""
+    freeze frame shows where a player should have been. A key may end with the route drawn by hand to reach it,
+    [[x, y], ...] (up to MAX_ROUTE points)."""
     if kind not in MOVE_KINDS:
         raise ValueError(f"A {kind} cannot move; tokens, rings, spotlights, text and moved players can.")
     ceiling = FREEZE_SECONDS[1] if on_board else limit
@@ -344,16 +345,37 @@ def _moves(value: Any, kind: str, on_board: bool, limit: float) -> list[list[flo
         raise ValueError(f"A drawing can have up to {MAX_MOVES} moves.")
     clean, last = [], 0.0
     for key in value:
-        if (not isinstance(key, list) or len(key) != 3
-                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in key)):
+        via = key[3] if isinstance(key, list) and len(key) == 4 else None
+        if (not isinstance(key, list) or len(key) not in (3, 4)
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in key[:3])):
             raise ValueError("Each move is a time and a place.")
-        seconds, x, y = (float(v) for v in key)
+        route = _route(via) if via is not None else []
+        seconds, x, y = (float(v) for v in key[:3])
         if not last < seconds <= ceiling:
             raise ValueError("A drawing's moves must come one after another, within its board or the clip.")
         if not (COORD_MIN <= x <= COORD_MAX and COORD_MIN <= y <= COORD_MAX):
             raise ValueError("A move goes off the picture.")
-        clean.append([round(seconds, 3), round(x, 5), round(y, 5)])
+        clean.append([round(seconds, 3), round(x, 5), round(y, 5), route] if route else [round(seconds, 3), round(x, 5), round(y, 5)])
         last = seconds
+    return clean
+
+
+MAX_ROUTE = 60
+
+
+def _route(value: Any) -> list[list[float]]:
+    """The places a move passes on its way, drawn by hand: [[x, y], ...] on the picture."""
+    if not isinstance(value, list) or len(value) > MAX_ROUTE:
+        raise ValueError(f"A move's route has up to {MAX_ROUTE} points.")
+    clean = []
+    for point in value:
+        if (not isinstance(point, list) or len(point) != 2
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in point)):
+            raise ValueError("A move's route is a list of places.")
+        x, y = (float(v) for v in point)
+        if not (COORD_MIN <= x <= COORD_MAX and COORD_MIN <= y <= COORD_MAX):
+            raise ValueError("A move's route goes off the picture.")
+        clean.append([round(x, 5), round(y, 5)])
     return clean
 
 
@@ -475,11 +497,21 @@ def _item(value: Any, limit: float, tracks: set[str], boards: set[int], frames: 
         if any(isinstance(point, dict) for point in clean["points"]):
             raise ValueError("Drawings on a board cannot follow a player.")
         clean["on"] = board
+    for flag in ("trail", "route"):
+        if flag in value:
+            if kind not in MOVE_KINDS:
+                raise ValueError(f"Only a drawing that can move has a {flag} setting.")
+            if flag == "trail" and value["trail"] is not False:
+                raise ValueError("A drawing's trail is shown unless it is turned off.")
+            if flag == "route" and value["route"] != "hand":
+                raise ValueError("A drawing's moves go straight, or by hand along the drag.")
+            clean[flag] = value[flag]
     if "moves" in value:
         if any(isinstance(point, dict) for point in clean["points"]) or clean["style"].get("flat"):
             raise ValueError("A drawing that follows a player or lies flat on the pitch cannot also glide to a place.")
         clean["moves"] = _moves(value["moves"], kind, "on" in clean, limit)
-    known = {"id", "kind", "points", "style", "show", "geometry", "text", "team", "label", "name", "on", "moves", "at", "cut"}
+    known = {"id", "kind", "points", "style", "show", "geometry", "text", "team", "label", "name", "on", "moves", "at", "cut",
+             "trail", "route"}
     extra = set(value) - known
     if extra:
         raise ValueError(f"Unknown drawing setting: {sorted(extra)[0]}.")
