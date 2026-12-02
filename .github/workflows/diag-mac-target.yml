@@ -9,6 +9,18 @@ permissions:
   contents: read
 
 jobs:
+  lockfile:
+    name: Resolve the Rust dependencies once
+    if: ${{ hashFiles('src-tauri/Cargo.lock') == '' }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cd src-tauri && cargo generate-lockfile && cargo tree -i wry | head -3 && cargo tree -i tauri-runtime-wry | head -3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: src-tauri/Cargo.lock
   homebrew:
     name: Homebrew build with the full compiler log
     runs-on: macos-latest
