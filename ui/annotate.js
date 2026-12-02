@@ -683,8 +683,8 @@ const KIND_NAMES = { ring: "Ring", spotlight: "Spotlight", vignette: "Vignette",
 const itemName = (item) => (item.kind === "text" ? `Text: ${item.text.split("\n")[0].slice(0, 24)}`
   : item.kind === "shape" ? SHAPES[item.geometry?.shape] || "Shape"
   : item.kind === "token" ? ["Token", item.label, item.name].filter(Boolean).join(" ")
-  : item.kind === "player" ? ["Moved player", item.name].filter(Boolean).join(": ")
-  : item.kind === "follow" ? `Followed player: ${trackById(item.points[0].track) ? playerName(trackById(item.points[0].track)) : "gone"}`
+  : item.kind === "player" ? (item.name ? `${item.name} (moved)` : "Moved player") // the name first: a short bar clips the end
+  : item.kind === "follow" ? (trackById(item.points[0].track) ? `${playerName(trackById(item.points[0].track))} (followed)` : "Followed player")
   : KIND_NAMES[item.kind]);
 // Some settings read differently on a token.
 const KIND_LABELS = {
@@ -830,8 +830,6 @@ const renderInspector = () => {
     const style = item ? styleOf(item) : toolStyle[kind];
     if (kind === "token") fields.append(...tokenFields(item));
     else if (kind === "player" && item) fields.append(playerNameField(item), movesRow(item));
-    else if (kind === "follow") fields.append(Object.assign(document.createElement("p"), { className: "annotate-muted",
-      textContent: "The tracking box shows here only, never in the export. Viewers see what you add on the player: a name tag (below), a ring, text or arrow end dropped on them, or any drawing set to follow them under Follow in its settings. Deleting the player deletes those too." }));
     else if (item && item.on === undefined && canMove(item)) fields.append(movesRow(item));
     if (kind === "shape") fields.append(shapeField(item), ...(item ? [turnField(item)] : []));
     let flatNote = null;
@@ -906,6 +904,7 @@ const renderInspector = () => {
       fields.append(label);
     });
     if (flatNote) fields.append(flatNote);
+    if (kind === "follow" && item) fields.append(followNote(item));
     if (PITCH_KINDS.has(kind)) fields.append(pitchToolNote(item, kind));
     if (kind === "minimap") fields.append(minimapNote(item));
   }
@@ -1242,6 +1241,19 @@ function movesRow(item) {
   wrap.append(row, moveRouteField(item));
   if (!board) wrap.append(trailField(item));
   return wrap;
+}
+
+// What a followed player's box is for, and which name their tag will show: the controls come first, this after.
+function followNote(item) {
+  const track = trackById(item.points[0].track);
+  const name = track ? playerName(track) : "";
+  const tagged = Boolean(styleOf(item).tag);
+  const note = Object.assign(document.createElement("p"), { className: "annotate-muted" });
+  note.append(tagged
+    ? `The tag shows “${name}”. Change the name under Follow a player. `
+    : "The box is for you; viewers see the name tag and whatever you attach to the player. ",
+  "Deleting the player deletes what follows them.");
+  return note;
 }
 
 // How the next drag makes a marker glide: in a straight line, or along the way the pointer went.
