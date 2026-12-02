@@ -9,26 +9,30 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Tauri build, deployment target ${{ matrix.target }}
+  homebrew:
+    name: Homebrew build with the full compiler log
     runs-on: macos-latest
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [unset, '11.0', '12.0', '14.0', '26.0']
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - run: npm ci --no-audit --no-fund
-      - name: Build the app the way the Homebrew formula does
+      - name: Install the local formula exactly as the release check does
         run: |
-          printf '{"bundle":{"resources":null,"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}\n' > homebrew-app.json
-          if [ "${{ matrix.target }}" != "unset" ]; then export MACOSX_DEPLOYMENT_TARGET="${{ matrix.target }}"; fi
-          env | grep -i DEPLOYMENT || echo "MACOSX_DEPLOYMENT_TARGET not set"
-          VIZORPLAY_ENGINE_LAUNCHER=/tmp/vizorplay-engine npm run tauri -- build --bundles app --config homebrew-app.json 2>&1 | tail -60
-          test "${PIPESTATUS[0]}" = "0"
+          mkdir -p build/homebrew-candidate
+          archive="$PWD/build/homebrew-candidate/vizorplay-1.0.5-source.tar.gz"
+          git archive --format=tar.gz --prefix=vizorplay/ --output="$archive" HEAD
+          sha256="$(shasum -a 256 "$archive" | cut -d ' ' -f 1)"
+          brew tap-new local/vizorplay
+          formula="$(brew --repository local/vizorplay)/Formula/vizorplay.rb"
+          python3 packaging/render_homebrew_formula.py --version 0.9.0 --sha256 "$sha256" --source-url "file://$archive" --output "$formula"
+          brew install --build-from-source local/vizorplay/vizorplay
+      - name: Show the whole build log when it fails
+        if: failure()
+        run: |
+          ls -la ~/Library/Logs/Homebrew/vizorplay/ || true
+          for f in ~/Library/Logs/Homebrew/vizorplay/*; do echo "=== $f"; grep -n "error\|Compiling wry\|Compiling tauri-runtime-wry\|Downloaded wry\|Downloaded tauri-runtime-wry\|^warning: unused" "$f" | head -40; done
+          echo "=== the first compiler error, in full"
+          f=~/Library/Logs/Homebrew/vizorplay/02.npm.log
+          n=$(grep -n "^error" "$f" | head -1 | cut -d: -f1); [ -n "$n" ] && sed -n "${n},$((n+60))p" "$f"
+          echo "=== versions"; rustc --version; cargo --version; node --version; which rustc cargo
