@@ -237,7 +237,7 @@ export const positionAt = (item, seconds) => {
 };
 
 /** The markers that can glide from one place to another (on a board, or on a freeze frame of the video). */
-export const MOVABLE = new Set(["token", "ring", "spotlight", "text"]);
+export const MOVABLE = new Set(["token", "ring", "spotlight", "text", "player"]);
 /** Whether `item` may be given moves: a marker held in one place (not following a player, not flat on the pitch). */
 export const canMove = (item) => MOVABLE.has(item.kind) && !item.style?.flat
   && !item.points.some((point) => !Array.isArray(point));

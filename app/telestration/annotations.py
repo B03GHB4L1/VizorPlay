@@ -17,7 +17,7 @@ from typing import Any
 from . import parts as cuts
 
 VERSION = 1
-KINDS = {"ring", "spotlight", "arrow", "line", "freehand", "text", "zone", "token", "shape", "offside", "measure", "minimap", "vignette", "magnifier"}
+KINDS = {"ring", "spotlight", "arrow", "line", "freehand", "text", "zone", "token", "shape", "offside", "measure", "minimap", "vignette", "magnifier", "player"}
 SHAPES = {"rect", "ellipse", "triangle", "diamond", "pentagon", "hexagon", "star"}  # the Shape tool's shapes
 ANIMATIONS = {"none", "fade", "draw", "grow", "slide", "pop"}  # how a drawing comes in
 EXIT_ANIMATIONS = {"none", "fade", "shrink", "slide"}
@@ -31,9 +31,9 @@ OFFSET = 1.0  # a linked point may sit up to a frame's width or height from its 
 FREEZE_SECONDS = (0.04, 60.0)
 MAX_ITEMS = 300
 MAX_POINTS = {"ring": 1, "spotlight": 1, "arrow": 2, "line": 2, "freehand": 2000, "text": 1, "zone": 40, "token": 1, "shape": 2,
-              "offside": 1, "measure": 2, "minimap": 1, "vignette": 1, "magnifier": 1}
+              "offside": 1, "measure": 2, "minimap": 1, "vignette": 1, "magnifier": 1, "player": 1}
 MIN_POINTS = {"ring": 1, "spotlight": 1, "arrow": 2, "line": 2, "freehand": 2, "text": 1, "zone": 3, "token": 1, "shape": 2,
-              "offside": 1, "measure": 2, "minimap": 1, "vignette": 1, "magnifier": 1}
+              "offside": 1, "measure": 2, "minimap": 1, "vignette": 1, "magnifier": 1, "player": 1}
 # Tactical boards (M7): a freeze can show a pitch instead of the held frame.
 BOARD_VIEWS = {"full", "left", "right", "blank"}
 BOARD_THEMES = {"grass", "light"}
@@ -330,7 +330,7 @@ def _freezes(value: Any, frames: int, source: int | None = None) -> list[dict[st
     return sorted(clean, key=lambda freeze: freeze["atFrame"])
 
 
-MOVE_KINDS = {"token", "ring", "spotlight", "text"}
+MOVE_KINDS = {"token", "ring", "spotlight", "text", "player"}
 
 
 def _moves(value: Any, kind: str, on_board: bool, limit: float) -> list[list[float]]:
@@ -338,7 +338,7 @@ def _moves(value: Any, kind: str, on_board: bool, limit: float) -> list[list[flo
     board's start (M8); on the video they count from the drawing's own show-from time, so a ring dragged on a
     freeze frame shows where a player should have been."""
     if kind not in MOVE_KINDS:
-        raise ValueError(f"A {kind} cannot move; tokens, rings, spotlights and text can.")
+        raise ValueError(f"A {kind} cannot move; tokens, rings, spotlights, text and moved players can.")
     ceiling = FREEZE_SECONDS[1] if on_board else limit
     if not isinstance(value, list) or len(value) > MAX_MOVES:
         raise ValueError(f"A drawing can have up to {MAX_MOVES} moves.")
@@ -355,6 +355,29 @@ def _moves(value: Any, kind: str, on_board: bool, limit: float) -> list[list[flo
         clean.append([round(seconds, 3), round(x, 5), round(y, 5)])
         last = seconds
     return clean
+
+
+CUTOUT_ID = re.compile(r"^[a-f0-9]{32}$")
+
+
+def _cut(value: Any) -> dict[str, Any]:
+    """A moved player's cut-out (O3): {"id": the picture in the project's cutouts folder, "box": [x0, y0, x1, y1]
+    where it was cut from the frame, "at": [x, y] the player's feet there}. The drawing's point is where the
+    feet are now; the player is drawn at the box shifted by the difference, and the grass patch at the box."""
+    if not isinstance(value, dict) or set(value) != {"id", "box", "at"}:
+        raise ValueError("A moved player needs its cut-out, where it was cut and where their feet were.")
+    if not isinstance(value["id"], str) or not CUTOUT_ID.match(value["id"]):
+        raise ValueError("A moved player's cut-out must be one of the project's.")
+    box = value["box"]
+    if not isinstance(box, list) or len(box) != 4:
+        raise ValueError("A cut-out's box must be [x0, y0, x1, y1].")
+    x0, y0, x1, y1 = (round(_number(v, 0, 1, "A cut-out's box"), 5) for v in box)
+    if not (x0 < x1 and y0 < y1):
+        raise ValueError("A cut-out's box must have some size.")
+    at = value["at"]
+    if not isinstance(at, list) or len(at) != 2:
+        raise ValueError("Where the cut-out player stood must be an [x, y] pair.")
+    return {"id": value["id"], "box": [x0, y0, x1, y1], "at": [round(_number(v, 0, 1, "Where the player stood"), 5) for v in at]}
 
 
 def _item(value: Any, limit: float, tracks: set[str], boards: set[int], frames: int) -> dict[str, Any]:
@@ -425,8 +448,25 @@ def _item(value: Any, limit: float, tracks: set[str], boards: set[int], frames: 
                 raise ValueError(f"A token's name can have up to {MAX_NAME} characters.")
             if name.strip():
                 clean["name"] = name
+    elif kind == "player":
+        if {"team", "label"} & set(value):
+            raise ValueError("A moved player has no team or number.")
+        if "name" in value:
+            name = value["name"]
+            if not isinstance(name, str) or len(name) > MAX_NAME:
+                raise ValueError(f"A moved player's name can have up to {MAX_NAME} characters.")
+            if name.strip():
+                clean["name"] = name
     elif {"team", "label", "name"} & set(value):
         raise ValueError(f"A {kind} has no team, number or name.")
+    if kind == "player":
+        if "on" in value:
+            raise ValueError("A player is moved on a freeze of the video, not on a board.")
+        if any(isinstance(point, dict) for point in clean["points"]):
+            raise ValueError("A moved player is placed by hand, not linked to a followed player.")
+        clean["cut"] = _cut(value.get("cut"))
+    elif "cut" in value:
+        raise ValueError(f"A {kind} has no cut-out.")
     if "on" in value:
         # Drawn on a board: shown only on it, and fixed in place (no player on a board to follow).
         board = value["on"]
@@ -439,7 +479,7 @@ def _item(value: Any, limit: float, tracks: set[str], boards: set[int], frames: 
         if any(isinstance(point, dict) for point in clean["points"]) or clean["style"].get("flat"):
             raise ValueError("A drawing that follows a player or lies flat on the pitch cannot also glide to a place.")
         clean["moves"] = _moves(value["moves"], kind, "on" in clean, limit)
-    known = {"id", "kind", "points", "style", "show", "geometry", "text", "team", "label", "name", "on", "moves", "at"}
+    known = {"id", "kind", "points", "style", "show", "geometry", "text", "team", "label", "name", "on", "moves", "at", "cut"}
     extra = set(value) - known
     if extra:
         raise ValueError(f"Unknown drawing setting: {sorted(extra)[0]}.")

@@ -508,6 +508,30 @@ How it is made:
   exports with the player at the new place at the right frames; an
   overlapping pair is reported, not cut.
 
+### Progress (2026-12-02)
+
+- **O0 licence check: no SAM-family model passes yet.** MobileSAM's weights
+  are Apache 2.0 (encoder about 27 MB; no CPU timing published), and SAM 2's
+  code and weights are Apache 2.0 with SA-V under CC BY 4.0. But both were
+  trained on SA-1B, whose licence is research-only and non-commercial. That
+  fails the training-data rule in AGENTS.md, unlike the COCO-trained tracker
+  for T. The model pack (O1, O2 and the hard cases of O3) waits on a decision:
+  accept that risk, find a segmentation model with clean training data, or
+  stay model-free.
+- **O3 built without a model** (branch `B4L1/player-outlines`): Move player
+  tool (key U) on a freeze of the video; drag a box round a player or click a
+  followed one. The cut-out (`ui/annotate/cutout.js`) uses the grass mask from
+  `fit.js`; the hole is filled from its row and column, with pitch lines
+  carried straight through. Picture stored per project under `cutouts/` (one
+  PNG: grass patch and player side by side), drawing kind `player` with glow,
+  optional name and the usual glide. Refuses with a plain reason when another
+  player or a line touches them, they run past the box, or there is no grass.
+  Checked in the app on 1024×576 footage: lift, glide, name, reload and export
+  all match.
+- **Still missing from O3:** widening or tightening the outline by hand when
+  it is refused or wrong; the player's shadow stays in the patch (shadow reads
+  as grass); cut-out files are not removed when the drawing is deleted.
+
 ---
 
 ## B. Presentation builder

@@ -2583,6 +2583,31 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         rows = self.picture_rows(project_id)
         self.send_json(HTTPStatus.CREATED, {"picture": next(row for row in rows if row["id"] == record["id"]), "pictures": rows})
 
+    def add_cutout(self, project_id: str) -> None:
+        """POST /api/projects/<id>/cutouts: a "Move player" cut-out as a PNG body (telestration/cutouts.py)."""
+        from telestration import cutouts
+        folder = self.editor_clips.project_dir(project_id) / "cutouts"
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0 or length > cutouts.MAX_BYTES:
+            raise ValueError("A cut-out must be under 4 MB.")
+        data = self.rfile.read(length)
+        self._body_read = getattr(self, "_body_read", 0) + len(data)
+        if len(data) != length:
+            raise ValueError("The cut-out did not arrive in full; nothing was saved.")
+        cutout_id = cutouts.add(folder, data)
+        self.send_json(HTTPStatus.CREATED, {"id": cutout_id})
+
+    def send_cutout(self, project_id: str, cutout_id: str) -> None:
+        """GET /api/projects/<id>/cutouts/<cutout id>: the cut-out's picture."""
+        from telestration import cutouts
+        file = cutouts.file_of(self.editor_clips.project_dir(project_id) / "cutouts", cutout_id)
+        if file is None:
+            self.send_json(HTTPStatus.NOT_FOUND, {"error": "That moved player's picture is missing."})
+            return
+        token = uuid.uuid5(uuid.NAMESPACE_URL, str(file.resolve())).hex
+        self.media_files[token] = file
+        self.send_media(token)
+
     def delete_picture(self, project_id: str, body: dict[str, Any]) -> None:
         """POST /api/projects/<id>/pictures/delete {id}: refused while an insert shows the picture."""
         from telestration import pictures
@@ -3274,6 +3299,14 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if path.startswith("/api/live/"):
             self.send_live_file(path)
             return
+        if path.startswith("/api/projects/") and path.count("/") == 5 and path.split("/")[4] == "cutouts":
+            parts = path.split("/")
+            try:
+                self.send_cutout(parts[3], parts[5])
+            except ValueError as error:
+                self.send_json(HTTPStatus.NOT_FOUND if str(error) == "Project not found" else HTTPStatus.BAD_REQUEST,
+                               {"error": str(error)})
+            return
         if path.startswith("/api/projects/") and path.endswith("/pictures"):
             parts = path.split("/")
             try:
@@ -3355,6 +3388,9 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 return
             if path == "/api/images/save":
                 self.save_image()
+                return
+            if path.startswith("/api/projects/") and path.endswith("/cutouts") and path.count("/") == 4:
+                self.add_cutout(path.split("/")[3])
                 return
             if path.startswith("/api/projects/") and path.endswith("/pictures") and path.count("/") == 4:
                 self.add_picture(path.split("/")[3])

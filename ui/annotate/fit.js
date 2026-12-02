@@ -75,14 +75,15 @@ const morph = (mask, width, height, radius, grow) => {
   return pass(pass(mask, true), false);
 };
 
-/** Connected pieces of `mask` (8-neighbour): [{area, x0, y0, x1, y1, core}] with `core` the pixels inside `keep`. */
+/** Connected pieces of `mask` (8-neighbour): [{area, x0, y0, x1, y1, core, seed}] with `core` the pixels inside
+ *  `keep` and `seed` one pixel of the piece. */
 const pieces = (mask, width, height, keep) => {
   const seen = new Uint8Array(mask.length);
   const found = [];
   const stack = [];
   for (let start = 0; start < mask.length; start += 1) {
     if (!mask[start] || seen[start]) continue;
-    const piece = { area: 0, x0: width, y0: height, x1: -1, y1: -1, core: 0 };
+    const piece = { area: 0, x0: width, y0: height, x1: -1, y1: -1, core: 0, seed: start };
     seen[start] = 1;
     stack.push(start);
     while (stack.length) {
@@ -117,7 +118,45 @@ const pieces = (mask, width, height, keep) => {
  * player's outline cannot be told from what is round them (a crowd, a second player touching them, no
  * grass at all), in which case the analyst's box should be kept.
  */
-export const fitBox = (image, rect, edges = {}, why = {}) => {
+export const fitBox = (image, rect, edges = {}, why = {}) => study(image, rect, edges, why)?.box || null;
+
+/**
+ * The player inside `rect` as pixels, for "Move player" (O3): {box, member, hue}, where `member` is 1 for each
+ * pixel of `image` that is the player (shirt, shorts, limbs) and 0 elsewhere, and `box` is the padded box as
+ * fitBox gives it. Null, with the reason in `why`, whenever fitBox would refuse: two players joined, a line or
+ * the stands attached, no grass to tell them from. It never hands back half a player or a piece of a neighbour.
+ */
+export const playerBlob = (image, rect, edges = {}, why = {}) => {
+  const found = study(image, rect, edges, why);
+  if (!found) return null;
+  const { width, height } = image;
+  // The piece of the opened mask, grown back by what the opening took, inside the closed mask: thin limbs the
+  // opening shaved off return, but a pitch line it cut away stays cut (it is not connected to the piece).
+  const piece = new Uint8Array(width * height);
+  const stack = [found.seed];
+  piece[found.seed] = 1;
+  while (stack.length) {
+    const index = stack.pop();
+    const x = index % width;
+    const y = (index - x) / width;
+    for (let dy = -1; dy <= 1; dy += 1) {
+      for (let dx = -1; dx <= 1; dx += 1) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const next = ny * width + nx;
+        if (found.mask[next] && !piece[next]) { piece[next] = 1; stack.push(next); }
+      }
+    }
+  }
+  const grown = morph(piece, width, height, found.radius + 1, true);
+  const member = new Uint8Array(width * height);
+  for (let i = 0; i < member.length; i += 1) member[i] = grown[i] && found.closed[i] ? 1 : 0;
+  return { box: found.box, member, hue: found.hue };
+};
+
+/** fitBox's work, with what playerBlob also needs: {box, seed, mask, closed, radius, hue}, or null. */
+const study = (image, rect, edges, why) => {
   const no = (reason) => { why.reason = reason; return null; };
   const { data, width, height } = image;
   const [rx0, ry0, rx1, ry1] = rect;
@@ -143,12 +182,13 @@ export const fitBox = (image, rect, edges = {}, why = {}) => {
   for (const radius of openings) {
     const opened = radius ? morph(morph(closed, width, height, radius, false), width, height, radius, true) : closed;
     const found = outline(opened, width, height, rect, edges, no);
-    if (found) return found;
+    if (found) return { ...found, mask: opened, closed, radius, hue };
   }
   return null;
 };
 
-/** The tight, padded box of the blob on the middle of `rect` in `mask`, or null (with the reason given to `no`). */
+/** {box: the tight, padded box of the blob on the middle of `rect` in `mask`, seed: one of its pixels}, or null
+ *  (with the reason given to `no`). */
 const outline = (mask, width, height, rect, edges, no) => {
   const [rx0, ry0, rx1, ry1] = rect;
   const boxW = rx1 - rx0;
@@ -172,5 +212,6 @@ const outline = (mask, width, height, rect, edges, no) => {
   if (touches) return no("runs on past the cut-out");
   // A little room for the blurred edge of the player: the tracker likes the whole of them inside the box.
   const pad = Math.max(1, Math.round(gh * 0.03));
-  return [Math.max(0, grown[0] - pad), Math.max(0, grown[1] - pad), Math.min(width, grown[2] + pad), Math.min(height, grown[3] + pad)];
+  const box = [Math.max(0, grown[0] - pad), Math.max(0, grown[1] - pad), Math.min(width, grown[2] + pad), Math.min(height, grown[3] + pad)];
+  return { box, seed: best.seed };
 };

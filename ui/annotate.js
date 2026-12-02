@@ -3,7 +3,7 @@
 // tracking (M3) will link their points to players.
 import { projectRequest, newProject, rememberProject } from "./projects.js";
 import { saveImage, sendToClip, showSaved, showSaveError } from "./save-clip.js";
-import { angleFor, changedTiles, cropDrawn, drawItem, drawItems, handlesFor, itemAt, lensSpecs, minimapBox, OVAL_KINDS, shapePolygon, styleOf, textBounds, textBox, textFont, visibleAt, DEFAULT_STYLE, PATTERNS, SHAPES, TEXT_FONTS } from "./annotate/shapes.js";
+import { angleFor, changedTiles, cropDrawn, CUTOUTS, drawItem, playerBox, drawItems, handlesFor, itemAt, lensSpecs, minimapBox, OVAL_KINDS, shapePolygon, styleOf, textBounds, textBox, textFont, visibleAt, DEFAULT_STYLE, PATTERNS, SHAPES, TEXT_FONTS } from "./annotate/shapes.js";
 import { createDocument, dragHandle, moveItem, newItem, ringGeometry, roundGeometry, tallGeometry, simplify, clampPoint } from "./annotate/document.js";
 import { animation, freezeStart, outputToSource, playStart, setFreeze, stops, totalSeconds } from "./annotate/timeline.js";
 import { MAX_PARTS, cutClip, cutToSource, deletePart, duplicatePart, movePart, partAt, partSpans, sourceToCut, spansOf, splitAt, trimPart } from "./annotate/parts.js";
@@ -15,6 +15,7 @@ import { clipPitchTrack, keyAt, pitchKeys, withCamera, withKey, withoutKey } fro
 import { minimapPlayers, motionOf, pitchPositions, speedAt } from "./annotate/motion.js";
 import { drawSpeedChart, SPEED_PAPER } from "./annotate/speedchart.js";
 import { fitBox } from "./annotate/fit.js";
+import { cutOut, cutReason } from "./annotate/cutout.js";
 import { editorUrl, showLibrary } from "./annotate/library.js";
 import { cardName, clipSeconds, drawTextCard, entryAt, showSequence } from "./annotate/sequence.js";
 import { REVIEW, LOST, boxAt, flaggedRuns, isLinked, lastFrame, linkTo, linkedTracks, mergeRows, newTrack, pruneTracks,
@@ -352,8 +353,23 @@ const linkToPlayerAt = (point, pointerAt = point) => {
   return null;
 };
 
+// Moved players' pictures (O3), loaded once each from the project; a redraw follows when one arrives.
+const cutoutPath = (id) => `/api/projects/${encodeURIComponent(projectId)}/cutouts/${id}`;
+const loadCutout = (id) => {
+  let image = CUTOUTS.get(id);
+  if (!image) {
+    image = new Image();
+    image.onload = () => scheduleRender();
+    image.src = cutoutPath(id);
+    CUTOUTS.set(id, image);
+  }
+  return image.decode ? image.decode().catch(() => {}) : Promise.resolve();
+};
+const cutoutsReady = (items) => Promise.all((items || []).filter((item) => item.kind === "player").map((item) => loadCutout(item.cut.id)));
+
 const render = () => {
   if (!clip) return;
+  (doc.value.items || []).forEach((item) => { if (item.kind === "player" && !CUTOUTS.has(item.cut.id)) loadCutout(item.cut.id); });
   const { w, h } = size();
   ctx.clearRect(0, 0, w, h);
   const time = currentTime();
@@ -434,6 +450,10 @@ function itemBounds(item) {
   if (item.kind === "token") {
     const r = (styleOf(item).size / 2) * (h / 1080);
     return [points[0][0] - r, points[0][1] - r, points[0][0] + r, points[0][1] + r];
+  }
+  if (item.kind === "player") {
+    const [x0, y0, x1, y1] = playerBox(item);
+    return [x0 * w, y0 * h, x1 * w, y1 * h];
   }
   const outline = item.kind === "shape" && points.length === 2 ? shapePolygon(item, points) : points; // a turned shape's own extent
   const xs = outline.map((p) => p[0]);
@@ -588,16 +608,18 @@ const select = (id) => {
   scheduleRender();
 };
 
-const KIND_NAMES = { ring: "Ring", spotlight: "Spotlight", vignette: "Vignette", magnifier: "Magnifier", arrow: "Arrow", line: "Line", freehand: "Freehand", text: "Text", zone: "Zone", token: "Token", shape: "Shape", offside: "Offside line", measure: "Measure", minimap: "Minimap" };
+const KIND_NAMES = { ring: "Ring", spotlight: "Spotlight", vignette: "Vignette", magnifier: "Magnifier", arrow: "Arrow", line: "Line", freehand: "Freehand", text: "Text", zone: "Zone", token: "Token", shape: "Shape", offside: "Offside line", measure: "Measure", minimap: "Minimap", player: "Moved player" };
 const itemName = (item) => (item.kind === "text" ? `Text: ${item.text.split("\n")[0].slice(0, 24)}`
   : item.kind === "shape" ? SHAPES[item.geometry?.shape] || "Shape"
-  : item.kind === "token" ? ["Token", item.label, item.name].filter(Boolean).join(" ") : KIND_NAMES[item.kind]);
+  : item.kind === "token" ? ["Token", item.label, item.name].filter(Boolean).join(" ")
+  : item.kind === "player" ? ["Moved player", item.name].filter(Boolean).join(": ") : KIND_NAMES[item.kind]);
 // Some settings read differently on a token.
 const KIND_LABELS = {
   token: { fill: "Colour", color: "Number colour", stroke: "Outline", size: "Size", width: "Outline width" },
   vignette: { fill: "Shade colour", fillOpacity: "Darkness" },
   magnifier: { stroke: "Rim colour", width: "Rim thickness" },
   minimap: { fill: "Pitch colour", color: "Other players", stroke: "Line colour", size: "Size", width: "Line thickness" },
+  player: { stroke: "Glow colour", fillOpacity: "Glow", size: "Name size" },
 };
 const KIND_RANGES = { token: { size: { min: 16, max: 80 }, width: { min: 0, max: 8 } }, minimap: { size: { min: 30, max: 100 }, width: { min: 1, max: 6 } } };
 
@@ -732,6 +754,7 @@ const renderInspector = () => {
   } else {
     const style = item ? styleOf(item) : toolStyle[kind];
     if (kind === "token") fields.append(...tokenFields(item));
+    else if (kind === "player" && item) fields.append(playerNameField(item), movesRow(item));
     else if (item && item.on === undefined && canMove(item)) fields.append(movesRow(item));
     if (kind === "shape") fields.append(shapeField(item), ...(item ? [turnField(item)] : []));
     let flatNote = null;
@@ -1070,6 +1093,23 @@ function wireShapeMenu() {
 }
 
 // Team, number and name of a token (or the team of the next one).
+// A moved player's name, shown on a pill above their head (O3).
+function playerNameField(item) {
+  const label = document.createElement("label");
+  const input = Object.assign(document.createElement("input"), { type: "text", maxLength: 30, value: item.name || "", placeholder: "Optional" });
+  input.dataset.playerName = "";
+  input.onchange = () => {
+    const current = doc.find(item.id);
+    if (!current) return;
+    const next = { ...current, name: input.value.trim().slice(0, 30) };
+    if (!next.name) delete next.name;
+    doc.replace(next);
+  };
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); input.blur(); canvas.focus(); } });
+  label.append("Name ", input);
+  return label;
+}
+
 function tokenFields(item) {
   const team = document.createElement("label");
   const choose = document.createElement("select");
@@ -1623,6 +1663,84 @@ const followSelected = (action) => {
 };
 
 // A box drawn round a player: follow them with the chosen drawing, or a new ring.
+// Move player (O3): cut the player inside `box` ([footX, footY, w, h] fractions) off the frozen frame, keep the
+// picture in the project, and add a drawing that shows the grass where they stood and the player, who can then be
+// dragged to where they should have been (the same glide and hold as other markers).
+let cutting = false;
+const cutPlayer = async (box) => {
+  if (cutting) return;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const at = source();
+  if (!vw || !vh || at.freeze === null) return;
+  const [fx, fy, w, h] = box;
+  const [x0, x1, y0, y1] = [(fx - w / 2) * vw, (fx + w / 2) * vw, (fy - h) * vh, fy * vh];
+  const [mx, my] = [Math.max(12, (x1 - x0) * 0.6), Math.max(12, (y1 - y0) * 0.35)]; // grass all round to fill from
+  const [sx, sy] = [Math.max(0, Math.floor(x0 - mx)), Math.max(0, Math.floor(y0 - my))];
+  const [ex, ey] = [Math.min(vw, Math.ceil(x1 + mx)), Math.min(vh, Math.ceil(y1 + my))];
+  if (ex - sx < 8 || ey - sy < 12) { trackStatus(cutReason("box too small"), true); return; }
+  const piece = Object.assign(document.createElement("canvas"), { width: ex - sx, height: ey - sy });
+  const pieceCtx = piece.getContext("2d", { willReadFrequently: true });
+  let image;
+  try {
+    pieceCtx.drawImage(video, sx, sy, ex - sx, ey - sy, 0, 0, piece.width, piece.height);
+    image = pieceCtx.getImageData(0, 0, piece.width, piece.height);
+  } catch {
+    trackStatus("The frame cannot be read back, so the player cannot be cut out.", true);
+    return;
+  }
+  const rect = [x0 - sx, y0 - sy, x1 - sx, y1 - sy];
+  const cut = cutOut(image, rect, { left: sx === 0, right: ex === vw, top: sy === 0, bottom: ey === vh });
+  if (cut.reason) { trackStatus(`Could not cut this player out: ${cutReason(cut.reason)}`, true); return; }
+  // One picture, two halves: the grass patch on the left, the player on the right (app/telestration/cutouts.py).
+  const { width, height } = cut.player;
+  const atlas = Object.assign(document.createElement("canvas"), { width: width * 2, height });
+  const atlasCtx = atlas.getContext("2d");
+  atlasCtx.putImageData(new ImageData(cut.patch.data, width, height), 0, 0);
+  atlasCtx.putImageData(new ImageData(cut.player.data, width, height), width, 0);
+  cutting = true;
+  trackStatus("Cutting the player out...");
+  try {
+    const blob = await new Promise((resolve) => atlas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("The cut-out could not be made.");
+    const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/cutouts`, {
+      method: "POST", body: blob, headers: { "Content-Type": "application/octet-stream" } });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
+    const loaded = new Image();
+    loaded.src = URL.createObjectURL(blob); // drawn at once from what was just cut, not fetched back
+    await loaded.decode().catch(() => {});
+    CUTOUTS.set(payload.id, loaded);
+    const round = (v) => Math.round(v * 1e5) / 1e5;
+    const frac = (x, y) => [round(Math.min(1, Math.max(0, (sx + x) / vw))), round(Math.min(1, Math.max(0, (sy + y) / vh)))];
+    const [bx0, by0] = frac(cut.box[0], cut.box[1]);
+    const [bx1, by1] = frac(cut.box[2], cut.box[3]);
+    const feet = frac(cut.feet[0], cut.feet[1]);
+    const freeze = doc.freezes.find((f) => f.atFrame === at.freeze);
+    const from = Math.round(at.freezeStart * 1000) / 1000;
+    const to = Math.round((at.freezeStart + (freeze?.seconds || 0)) * 1000) / 1000;
+    const item = { ...newItem("player", [feet], { from, to: Math.max(to, from + 0.04), style: toolStyle.player }),
+      cut: { id: payload.id, box: [bx0, by0, bx1, by1], at: feet } };
+    doc.add(item);
+    setTool("select");
+    select(item.id);
+    trackStatus("Player lifted. Move the playhead to when they should arrive, then drag them to where they should have been.");
+  } catch (error) {
+    trackStatus(`Could not cut this player out: ${error.message}`, true);
+  } finally {
+    cutting = false;
+  }
+};
+const cutFromBox = (start, end) => {
+  const [x0, x1] = [Math.min(start[0], end[0]), Math.max(start[0], end[0])];
+  const [y0, y1] = [Math.min(start[1], end[1]), Math.max(start[1], end[1])];
+  if ((x1 - x0) * canvas.width < 6 || (y1 - y0) * canvas.height < 10) {
+    trackStatus("Drag a box around the whole player, head to boots.", true);
+    return;
+  }
+  cutPlayer([(x0 + x1) / 2, y1, x1 - x0, y1 - y0]);
+};
+
 const followFromBox = (start, end) => {
   const [x0, x1] = [Math.min(start[0], end[0]), Math.max(start[0], end[0])];
   const [y0, y1] = [Math.min(start[1], end[1]), Math.max(start[1], end[1])];
@@ -3087,6 +3205,14 @@ canvas.addEventListener("pointerdown", (event) => {
         gesture = { type: "marquee", start: clampPoint(at), end: clampPoint(at), keep: addsToSelection(event) ? chosen.slice() : [] };
       }
     }
+  } else if (tool === "player") {
+    // Move player (O3): on a freeze of the video, click a followed player or drag a box round one.
+    if (boardNow()) { trackStatus("Move player works on a freeze of the video, not on a board.", true); return; }
+    if (source().freeze === null) { trackStatus("Insert a freeze first (under Add at this frame); players are moved on a freeze.", true); return; }
+    const followed = playerAt(clampPoint(at));
+    const there = followed && boxAt(followed, frameNow());
+    if (there) { cutPlayer(there.box); return; }
+    gesture = { type: "box", start: clampPoint(at), end: clampPoint(at), cut: true };
   } else if (tool === "follow") {
     if (boardNow()) { trackStatus("Follow players on the clip itself; a board has no video.", true); return; }
     gesture = { type: "box", start: clampPoint(at), end: clampPoint(at) };
@@ -3246,7 +3372,8 @@ const endGesture = () => {
   } else if (current.type === "group") {
     if (current.moved) moveGroup(current);
   } else if (current.type === "box") {
-    followFromBox(current.start, current.end);
+    if (current.cut) cutFromBox(current.start, current.end);
+    else followFromBox(current.start, current.end);
   } else if (current.type === "resize") {
     const same = current.box.every((value, i) => Math.abs(value - current.base[i]) < 1e-4);
     if (!same) {
@@ -3386,7 +3513,7 @@ canvas.addEventListener("dblclick", (event) => {
 // ---------------------------------------------------------------------------
 // Keyboard
 // ---------------------------------------------------------------------------
-const TOOL_KEYS = { v: "select", r: "ring", s: "spotlight", i: "vignette", e: "magnifier", a: "arrow", l: "line", f: "freehand", t: "text", z: "zone", p: "follow", k: "token", g: "shape", o: "offside", m: "measure", n: "minimap" };
+const TOOL_KEYS = { v: "select", r: "ring", s: "spotlight", i: "vignette", e: "magnifier", a: "arrow", l: "line", f: "freehand", t: "text", z: "zone", p: "follow", k: "token", u: "player", g: "shape", o: "offside", m: "measure", n: "minimap" };
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") setMenu(false);
   if (!clip) return;
@@ -3554,6 +3681,7 @@ const exportVideo = async () => {
 const drawOverlays = async (record, value, session, run, report) => {
     const { id, frames, width, height } = session;
     await picturesReady((value.freezes || []).flatMap((freeze) => (freeze.background?.kind === "picture" ? [freeze.background.id] : [])));
+    await cutoutsReady(value.items);
     const exportPitch = clipPitchTrack(value, record.width / record.height); // flat drawings, as on screen
     const sheet = document.createElement("canvas");
     sheet.width = width;

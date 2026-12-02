@@ -384,7 +384,7 @@ class SharedUiTests(unittest.TestCase):
         rail = section('<div class="annotate-tools"', '<div class="annotate-centre">')
         self.assertEqual(re.findall(r'data-tool="([a-z]+)"', rail), ["arrow", "line", "freehand", "zone", "spotlight", "vignette", "magnifier", "offside", "measure", "minimap", "text"])
         self.assertEqual(re.findall(r'data-tool="([a-z]+)"', section('<div class="annotate-bar">', "</div>\n    <p")), ["select"])
-        self.assertEqual(re.findall(r'data-tool="([a-z]+)"', section('<section class="annotate-player-tools"', "</section>")), ["ring", "follow", "token"])
+        self.assertEqual(re.findall(r'data-tool="([a-z]+)"', section('<section class="annotate-player-tools"', "</section>")), ["ring", "follow", "token", "player"])
 
     def test_annotate_says_where_to_start_and_what_each_control_does(self):
         # User request 2026-11-17: headed tool groups, plain labels, a start guide and a bigger video.
@@ -400,7 +400,7 @@ class SharedUiTests(unittest.TestCase):
         self.assertIn("data-board ", side)
         self.assertIn("data-pitch ", side)
         self.assertIn("data-picture ", side)
-        self.assertEqual(side.count("<small>"), 7)  # every player and insert button says what it does (P1 adds Mark the pitch, I1 Insert picture)
+        self.assertEqual(side.count("<small>"), 8)  # every player and insert button says what it does (P1 adds Mark the pitch, I1 Insert picture, O3 Move player)
         transport = html[html.index('<div class="annotate-transport"'):html.index("</div>", html.index('<div class="annotate-transport"'))]
         self.assertNotIn("data-freeze", transport)  # it overflowed the transport row
         # Vague tracking labels are gone; the buttons name their action.
