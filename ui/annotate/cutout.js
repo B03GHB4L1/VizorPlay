@@ -11,6 +11,7 @@
 // the patch is not a smooth smear. Pure and framework-free; the editor feeds it pixels cut from the video.
 
 import { isGrass, playerBlob } from "./fit.js";
+import { findShadow } from "./shadow.js";
 
 const EDGE = 1; // the player's outline is grown by this many pixels for the blurred edge of the video
 const HOLE = 3; // the gap to fill reaches this far past the player: compression rings round their outline
@@ -130,7 +131,17 @@ export const cutOut = (image, rect, edges = {}, hues = null, cuts = []) => {
   if (!blob) return { reason: why.reason || "no player found" };
   const { data, width, height } = image;
   const body = grow(blob.member, width, height, EDGE);
-  const hole = grow(body, width, height, HOLE);
+  let hole = grow(body, width, height, HOLE);
+  // The shadow they cast on the grass is part of the spot too: it is filled with lit grass, not left behind.
+  let bodyHeight = 0;
+  for (let y = 0, top = -1; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) if (body[y * width + x]) { if (top < 0) top = y; bodyHeight = y - top + 1; break; }
+  }
+  const shadow = findShadow(image, body, (r, g, b) => isGrass(r, g, b, blob.hue), Math.max(6, Math.round(bodyHeight * 0.5)));
+  if (shadow) {
+    const wide = grow(shadow.mask, width, height, 2);
+    hole = hole.map((v, i) => (v || wide[i] ? 1 : 0));
+  }
   let [x0, y0, x1, y1] = [width, height, -1, -1];
   let feetY = -1;
   let feetSum = 0;

@@ -554,9 +554,12 @@ How it is made:
   another player touches them, the next drag draws a divider where the two
   meet and the cut is tried again (more dividers if still joined; Esc gives up).
   Nothing crosses a divider. Hand-adjusting the outline itself is still missing.
+- **Shadow (done, `ui/annotate/shadow.js`):** grass clearly darker than the
+  pitch round the player (judged on a 5x5 average, 42-80% of the surrounding
+  brightness) and joined to their body is added to the gap, so the patch is lit
+  grass. It is not carried to the new spot. Not checked on real footage yet.
 - **Still missing from O3:** widening or tightening the outline by hand when
-  it is refused or wrong; the player's shadow stays in the patch (shadow
-  reads as grass).
+  it is refused or wrong; moving the shadow along with the player.
 
 ---
 

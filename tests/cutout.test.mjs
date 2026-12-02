@@ -218,3 +218,37 @@ test("a divider that does not separate anything changes nothing, and a slanted o
   const slanted = cutOut(two, [44, 32, 72, 92], {}, null, [[69, 28, 64, 92]]);
   assert.ok(!slanted.reason, slanted.reason && cutReason(slanted.reason));
 });
+
+test("the shadow a player casts is cleared from the patch, lit grass in its place", () => {
+  const image = picture(130, 120);
+  player(image, 50, 40);
+  const dark = (x, y, w, h) => {
+    for (let yy = y; yy < y + h; yy += 1) {
+      for (let xx = x; xx < x + w; xx += 1) {
+        const i = (yy * 130 + xx) * 4;
+        for (let c = 0; c < 3; c += 1) image.data[i + c] = Math.round(image.data[i + c] * 0.65);
+      }
+    }
+  };
+  dark(63, 80, 24, 8); // a shadow running out from their boots
+  const cut = cutOut(image, [42, 32, 74, 92]);
+  assert.ok(!cut.reason, cut.reason);
+  const [x0, y0, x1, y1] = cut.box;
+  assert.ok(x1 >= 87 && y1 >= 88, `the cut reaches the shadow (${cut.box})`);
+  const patch = (x, y) => pixel(cut.patch.data, cut.patch.width, x - x0, y - y0);
+  for (const [x, y] of [[70, 84], [80, 84], [84, 82]]) {
+    const [, g, , a] = patch(x, y);
+    assert.ok(a >= 170 && g >= 125, `shadow pixel ${x},${y} is lit grass in the patch (g ${g}, alpha ${a})`);
+  }
+});
+
+test("a darker stripe of pitch that is not joined to the player is left alone", () => {
+  const image = picture(130, 120);
+  player(image, 50, 40);
+  for (let y = 100; y < 112; y += 1) for (let x = 20; x < 110; x += 1) {
+    const i = (y * 130 + x) * 4;
+    for (let c = 0; c < 3; c += 1) image.data[i + c] = Math.round(image.data[i + c] * 0.7);
+  }
+  const cut = cutOut(image, [42, 32, 74, 92]);
+  assert.ok(cut.box[3] < 100, `the stripe is not taken for a shadow (${cut.box})`);
+});
