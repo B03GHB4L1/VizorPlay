@@ -14,7 +14,7 @@ import { flatAngle, isFlat, PITCH_KINDS, placeFlat, projectItems, rebasedTextSiz
 import { clipPitchTrack, keyAt, pitchKeys, withCamera, withKey, withoutKey } from "./annotate/camera.js";
 import { minimapPlayers, motionOf, pitchPositions, speedAt } from "./annotate/motion.js";
 import { drawSpeedChart, SPEED_PAPER } from "./annotate/speedchart.js";
-import { fitBox } from "./annotate/fit.js";
+import { fitBox, pitchHues } from "./annotate/fit.js";
 import { cutOut, cutReason } from "./annotate/cutout.js";
 import { editorUrl, showLibrary } from "./annotate/library.js";
 import { cardName, clipSeconds, drawTextCard, entryAt, showSequence } from "./annotate/sequence.js";
@@ -1677,6 +1677,17 @@ async function cancelTracking(trackId, quiet = false) {
 // A box fitted to the player inside `box` ([footX, footY, w, h] fractions of the frame) on the frame on screen,
 // or null when their outline cannot be told from what is round them (annotate/fit.js).
 const fitCut = document.createElement("canvas");
+// The pitch's colours over the whole frame (sun and shade can each be most of a small piece of it), read small.
+const frameHues = () => {
+  const small = Object.assign(document.createElement("canvas"), { width: 192, height: 108 });
+  try {
+    const ctx = small.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(video, 0, 0, small.width, small.height);
+    return pitchHues(ctx.getImageData(0, 0, small.width, small.height).data);
+  } catch {
+    return null; // the picture cannot be read back: each piece reads its own
+  }
+};
 const fitPlayerBox = (box) => {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
@@ -1699,7 +1710,7 @@ const fitPlayerBox = (box) => {
     return null; // the picture cannot be read back
   }
   const rect = [(x0 - sx) * scale, (y0 - sy) * scale, (x1 - sx) * scale, (y1 - sy) * scale];
-  const found = fitBox(image, rect, { left: sx === 0, right: ex === vw, top: sy === 0, bottom: ey === vh });
+  const found = fitBox(image, rect, { left: sx === 0, right: ex === vw, top: sy === 0, bottom: ey === vh }, {}, frameHues());
   if (!found) return null;
   const [a0, b0, a1, b1] = [sx + found[0] / scale, sy + found[1] / scale, sx + found[2] / scale, sy + found[3] / scale];
   return [(a0 + a1) / 2 / vw, b1 / vh, (a1 - a0) / vw, (b1 - b0) / vh].map((value) => Math.round(value * 1e5) / 1e5);
@@ -1805,7 +1816,7 @@ const cutPlayer = async (box) => {
     return;
   }
   const rect = [x0 - sx, y0 - sy, x1 - sx, y1 - sy];
-  const cut = cutOut(image, rect, { left: sx === 0, right: ex === vw, top: sy === 0, bottom: ey === vh });
+  const cut = cutOut(image, rect, { left: sx === 0, right: ex === vw, top: sy === 0, bottom: ey === vh }, frameHues());
   if (cut.reason) { trackStatus(`Could not cut this player out: ${cutReason(cut.reason)}`, true); return; }
   // One picture, two halves: the grass patch on the left, the player on the right (app/telestration/cutouts.py).
   const { width, height } = cut.player;

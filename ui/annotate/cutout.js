@@ -124,9 +124,9 @@ export const fillHole = (data, hole, width, height, hue = undefined) => {
  * `patch` the grass that covers the old spot (see-through away from it), each {data, width, height}.
  * Or {reason} when the player cannot be cut cleanly.
  */
-export const cutOut = (image, rect, edges = {}) => {
+export const cutOut = (image, rect, edges = {}, hues = null) => {
   const why = {};
-  const blob = playerBlob(image, rect, edges, why);
+  const blob = playerBlob(image, rect, edges, why, hues);
   if (!blob) return { reason: why.reason || "no player found" };
   const { data, width, height } = image;
   const body = grow(blob.member, width, height, EDGE);
@@ -178,6 +178,7 @@ export const cutOut = (image, rect, edges = {}) => {
 export const cutReason = (reason = "") => {
   if (/^shape/.test(reason)) return "Another player or a pitch line is touching them, so the outline is not clean.";
   if (/^thin/.test(reason)) return "A pitch line runs into them, so the outline is not clean.";
+  if (/runs past the box/.test(reason)) return "Another player is touching them above or below, so the outline is not clean.";
   if (/runs on past|bigger than the box/.test(reason)) return "They run into the background or the crowd; draw the box tighter round them.";
   if (/not on the pitch|no pitch colour/.test(reason)) return "There is not enough grass round them to tell them apart.";
   if (/too small/.test(reason)) return "The player is too small to cut out; draw a bigger box round them.";

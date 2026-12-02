@@ -97,3 +97,96 @@ test("a box on bare grass finds no player", () => {
   assert.ok(cut.reason);
   assert.match(cutReason(cut.reason), /one player|too small/);
 });
+
+// Players on pitch lines (asked 2026-12-02): the line is taken out of the player, not the player refused.
+const line = (image, y0, y1, thickness = 3, colour = [235, 235, 235]) => {
+  // A straight line from (0, y0) to (width, y1).
+  for (let x = 0; x < image.width; x += 1) {
+    const y = Math.round(y0 + ((y1 - y0) * x) / image.width);
+    for (let k = 0; k < thickness; k += 1) image.rect(x, y + k, 1, 1, colour);
+  }
+};
+const opaque = (cut, x, y) => pixel(cut.player.data, cut.player.width, x - cut.box[0], y - cut.box[1])[3];
+
+test("a player standing on a line is cut out without the line", () => {
+  const image = picture(140, 120);
+  line(image, 82, 82);
+  player(image, 60, 40); // socks end at y = 84, on the line
+  const cut = cutOut(image, [52, 32, 84, 92]);
+  assert.ok(!cut.reason, cut.reason);
+  assert.equal(opaque(cut, 66, 60), 255); // shirt
+  assert.ok(opaque(cut, 64, 78) >= 128, "the sock is kept"); // its edge is softened
+  // The line beside them is not part of the player, and goes on straight through the patch.
+  const [x0, , x1] = cut.box;
+  assert.ok(x0 >= 50 && x1 <= 90, `box ${cut.box} stops at the player, not along the line`);
+  const patch = (x, y) => pixel(cut.patch.data, cut.patch.width, x - cut.box[0], y - cut.box[1]);
+  const [r, g, b] = patch(68, 83);
+  assert.ok(r > 170 && g > 170 && b > 170, `the line carries on under where they stood: ${[r, g, b]}`);
+});
+
+test("a white-shirted player a line runs through keeps all of their shirt", () => {
+  const image = picture(140, 120);
+  player(image, 60, 40, [238, 238, 238]); // white shirt, y 48 to 61
+  line(image, 53, 53, 3, [232, 232, 232]); // across the shirt
+  const cut = cutOut(image, [52, 32, 84, 92]);
+  assert.ok(!cut.reason, cut.reason);
+  for (let x = 62; x < 74; x += 1) assert.equal(opaque(cut, x, 54), 255, `shirt at ${x},54 is kept`);
+  assert.equal(opaque(cut, 66, 70), 255); // shorts: the legs were not split off
+  assert.ok(cut.box[0] >= 48 && cut.box[2] <= 92, `box ${cut.box} stops at the player`);
+});
+
+test("a slanted line under a player is taken out too", () => {
+  const image = picture(140, 120);
+  line(image, 70, 95);
+  player(image, 60, 38);
+  const cut = cutOut(image, [52, 30, 84, 90]);
+  assert.ok(!cut.reason, cut.reason);
+  assert.ok(cut.box[0] >= 48 && cut.box[2] <= 92, `box ${cut.box} stops at the player`);
+});
+
+test("two players touching on a line are still refused", () => {
+  const image = picture(140, 120);
+  line(image, 82, 82);
+  player(image, 50, 40);
+  player(image, 64, 42, [200, 30, 30]);
+  assert.ok(cutOut(image, [44, 32, 76, 92]).reason);
+});
+
+// From the halfway line of a real broadcast (2026-12-02): half the pitch in sun, half in shade.
+const sunAndShade = (width, height, sunTo) => {
+  const image = picture(width, height);
+  let seed = 11;
+  const noise = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % 20; };
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const n = noise();
+      // Sunlit grass is yellow-green; the shade, which covers most of the frame, is a darker blue-green.
+      const colour = y < sunTo ? [150 + n, 190 + n, 95 + (n >> 1)] : [40 + (n >> 1), 68 + n, 48 + (n >> 1)];
+      image.data.set([...colour, 255], (y * width + x) * 4);
+    }
+  }
+  return image;
+};
+const column = (image, x, thickness = 3, colour = [200, 215, 190]) => {
+  for (let y = 0; y < image.height; y += 1) for (let k = 0; k < thickness; k += 1) image.rect(x + k, y, 1, 1, colour);
+};
+
+test("a player in the sun on a line, with most of the pitch in shade, is cut out", () => {
+  const image = sunAndShade(160, 200, 90);
+  column(image, 64);
+  player(image, 62, 30); // stands on the line, all of them in the sun
+  const cut = cutOut(image, [52, 20, 88, 82]);
+  assert.ok(!cut.reason, cut.reason && cutReason(cut.reason));
+  assert.equal(opaque(cut, 70, 40), 255); // shirt
+  assert.ok(cut.box[3] <= 82, `box ${cut.box} stays out of the shade`);
+});
+
+test("a box that would run on into the next player down is refused, not stretched", () => {
+  const image = picture(140, 160);
+  player(image, 60, 30);
+  player(image, 61, 74, [200, 30, 30]); // their head just under the first player's boots
+  image.rect(66, 73, 4, 2, [240, 240, 240]); // a boot on the head: the two are joined
+  const cut = cutOut(image, [54, 24, 82, 80]);
+  assert.ok(cut.reason, `refused, not ${cut.box}`);
+  assert.match(cutReason(cut.reason), /touching/);
+});

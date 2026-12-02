@@ -543,10 +543,17 @@ How it is made:
   the box corrects the tracking. Deleting the player deletes what follows
   them (undo brings it back). Older clips get a Followed player per tracked
   player when opened.
+- **Players on pitch lines (2026-12-02):** a long, straight, pale strip that
+  runs on past the box is taken out of the player as line (`ui/annotate/lines.js`);
+  where the player is on both sides of it (a white shirt, a leg across it) it is
+  kept. The grass is read in sun and shade at once (two colours and the blend
+  between them, from the whole frame), and a player that runs on far past the
+  box into the next one is refused, not stretched. Also used by the tracking
+  box fit.
 - **Still missing from O3:** widening or tightening the outline by hand when
-  it is refused or wrong; players standing on a pitch line are refused (the
-  line joins them to the rest of the pitch); the player's shadow stays in the
-  patch (shadow reads as grass).
+  it is refused or wrong; two players who overlap on screen are still refused
+  (no way yet to split them); the player's shadow stays in the patch (shadow
+  reads as grass).
 
 ---
 
