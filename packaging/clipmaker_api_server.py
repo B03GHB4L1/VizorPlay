@@ -3581,15 +3581,16 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                                {"job": job} if job else {"error": "Unknown preparation"})
                 return
             if path == "/api/files/convert":
-                # The player froze or stalled on a video it was given directly: from now on it plays converted (HLS).
-                found = re.fullmatch(r"/api/media/([0-9a-f]{32})", urlparse(str(body.get("url") or "")).path)  # the player reports its absolute address
+                # The player froze or stalled on a video: from now on it plays in the safest form (HLS pieces of a
+                # converted picture). Answers {changed: false} when it already was, so the page keeps waiting.
+                found = re.fullmatch(r"/api/(?:media|hls)/([0-9a-f]{32})(?:/.*)?", urlparse(str(body.get("url") or "")).path)  # the player reports its absolute address
                 selected = self.media_files.get(found.group(1)) if found else None
                 if selected is None or not selected.is_file():
                     raise ValueError("That video is no longer available. Open it again.")
-                self.server.playback.mark_unsafe(selected)  # type: ignore[attr-defined]
+                changed = self.server.playback.escalate(selected)  # type: ignore[attr-defined]
                 token = uuid.uuid4().hex
                 self.media_files[token] = selected
-                self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected)})
+                self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected), "changed": changed})
                 return
             if path == "/api/files/reopen":
                 match = self.store.get(str(body.get("match_id") or "").strip())

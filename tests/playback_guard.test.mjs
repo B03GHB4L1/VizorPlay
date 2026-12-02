@@ -54,3 +54,12 @@ test("the waiting note says what is happening and reassures when it is slow", ()
   assert.match(progressText(true, 20000).title, /Still working/);
   assert.match(progressText(true, 20000).detail, /Nothing is wrong/);
 });
+
+test("a converted video is given three times the patience before escalating", () => {
+  const waiting = { ...playing, hls: true, pictureDelta: 0 };
+  assert.equal(run(Array(11).fill(waiting)), false);
+  assert.equal(run(Array(12).fill(waiting)), true);
+  const slowSeek = { ...playing, hls: true, seeking: true };
+  assert.equal(run(Array(23).fill(slowSeek)), false);
+  assert.equal(run(Array(24).fill(slowSeek)), true);
+});

@@ -9,6 +9,9 @@ const CHECK_MS = 1000;
 const FROZEN_PICTURE = 4;   // seconds of "playing" with no new picture
 const STUCK_CLOCK = 6;      // seconds of "playing" with a clock that does not move
 const SEEK_NEVER_ENDS = 8;  // seconds spent seeking
+// A video converted as it plays (HLS) legitimately waits for its next piece, up to 45 s on the engine's side,
+// so it gets more patience before the safest form is tried.
+const HLS_PATIENCE = 3;
 
 const pictures = (video, counted) => {
   if (counted !== null) return counted;
@@ -25,11 +28,14 @@ export const judge = (state, sample) => {
   const playing = !sample.seeking && sample.ready;
   next.frozen = playing && sample.pictureDelta === 0 ? state.frozen + 1 : 0;
   next.stuck = playing && sample.clockDelta < 0.2 ? state.stuck + 1 : 0;
-  const stalled = next.seeking >= SEEK_NEVER_ENDS || next.frozen >= FROZEN_PICTURE || next.stuck >= STUCK_CLOCK;
+  const patience = sample.hls ? HLS_PATIENCE : 1;
+  const stalled = next.seeking >= SEEK_NEVER_ENDS * patience || next.frozen >= FROZEN_PICTURE * patience
+    || next.stuck >= STUCK_CLOCK * patience;
   return { state: next, stalled };
 };
 
-/** Watch `video`. `onStall(url)` runs at most once per url, and only for files served directly (/api/media/). */
+/** Watch `video`. `onStall(url)` runs at most once per url, for files played as they are (/api/media/) and for
+ *  files converted as they play (/api/hls/): the engine then picks the next safer form. */
 export const watchStalls = (video, onStall) => {
   const handled = new Set();
   let state = { frozen: 0, stuck: 0, seeking: 0 };
@@ -49,10 +55,12 @@ export const watchStalls = (video, onStall) => {
       lastPictures = null;
     }
     const total = pictures(video, tracking ? counted : null);
-    const direct = /\/api\/media\/[0-9a-f]{32}/.test(src);
-    const skip = !direct || handled.has(src) || video.paused || video.ended || document.hidden || !video.src;
+    const hls = /\/api\/hls\/[0-9a-f]{32}/.test(src);
+    const known = hls || /\/api\/media\/[0-9a-f]{32}/.test(src);
+    const skip = !known || handled.has(src) || video.paused || video.ended || document.hidden || !video.src;
     const sample = {
       skip,
+      hls,
       seeking: video.seeking,
       ready: video.readyState >= 2,
       // Unknown picture counters never count as frozen.

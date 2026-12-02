@@ -547,6 +547,7 @@ class SharedApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(Path(result["file"]["path"]).samefile(video_path))
         self.assertTrue(self.server.playback.is_unsafe(video_path))
+        self.assertIn("changed", result)
         with self.assertRaises(HTTPError) as refused:
             self.request("/api/files/convert", method="POST", payload={"url": "/api/media/" + "0" * 32})
         self.assertEqual(refused.exception.code, 400)

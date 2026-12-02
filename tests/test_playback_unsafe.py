@@ -30,6 +30,15 @@ class UnsafeVideoTests(unittest.TestCase):
             self.assertEqual(manager.plan(self.video)[1], "transcode")
             self.assertEqual(manager.url("a" * 32, self.video), f"/api/hls/{'a' * 32}/index.m3u8")
 
+    def test_a_remuxed_video_escalates_once_to_the_safest_form(self):
+        remuxable = {**DIRECT, "format": "matroska,webm"}
+        manager = self.manager()
+        with patch.object(playback, "probe", return_value=remuxable):
+            self.assertEqual(manager.plan(self.video)[1], "remux")  # an MKV renamed .mp4 is still Matroska inside
+            self.assertTrue(manager.escalate(self.video))
+            self.assertEqual(manager.plan(self.video)[1], "transcode")
+            self.assertFalse(manager.escalate(self.video))  # already the safest: asking again cannot loop
+
     def test_the_decision_is_remembered_across_runs(self):
         self.manager().mark_unsafe(self.video)
         with patch.object(playback, "probe", return_value=DIRECT):

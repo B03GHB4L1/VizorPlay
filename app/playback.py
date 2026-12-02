@@ -725,6 +725,18 @@ class Playback:
         except OSError:
             pass  # still converted for this run
 
+    def escalate(self, path: Path) -> bool:
+        """The player stalled on this video: switch it to the safest form. False when it already is in that form
+        (converted picture in classic HLS pieces), so asking again changes nothing and cannot loop."""
+        try:
+            _, tier = self.plan(path)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            tier = "direct"
+        if tier == "transcode":
+            return False
+        self.mark_unsafe(path)
+        return True
+
     def is_unsafe(self, path: Path) -> bool:
         key, signature = self._key(path)
         with self.lock:

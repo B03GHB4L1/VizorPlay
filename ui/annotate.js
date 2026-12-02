@@ -4138,7 +4138,12 @@ const convertStalled = async (element, url) => {
   const message = playerNote.get(element);
   message.say("Converting this clip", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
   try {
-    const { file } = await projectRequest("/api/files/convert", { url });
+    const { file, changed } = await projectRequest("/api/files/convert", { url });
+    if (!changed) { // already in the safest form: nothing more to try, so keep waiting for it
+      message.clear();
+      if (wasPlaying) play();
+      return;
+    }
     if (file.playback !== "hls") throw new Error("This clip froze in the player and cannot be converted on this computer.");
     for (const [id, opened] of clipCache) if (opened.url === url) clipCache.set(id, { ...opened, url: file.url });
     await loadInto(element, file.url);
