@@ -136,6 +136,36 @@ export const flaggedRuns = (track, state) => {
 };
 
 /** The document without tracks no drawing uses any more. */
+/**
+ * Each followed player as its own "follow" drawing (their tracking box), so following never hangs on a ring.
+ * Clips saved before that get one per player, shown while the drawings on them show. `newId` makes drawing ids.
+ */
+export const withFollowItems = (doc, newId) => {
+  const have = new Set(doc.items.filter((item) => item.kind === "follow").flatMap((item) => [...linkedTracks(item)]));
+  const added = (doc.tracks || []).filter((track) => !have.has(track.id)).flatMap((track) => {
+    const using = doc.items.filter((item) => linkedTracks(item).has(track.id));
+    if (!using.length) return [];
+    return [{ id: newId(), kind: "follow", points: [{ track: track.id, dx: 0, dy: 0 }], style: {},
+      show: { from: Math.min(...using.map((item) => item.show.from)), to: Math.max(...using.map((item) => item.show.to)), animate: "none" } }];
+  });
+  return added.length ? { ...doc, items: [...added, ...doc.items] } : doc;
+};
+
+/** The drawings to delete with `ids`: deleting a followed player deletes what follows them too. */
+export const withAttached = (doc, ids) => {
+  const gone = new Set(ids);
+  const players = new Set(doc.items.filter((item) => gone.has(item.id) && item.kind === "follow").flatMap((item) => [...linkedTracks(item)]));
+  doc.items.forEach((item) => { if ([...linkedTracks(item)].some((id) => players.has(id))) gone.add(item.id); });
+  return gone;
+};
+
+/** The drawing (placed as `placed` on `frame`) fixed to follow `track` from where it is now: every point keeps its
+ *  place beside the player; a vignette or magnifier sits over their body and grows with them. */
+export const attachTo = (item, placed, track, frame) => ({
+  ...item,
+  points: BODY_KINDS.has(item.kind) ? [linkTo(track, placed.points[0], frame, "body")] : placed.points.map((point) => linkTo(track, point, frame)),
+});
+
 export const pruneTracks = (doc) => {
   const used = new Set(doc.items.flatMap((item) => [...linkedTracks(item)]));
   const tracks = (doc.tracks || []).filter((track) => used.has(track.id));

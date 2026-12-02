@@ -45,6 +45,8 @@ export const DEFAULT_STYLE = {
   // O3: a player lifted off a freeze. `stroke` is the glow under their feet, `fillOpacity` how strong it is (0: none),
   // `size` the name label's height.
   player: { stroke: "#2fe0c4", fillOpacity: 0.7, size: 26 },
+  // A followed player: their tracking box, shown in the editor only; what viewers see is drawings linked to them.
+  follow: {},
 };
 
 /**
@@ -397,6 +399,7 @@ const drawBoxVignette = (ctx, cx, cy, x, y, soft, style, w, h) => {
 
 /** `source` (a video or canvas the size of the frame) lets a magnifier show the picture under it; without it, only its rim. */
 export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
+  if (item.kind === "follow") return; // a tracking box: the editor draws it, the export never does
   if (state.alpha <= 0.001 || state.scale <= 0.001 || state.draw <= 0) return;
   const scale = scaleFor(h);
   const style = styleOf(item);
@@ -916,6 +919,11 @@ export const hitTest = (item, x, y, w, h, tolerance = 6, measure) => {
       const [x0, y0, x1, y1] = playerBox(item);
       return x >= x0 * w - tolerance && x <= x1 * w + tolerance && y >= y0 * h - tolerance && y <= y1 * h + tolerance;
     }
+    case "follow": { // `box` [footX, footY, w, h] is added by the editor for the frame shown
+      if (!item.box) return false;
+      const [fx, fy, bw, bh] = item.box;
+      return x >= (fx - bw / 2) * w - tolerance && x <= (fx + bw / 2) * w + tolerance && y >= (fy - bh) * h - tolerance && y <= fy * h + tolerance;
+    }
     case "text": {
       const { box, rect, turn } = textShape(item, w, h, measure);
       const flat = flatTextMatrix(item, w, h, box);
@@ -938,15 +946,17 @@ export const hitTest = (item, x, y, w, h, tolerance = 6, measure) => {
 
 /** The top-most item visible at `time` under (x, y), or null. Later items draw on top. */
 export const itemAt = (items, x, y, w, h, time, measure) => {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (visibleAt(items[index], time) && hitTest(items[index], x, y, w, h, 6, measure)) return items[index];
+  // A followed player's box is under every drawing: a ring at their feet is picked before the box round them.
+  const ordered = [...items.filter((item) => item.kind === "follow"), ...items.filter((item) => item.kind !== "follow")];
+  for (let index = ordered.length - 1; index >= 0; index -= 1) {
+    if (visibleAt(ordered[index], time) && hitTest(ordered[index], x, y, w, h, 6, measure)) return ordered[index];
   }
   return null;
 };
 
 /** Drag handles for a selected item: [{index, point}] in fractions; index "r" resizes a ring or spotlight. */
 export const handlesFor = (item, aspect = 16 / 9) => {
-  if (item.kind === "freehand" || item.kind === "token" || item.kind === "player") return []; // tokens and moved players move whole
+  if (["freehand", "token", "player", "follow"].includes(item.kind)) return []; // these move whole (a box has its own corners)
   const handles = item.points.map((point, index) => ({ index, point }));
   if (item.kind === "shape" && item.points.every(Array.isArray)) handles.push({ index: "rot", point: rotationHandle(item, aspect) });
   if (item.kind === "text" && Array.isArray(item.points[0]) && !item.projected?.text) handles.push({ index: "rot", point: textTurnHandle(item, aspect) });

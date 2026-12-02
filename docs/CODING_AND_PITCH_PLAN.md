@@ -533,6 +533,16 @@ How it is made:
   takes its own); any marker that glides can move **along the drag** (a route
   drawn by hand, stored with its move) instead of a straight line, and its
   trail can be turned off.
+- **Following without a ring (asked 2026-12-02):** a followed player is now
+  their own drawing, "Followed player", shown as a tracking box with their
+  name in the editor and never in the export. Follow adds no ring; the Ring
+  tool moved to Draw. Rings, text, arrows, lines, freehand, zones and shapes
+  follow a player by being dropped on their feet (larger green dots) or by
+  picking them under Follow in the drawing's settings, keeping their place
+  beside them. Dragging such a drawing moves it beside the player; dragging
+  the box corrects the tracking. Deleting the player deletes what follows
+  them (undo brings it back). Older clips get a Followed player per tracked
+  player when opened.
 - **Still missing from O3:** widening or tightening the outline by hand when
   it is refused or wrong; players standing on a pitch line are refused (the
   line joins them to the rest of the pitch); the player's shadow stays in the

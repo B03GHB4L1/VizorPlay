@@ -17,7 +17,7 @@ from typing import Any
 from . import parts as cuts
 
 VERSION = 1
-KINDS = {"ring", "spotlight", "arrow", "line", "freehand", "text", "zone", "token", "shape", "offside", "measure", "minimap", "vignette", "magnifier", "player"}
+KINDS = {"ring", "spotlight", "arrow", "line", "freehand", "text", "zone", "token", "shape", "offside", "measure", "minimap", "vignette", "magnifier", "player", "follow"}
 SHAPES = {"rect", "ellipse", "triangle", "diamond", "pentagon", "hexagon", "star"}  # the Shape tool's shapes
 ANIMATIONS = {"none", "fade", "draw", "grow", "slide", "pop"}  # how a drawing comes in
 EXIT_ANIMATIONS = {"none", "fade", "shrink", "slide"}
@@ -31,9 +31,9 @@ OFFSET = 1.0  # a linked point may sit up to a frame's width or height from its 
 FREEZE_SECONDS = (0.04, 60.0)
 MAX_ITEMS = 300
 MAX_POINTS = {"ring": 1, "spotlight": 1, "arrow": 2, "line": 2, "freehand": 2000, "text": 1, "zone": 40, "token": 1, "shape": 2,
-              "offside": 1, "measure": 2, "minimap": 1, "vignette": 1, "magnifier": 1, "player": 1}
+              "offside": 1, "measure": 2, "minimap": 1, "vignette": 1, "magnifier": 1, "player": 1, "follow": 1}
 MIN_POINTS = {"ring": 1, "spotlight": 1, "arrow": 2, "line": 2, "freehand": 2, "text": 1, "zone": 3, "token": 1, "shape": 2,
-              "offside": 1, "measure": 2, "minimap": 1, "vignette": 1, "magnifier": 1, "player": 1}
+              "offside": 1, "measure": 2, "minimap": 1, "vignette": 1, "magnifier": 1, "player": 1, "follow": 1}
 # Tactical boards (M7): a freeze can show a pitch instead of the held frame.
 BOARD_VIEWS = {"full", "left", "right", "blank"}
 BOARD_THEMES = {"grass", "light"}
@@ -489,6 +489,14 @@ def _item(value: Any, limit: float, tracks: set[str], boards: set[int], frames: 
         clean["cut"] = _cut(value.get("cut"))
     elif "cut" in value:
         raise ValueError(f"A {kind} has no cut-out.")
+    if kind == "follow":
+        # A followed player: their tracking box, shown in the editor only. Drawings that follow them link to the
+        # same track; the box itself is never drawn in an export.
+        point = clean["points"][0]
+        if not isinstance(point, dict) or "on" in point or point["dx"] or point["dy"]:
+            raise ValueError("A followed player is their own tracking box, on their feet.")
+        if "on" in value:
+            raise ValueError("Players are followed on the video, not on a board.")
     if "on" in value:
         # Drawn on a board: shown only on it, and fixed in place (no player on a board to follow).
         board = value["on"]

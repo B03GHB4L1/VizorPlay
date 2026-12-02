@@ -80,6 +80,32 @@ class MovedPlayerDocumentTests(unittest.TestCase):
                 duration=2, frames=50)
 
 
+class FollowedPlayerTests(unittest.TestCase):
+    """A followed player is their own tracking box (never exported), on their feet, on the video."""
+
+    def setUp(self):
+        self.track = {"id": "t1", "keyframes": {"0": [0.5, 0.6, 0.04, 0.12]}, "from": 0, "boxes": []}
+
+    def doc(self, *items, **extra):
+        return annotations.clean_document({"version": 1, "items": list(items), "tracks": [self.track], **extra}, duration=2, frames=50)
+
+    def follow(self, **overrides):
+        item = {"id": "f1", "kind": "follow", "points": [{"track": "t1", "dx": 0, "dy": 0}], "style": {}, "show": {"from": 0, "to": 2}}
+        item.update(overrides)
+        return item
+
+    def test_a_followed_player_is_kept(self):
+        self.assertEqual(self.doc(self.follow())["items"][0]["kind"], "follow")
+
+    def test_it_sits_on_the_feet_of_a_followed_player_only(self):
+        for points in ([[0.5, 0.6]], [{"track": "t1", "dx": 0.1, "dy": 0}], [{"track": "t9", "dx": 0, "dy": 0}],
+                       [{"track": "t1", "dx": 0, "dy": 0, "on": "body", "h": 0.1}]):
+            with self.subTest(points=points), self.assertRaises(ValueError):
+                self.doc(self.follow(points=points))
+        with self.assertRaises(ValueError):
+            self.doc(self.follow(moves=[[1, 0.5, 0.5]]))
+
+
 class RouteAndTrailTests(unittest.TestCase):
     """A move can carry the route drawn by hand to reach it, and a marker's trail can be turned off."""
 
