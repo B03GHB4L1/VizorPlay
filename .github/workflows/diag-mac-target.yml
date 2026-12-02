@@ -1,0 +1,34 @@
+name: Diagnose Mac build target (temporary)
+
+on:
+  push:
+    branches: [B4L1/release-packaging]
+    paths: [.github/workflows/diag-mac-target.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Tauri build, deployment target ${{ matrix.target }}
+    runs-on: macos-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [unset, '11.0', '12.0', '14.0', '26.0']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci --no-audit --no-fund
+      - name: Build the app the way the Homebrew formula does
+        run: |
+          printf '{"bundle":{"resources":null,"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}\n' > homebrew-app.json
+          if [ "${{ matrix.target }}" != "unset" ]; then export MACOSX_DEPLOYMENT_TARGET="${{ matrix.target }}"; fi
+          env | grep -i DEPLOYMENT || echo "MACOSX_DEPLOYMENT_TARGET not set"
+          VIZORPLAY_ENGINE_LAUNCHER=/tmp/vizorplay-engine npm run tauri -- build --bundles app --config homebrew-app.json 2>&1 | tail -60
+          test "${PIPESTATUS[0]}" = "0"
