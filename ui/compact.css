@@ -408,6 +408,12 @@ button.drawer-link { display: block; padding: 12px 0; text-align: left; backgrou
 .qualifier-group label.is-empty:not(:has(input:checked)) {
   opacity: 0.45;
 }
+/* A whole qualifier group with nothing left dims on its heading, collapsed or not. */
+.qualifier-group.is-empty > summary { opacity: 0.45; }
+.qualifier-group > summary small { margin-left: 8px; font-weight: 400; color: var(--cm-muted); }
+/* A ticked choice the scope has emptied: say so on the choice itself. */
+.choice-grid label.is-empty:has(input:checked),
+.qualifier-group label.is-empty:has(input:checked) { outline: 1px dashed #c73b31; outline-offset: -1px; }
 
 /* Keep each segmented control's hidden radio inside its own label, so it
    cannot drift off the page and widen it. */

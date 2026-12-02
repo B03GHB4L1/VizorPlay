@@ -639,10 +639,10 @@ def exercise_native_workspace(page, base, project_id, evidence, errors):
         return (await response.json()).project.id;
     }""")
     page.goto(base + f"/analysis.html?view=tactical&project={empty_id}")
-    alert = page.locator(".native-error")
-    expect(alert).to_contain_text("Scrape or import a match")
-    expect(alert.get_by_role("button", name="Try again")).to_be_visible()
-    expect(page.locator("[data-analysis-status]")).to_have_text("Setup needs attention")
+    empty = page.locator(".native-empty")
+    expect(empty).to_contain_text("Scrape or import a match")
+    expect(empty.get_by_role("link", name="Go to Intake")).to_be_visible()
+    expect(page.locator("[data-analysis-status]")).to_have_text("No match data yet")
     page.remove_listener("console", listener)
     # Only the deliberate 400 from the summary of a project without match data.
     unexpected = [text for text in console_errors if "status of 400" not in text]
@@ -875,9 +875,14 @@ def exercise_scope_counts(page):
     page.locator('input[name="action"][value="Pass"]').check()
     assert counts("qualifier") == {"successful_only": "0"}, counts("qualifier")
     expect(availability).to_contain_text(re.compile(r"^0 of \d+ available$"))
+    expect(page.locator("#qualifiers .qualifier-group summary small").first).to_have_text("0 of 1")
+    expect(page.locator("#qualifiers .qualifier-group").first).to_have_class(re.compile("is-empty"))
+    expect(page.locator("[data-scope-stale]")).to_contain_text("No events left for Pass")
     page.locator('input[name="action"][value="Goal"]').check()
+    expect(page.locator("[data-scope-stale]")).to_contain_text("No events left for Pass")
     assert counts("qualifier") == {"successful_only": "1"}, counts("qualifier")
     page.locator("[data-clear-actions]").click()
+    expect(page.locator("[data-scope-stale]")).to_be_hidden()
 
     page.locator("[data-team-options] label").filter(has_text="Both teams").click()
     page.locator('#scope').scroll_into_view_if_needed()

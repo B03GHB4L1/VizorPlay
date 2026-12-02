@@ -291,6 +291,29 @@ const refreshScopeCounts = () => {
   });
   document.querySelector("[data-qualifier-availability]").textContent =
     `${available} of ${filterMetadata.qualifiers.length} available`;
+  // Groups start collapsed, so the narrowing must show on the heading too.
+  qualifierGroups.querySelectorAll(".qualifier-group").forEach((group) => {
+    const inputs = [...group.querySelectorAll('input[name="qualifier"]')];
+    const live = inputs.filter((input) => (counts.qualifiers.get(input.value) || 0) > 0).length;
+    let badge = group.querySelector("summary small");
+    if (!badge) {
+      badge = document.createElement("small");
+      group.querySelector("summary").appendChild(badge);
+    }
+    badge.textContent = `${live} of ${inputs.length}`;
+    group.classList.toggle("is-empty", live === 0 && !inputs.some((input) => input.checked));
+  });
+  // A ticked action or qualifier the scope has emptied would match nothing.
+  const stale = [...form.querySelectorAll('input[name="action"]:checked, input[name="qualifier"]:checked')]
+    .filter((input) => input.closest("label").classList.contains("is-empty"))
+    .map((input) => input.closest("label").querySelector("span")?.textContent || input.value);
+  const note = document.querySelector("[data-scope-stale]");
+  if (note) {
+    note.hidden = !stale.length;
+    note.textContent = stale.length
+      ? `No events left for ${stale.join(", ")} with these players, team or half. Untick ${stale.length === 1 ? "it" : "them"} or widen the scope.`
+      : "";
+  }
 };
 
 const renderMatchContext = () => {

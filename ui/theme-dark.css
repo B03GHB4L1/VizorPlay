@@ -1083,6 +1083,13 @@
   background: #2f312c;
   color: #e5ebe7;
 }
+:root[data-theme="dark"] .qualifier-group > summary small {
+  color: var(--cm-muted);
+}
+:root[data-theme="dark"] .choice-grid label.is-empty:has(input:checked),
+:root[data-theme="dark"] .qualifier-group label.is-empty:has(input:checked) {
+  outline: 1px dashed #ff8e7f;
+}
 :root[data-theme="dark"] .event-table-wrap:focus-visible {
   outline: 2px solid #9dba63;
 }
