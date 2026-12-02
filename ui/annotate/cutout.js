@@ -139,7 +139,7 @@ export const cutOut = (image, rect, edges = {}, hues = null, cuts = []) => {
   }
   const shadow = findShadow(image, body, (r, g, b) => isGrass(r, g, b, blob.hue), Math.max(6, Math.round(bodyHeight * 0.5)));
   if (shadow) {
-    const wide = grow(shadow.mask, width, height, 2);
+    const wide = grow(shadow.mask, width, height, 3);
     hole = hole.map((v, i) => (v || wide[i] ? 1 : 0));
   }
   let [x0, y0, x1, y1] = [width, height, -1, -1];

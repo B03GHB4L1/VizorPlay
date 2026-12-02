@@ -3,7 +3,7 @@
 // out with them and the patch left behind is lit grass. Pure and framework-free.
 
 const SHADOW_FROM = 0.42; // darker than this share of the surrounding grass's brightness: not a shadow (a hole, dark kit)
-const SHADOW_TO = 0.8; // brighter than this: the grass's own stripes and noise, not a shadow
+const SHADOW_TO = 0.9; // brighter than this: the grass's own stripes and noise, not a shadow
 const MAX_AREA = 4; // a shadow bigger than this many times the player is a shaded half of the pitch, not their shadow
 const MIN_RING = 40; // grass pixels needed in the ring round the player to know how bright the pitch is there
 const lum = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
