@@ -65,7 +65,7 @@ button:not(:disabled):active { translate: 0 1px; }
 main#intake { padding: 76px 32px 20px; }
 .intro { min-height: 180px; padding: 14px 0 26px; }
 .eyebrow, .section-kicker { font-size: 10px; text-transform: uppercase; color: var(--cm-muted); line-height: 1.5; }
-.eyebrow span { border: 0; width: auto; height: auto; margin-right: 12px; color: #868b83; }
+.eyebrow span { border: 0; width: auto; height: auto; margin-right: 12px; color: #666966; }
 .intro-grid { margin-top: 12px; gap: 14px; }
 .intro h1 { max-width: 72%; font-size: 44px; font-weight: 450; line-height: 1.12; }
 .intro .line { padding-bottom: .03em; }
@@ -87,6 +87,9 @@ main#intake { padding: 76px 32px 20px; }
 .field-note { font-size: 11px; margin: 6px 0 14px; line-height: 1.6; }
 .csv-import { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 8px; }
 .csv-import input { flex: 1 1 180px; min-width: 0; max-width: 100%; border: 0; background: #f8f9f7; font-size: 10px; }
+@media (max-width: 480px) { /* the label sits above the picker, so "No file chosen" is not squeezed to "No fil…chosen" */
+  .csv-import { flex-direction: column; align-items: stretch; gap: 6px; }
+}
 input[type=file]::file-selector-button { background: #e9ede4; font: inherit; font-weight: 500; }
 .batch-import { margin: 0 0 14px; font-size: 11px; }
 .batch-import summary { color: var(--cm-muted); }
@@ -98,6 +101,7 @@ input[type=file]::file-selector-button { background: #e9ede4; font: inherit; fon
 .team-badge { width: 28px; height: 28px; font-size: 12px; }
 .score strong { font-size: 24px; font-weight: 450; }
 .event-browser { margin-top: 12px; border-radius: 4px; }
+.event-footer button { min-height: 24px; }
 .event-browser summary { min-height: 38px; font-size: 11px; font-weight: 500; }
 .event-browser summary strong { font-size: 9px; }
 .event-toolbar { gap: 8px; padding: 10px; }

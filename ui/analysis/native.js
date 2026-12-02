@@ -36,6 +36,13 @@ export async function startNativeWorkspace({ projectId, matchId = "", view, conf
       render(result.summary);
       setStatus("Workspace ready");
     } catch (error) {
+      if (/^Scrape or import a match/.test(error.message)) {
+        // Nothing is wrong and retrying changes nothing: the match just has no events yet. Say where to get them.
+        setStatus("No match data yet");
+        showMessage("empty", "No match data yet", "Scrape or import a match in Intake, then come back to analyse it.",
+          element("a", { class: "native-retry", href: `/?project=${encodeURIComponent(projectId)}`, text: "Go to Intake" }));
+        return;
+      }
       setStatus("Setup needs attention");
       showMessage("error", "The workspace could not load", error.message,
         element("button", { type: "button", class: "native-retry", text: "Try again", onclick: load }));

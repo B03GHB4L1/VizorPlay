@@ -395,7 +395,10 @@ button.drawer-link { display: block; padding: 12px 0; text-align: left; backgrou
 .update-notice button:disabled { opacity: 0.6; }
 .update-notice code { flex: none; padding: 1px 6px; border-radius: 3px; background: #e7ebe2; color: #151916; font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; user-select: all; }
 .app-footer { gap: 12px; }
-.app-footer > span:last-child { flex: none; white-space: nowrap; }
+.app-footer > span { flex: none; white-space: nowrap; } /* "Version 1.0.4" never breaks onto two lines */
+@media (max-width: 420px) {
+  .app-footer { gap: 8px; padding-inline: 10px; }
+}
 @media (max-width: 560px) {
   .app-footer:has(.update-notice:not([hidden])) > span:first-child { display: none; }
 }

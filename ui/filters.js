@@ -1128,7 +1128,12 @@ const renderMatchesPanel = async () => {
     : "Add a saved match below, or scrape one in Intake.";
   const menu = document.querySelector("[data-matches-panel]");
   document.querySelector("[data-matches-count]").textContent = matches.length > 1 ? `(${matches.length})` : "";
-  if (!matches.some((match) => match.has_events)) menu.open = true; // nothing to filter yet: the way in is right here
+  if (!matches.some((match) => match.has_events)) {
+    // Nothing to filter yet: the way in is right here. Opened on its own it sits in the page (a row of its own)
+    // instead of floating, so it never covers the filters; opened by hand it is the usual menu.
+    menu.open = true;
+    menu.dataset.auto = "";
+  }
   document.querySelector("[data-export-per-match]").hidden = matches.length < 2;
   if (matches.length < 2 && exportAs() === "per-match") setRadio("export-as", "reel");
   const select = document.querySelector("[data-pm-add]");
@@ -1141,6 +1146,9 @@ const renderMatchesPanel = async () => {
     select.disabled = !options.length;
   } catch (error) { select.disabled = true; }
 };
+document.querySelector("[data-matches-panel]")?.addEventListener("toggle", (event) => {
+  if (!event.currentTarget.open) delete event.currentTarget.dataset.auto;
+});
 document.addEventListener("click", (event) => {
   const menu = document.querySelector("[data-matches-panel]");
   if (menu?.open && !menu.contains(event.target)) menu.open = false;

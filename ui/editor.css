@@ -63,7 +63,7 @@
   padding: 16px 16px 8px;
 }
 .rail-head h1 { margin: 0; font-size: 18px; font-weight: 550; line-height: 1.2; }
-.rail-head .text-button { color: var(--cm-muted); }
+.rail-head .text-button { min-height: 24px; color: var(--cm-muted); }
 .rail-head .text-button:hover { color: var(--cm-ink); }
 
 .rail-summary {

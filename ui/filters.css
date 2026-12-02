@@ -275,7 +275,7 @@
 .control-grid label > span,
 .snapshot-band label > span,
 .context-stat span {
-  color: #74776e;
+  color: #666966;
   font:
     10px ui-monospace,
     SFMono-Regular,
@@ -339,7 +339,7 @@
 }
 
 .section-kicker {
-  color: #777a72;
+  color: #666966;
   font:
     10px ui-monospace,
     SFMono-Regular,
@@ -429,7 +429,7 @@
 
 .filter-band header p {
   margin: 5px 0 0;
-  color: #74776e;
+  color: #666966;
   font-size: 13px;
 }
 
@@ -521,7 +521,7 @@ fieldset legend,
 
 .field-note {
   margin: -4px 0 14px;
-  color: #777a72;
+  color: #666966;
   font-size: 12px;
 }
 
@@ -697,7 +697,7 @@ fieldset legend,
 
 .summary-note {
   margin: 12px 0 0;
-  color: #777a72;
+  color: #666966;
   font-size: 11px;
   line-height: 1.45;
 }
@@ -836,6 +836,10 @@ fieldset legend,
 .matches-menu > summary { padding: 7px 10px; border: 1px solid #cfd0ca; border-radius: 6px; background: #fff; color: #11130f; font-size: 11px; font-weight: 600; cursor: pointer; list-style: none; white-space: nowrap; }
 .matches-menu > summary::-webkit-details-marker { display: none; }
 .matches-menu[open] > summary { border-color: #11130f; }
+/* Open on its own (no match has events yet): a row of the page, not a popover over the filters. */
+.match-context > .matches-menu[data-auto] { grid-column: 1 / -1; align-self: stretch; border-right: 0; }
+.matches-menu[data-auto] > summary { width: fit-content; }
+.matches-menu[data-auto] .matches-panel { position: static; width: min(520px, 100%); margin-top: 8px; box-shadow: none; }
 .matches-panel { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; display: grid; gap: 8px; width: min(520px, 100%); box-sizing: border-box; padding: 12px; border: 1px solid #d7d8d2; border-radius: 6px; background: #fff; box-shadow: 0 10px 30px rgba(17, 19, 15, .18); font-size: 12px; }
 .pm-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
 .pm-head h2 { margin: 0; font-size: 13px; }

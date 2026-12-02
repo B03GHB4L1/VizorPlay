@@ -252,14 +252,14 @@ button {
     SFMono-Regular,
     Consolas,
     monospace;
-  color: #92958d;
+  color: #666966;
 }
 .drawer-link small {
   transition: color 0.2s;
 }
 .drawer-link:hover small,
 .drawer-link.is-active small {
-  color: #638007;
+  color: #4f6906;
 }
 .drawer-link.is-active:after {
   content: "";
@@ -481,7 +481,7 @@ body:not(.is-loaded) .line > span {
   padding: 6px 8px;
   background: #eff0eb;
   border-radius: 4px;
-  color: #74776e;
+  color: #666966;
   font:
     9px ui-monospace,
     SFMono-Regular,
@@ -589,7 +589,7 @@ input:focus {
   margin-right: auto;
 }
 .event-browser summary strong {
-  color: #777a72;
+  color: #666966;
   font:
     9px ui-monospace,
     SFMono-Regular,
@@ -634,7 +634,7 @@ input:focus {
   top: 0;
   z-index: 1;
   background: #f2f3ee;
-  color: #74776e;
+  color: #666966;
   font:
     9px ui-monospace,
     SFMono-Regular,
@@ -707,7 +707,7 @@ input:focus {
 .ticket-foot {
   display: flex;
   justify-content: space-between;
-  color: #767970;
+  color: #666966;
   font:
     10px ui-monospace,
     SFMono-Regular,
@@ -737,7 +737,7 @@ input:focus {
   font-weight: 800;
 }
 .arsenal {
-  background: #d54439;
+  background: #c73b31;
   color: white;
 }
 .newcastle {
@@ -758,10 +758,10 @@ input:focus {
     SFMono-Regular,
     Consolas,
     monospace;
-  color: #92958d;
+  color: #666966;
 }
 .verified {
-  color: #638007;
+  color: #4f6906;
 }
 .dropzone {
   width: 100%;
@@ -850,7 +850,7 @@ input:focus {
     monospace;
 }
 .file-ready {
-  color: #638007;
+  color: #4f6906;
   font:
     10px ui-monospace,
     SFMono-Regular,
@@ -904,7 +904,7 @@ input:focus {
   border: 1px solid #cfd1c9;
   border-radius: 4px;
   background: transparent;
-  color: #777a72;
+  color: #666966;
   cursor: pointer;
   font:
     10px ui-monospace,
@@ -926,7 +926,7 @@ input:focus {
   gap: 18px;
   max-width: 380px;
   margin-top: 12px;
-  color: #74776e;
+  color: #666966;
   font:
     10px ui-monospace,
     SFMono-Regular,
@@ -940,7 +940,7 @@ input:focus {
   cursor: pointer;
 }
 .period-options input {
-  accent-color: #638007;
+  accent-color: #4f6906;
 }
 .period-note {
   max-width: 380px;
@@ -1214,6 +1214,7 @@ input:focus {
   border-top: 1px solid #30342e;
 }
 .text-button {
+  min-height: 24px;
   border: 0;
   background: transparent;
   color: #aeb2aa;
@@ -1316,7 +1317,7 @@ input:focus {
 }
 .event-choices input:checked + span:after {
   content: "✓";
-  color: #638007;
+  color: #4f6906;
 }
 .event-choices input:focus-visible + span {
   outline: 2px solid #c8f135;
@@ -1590,7 +1591,7 @@ input:focus {
     SFMono-Regular,
     Consolas,
     monospace;
-  color: #91948b;
+  color: #666966;
 }
 .recent-row > span:nth-child(2) {
   display: flex;
@@ -1609,7 +1610,7 @@ input:focus {
     monospace;
 }
 .recent-state {
-  color: #6b870e;
+  color: #4f6906;
   font:
     10px ui-monospace,
     SFMono-Regular,
@@ -1617,7 +1618,7 @@ input:focus {
     monospace;
 }
 .recent-state.done {
-  color: #777a72;
+  color: #666966;
 }
 .recent-row i {
   font-style: normal;
@@ -1681,7 +1682,7 @@ input:focus {
 }
 .event-dialog-foot {
   border-top: 1px solid #ddded8;
-  color: #777a72;
+  color: #666966;
   font:
     10px ui-monospace,
     SFMono-Regular,

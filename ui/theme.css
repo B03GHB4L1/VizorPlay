@@ -4,7 +4,8 @@
 .theme-switch {
   flex: none;
   margin-left: auto;
-  padding: 2px 8px;
+  min-height: 24px; /* WCAG 2.5.8: a target at least 24 px tall */
+  padding: 4px 8px;
   border: 1px solid var(--cm-rule);
   border-radius: 999px;
   background: transparent;
