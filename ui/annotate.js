@@ -432,6 +432,22 @@ const render = () => {
     // Feet a new drawing can link to.
     tracks().forEach((track) => { const at = boxAt(track, frameNow()); if (at) drawLinkDot([at.box[0], at.box[1]]); });
   }
+  if (splitting && tool === "player" && splitting.freeze === source().freeze) {
+    // The player being split, and the dividers drawn so far (and the one being drawn).
+    const [bx, by, bw, bh] = boxPixels(splitting.box);
+    ctx.save();
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 2 * (window.devicePixelRatio || 1);
+    ctx.strokeStyle = "#c8f135";
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.setLineDash([]);
+    ctx.lineCap = "round";
+    ctx.lineWidth = 3 * (window.devicePixelRatio || 1);
+    ctx.strokeStyle = "#ff3b6b";
+    const lines = gesture?.type === "divide" ? [...splitting.dividers, [gesture.start, gesture.end]] : splitting.dividers;
+    lines.forEach(([a, b]) => { const [ax, ay] = toPixels(a); const [ex, ey] = toPixels(b); ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(ex, ey); ctx.stroke(); });
+    ctx.restore();
+  }
   if (gesture?.type === "box") {
     const [x0, y0] = toPixels(gesture.start);
     const [x1, y1] = toPixels(gesture.end);
@@ -649,6 +665,7 @@ const HINTS = {
   offside: "Click the spot to draw the offside line through, such as a defender's boot. The line lies across the pitch and follows the camera.",
   measure: "Drag from one spot on the grass to another to read the distance between them in metres. An end dropped on a followed player's feet follows that player.",
   follow: "Drag a box around a player, head to boots: their tracking box follows them through the clip (it is never in the export). Then add what viewers see: turn on their name tag, drop a ring on their feet, drop text or an arrow end on them, or pick them under Follow in any drawing's settings.",
+  player: "On a freeze, drag a box round a player, head to boots, to lift them off the picture. If another player touches them, drag a line across where the two meet to cut them apart.",
   token: "Click to place a player token. On a board it belongs to that board; on the video it is a fixed marker that does not follow anyone.",
 };
 // Drawings that can follow a player: kept where they are beside the player as they move.
@@ -658,6 +675,7 @@ let followTarget = null; // the drawing "Follow player" will link, or null for a
 const setTool = (next) => {
   finishText();
   zoneDraft = null;
+  splitting = null;
   tool = next;
   document.querySelectorAll("button[data-tool]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.tool === tool)));
   $("[data-shape-button]").setAttribute("aria-pressed", String(tool === "shape"));
@@ -1818,8 +1836,12 @@ const followSelected = (action) => {
 // picture in the project, and add a drawing that shows the grass where they stood and the player, who can then be
 // dragged to where they should have been (the same glide and hold as other markers).
 let cutting = false;
+// A player the cut-out refused because another touches them: their box and the dividers drawn so far. The next
+// drag on the picture draws a divider where the two meet and the cut is tried again; Esc gives up.
+let splitting = null;
+const SPLITTABLE = /^shape|^thin|runs past the box|bigger than the box/;
 const CUTOUT_SIDE = 1024; // app/telestration/cutouts.py: MAX_SIDE, two halves side by side
-const cutPlayer = async (box) => {
+const cutPlayer = async (box, dividers = []) => {
   if (cutting) return;
   const vw = video.videoWidth;
   const vh = video.videoHeight;
@@ -1842,8 +1864,18 @@ const cutPlayer = async (box) => {
     return;
   }
   const rect = [x0 - sx, y0 - sy, x1 - sx, y1 - sy];
-  const cut = cutOut(image, rect, { left: sx === 0, right: ex === vw, top: sy === 0, bottom: ey === vh }, frameHues());
+  const lines = dividers.map(([a, b]) => [a[0] * vw - sx, a[1] * vh - sy, b[0] * vw - sx, b[1] * vh - sy]);
+  const cut = cutOut(image, rect, { left: sx === 0, right: ex === vw, top: sy === 0, bottom: ey === vh }, frameHues(), lines);
+  if (cut.reason && SPLITTABLE.test(cut.reason)) {
+    splitting = { box, dividers, freeze: at.freeze };
+    trackStatus(dividers.length
+      ? "Still joined to another player. Drag another line across where they meet, or press Esc to give up."
+      : "Another player is touching them. Drag a line across where the two meet to cut them apart (Esc to give up).", true);
+    scheduleRender();
+    return;
+  }
   if (cut.reason) { trackStatus(`Could not cut this player out: ${cutReason(cut.reason)}`, true); return; }
+  splitting = null;
   // One picture, two halves: the grass patch on the left, the player on the right (app/telestration/cutouts.py).
   // Each half at most 1024 px (the engine's limit): a close-up or a 4K frame is scaled down; it is placed by its
   // box on the frame, so it still covers the same spot.
@@ -3368,6 +3400,8 @@ canvas.addEventListener("pointerdown", (event) => {
     // Move player (O3): on a freeze of the video, click a followed player or drag a box round one.
     if (boardNow()) { trackStatus("Move player works on a freeze of the video, not on a board.", true); return; }
     if (source().freeze === null) { trackStatus("Insert a freeze first (under Add at this frame); players are moved on a freeze.", true); return; }
+    if (splitting && splitting.freeze !== source().freeze) splitting = null; // another freeze: a new player
+    if (splitting) { gesture = { type: "divide", start: clampPoint(at), end: clampPoint(at) }; scheduleRender(); return; }
     const followed = playerAt(clampPoint(at));
     const there = followed && boxAt(followed, frameNow());
     if (there) { cutPlayer(there.box); return; }
@@ -3476,7 +3510,7 @@ canvas.addEventListener("pointermove", (event) => {
   } else if (gesture.type === "handle" && item) {
     const calibration = pitchHere()?.calibration;
     gesture.preview = dragHandle(item, gesture.index, at, aspect(), calibration ? (turn, point) => flatAngle(turn, point, calibration) : null);
-  } else if (gesture.type === "box") {
+  } else if (gesture.type === "box" || gesture.type === "divide") {
     gesture.end = clampPoint(at);
   } else if (gesture.type === "draw") {
     const draft = gesture.draft;
@@ -3540,6 +3574,11 @@ const endGesture = () => {
     selectMany([...new Set([...current.keep, ...caught])]);
   } else if (current.type === "group") {
     if (current.moved) moveGroup(current);
+  } else if (current.type === "divide") {
+    const length = Math.hypot((current.end[0] - current.start[0]) * canvas.width, (current.end[1] - current.start[1]) * canvas.height);
+    if (!splitting) return;
+    if (length < 6) trackStatus("Drag a line across where the two players meet.", true);
+    else cutPlayer(splitting.box, [...splitting.dividers, [current.start, current.end]]);
   } else if (current.type === "box") {
     if (current.cut) cutFromBox(current.start, current.end);
     else followFromBox(current.start, current.end);
@@ -3729,7 +3768,8 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     finishZone();
   } else if (event.key === "Escape") {
-    if (zoneDraft) zoneDraft = null;
+    if (splitting) { splitting = null; trackStatus("Gave up splitting them."); }
+    else if (zoneDraft) zoneDraft = null;
     else if (selectedPart !== null) selectPart(null);
     else if (selectedFreeze !== null) { selectedFreeze = null; renderFreezes(); renderInspector(); }
     else select(null);

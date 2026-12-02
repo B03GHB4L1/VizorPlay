@@ -34,6 +34,22 @@ export const isGrass = (r, g, b, hue = DEFAULT_HUE) => {
   return saturation >= GRASS_SATURATION && value >= 20 && hueGap(h, hue) <= (value < 90 ? SHADOW_TOLERANCE : HUE_TOLERANCE);
 };
 
+/** Clear `mask` along each divider [x0, y0, x1, y1] (pixels), three pixels thick: no 8-connected path crosses it. */
+const divide = (mask, width, height, cuts) => {
+  for (const [ax, ay, bx, by] of cuts) {
+    const [dx, dy] = [bx - ax, by - ay];
+    const length = dx * dx + dy * dy;
+    const [x0, x1] = [Math.max(0, Math.floor(Math.min(ax, bx) - 2)), Math.min(width - 1, Math.ceil(Math.max(ax, bx) + 2))];
+    const [y0, y1] = [Math.max(0, Math.floor(Math.min(ay, by) - 2)), Math.min(height - 1, Math.ceil(Math.max(ay, by) + 2))];
+    for (let y = y0; y <= y1; y += 1) {
+      for (let x = x0; x <= x1; x += 1) {
+        const t = length ? Math.min(1, Math.max(0, ((x - ax) * dx + (y - ay) * dy) / length)) : 0;
+        if (Math.hypot(x - (ax + dx * t), y - (ay + dy * t)) <= 1.6) mask[y * width + x] = 0;
+      }
+    }
+  }
+};
+
 /** The hue most of the picture's saturated pixels have (the pitch), or null when too little is coloured. */
 export const pitchHue = (data) => pitchHues(data)[0];
 
@@ -135,11 +151,12 @@ const pieces = (mask, width, height, keep) => {
  * `image` is {data (RGBA), width, height}: pixels cut from the video round the analyst's box, which is
  * `rect` = [x0, y0, x1, y1] in those pixels. `edges` names the sides of the image that are the video's
  * own edge (the box may legitimately run to them). `hues` are the whole frame's pitch colours (pitchHues), when
- * the caller read them. Returns the tight [x0, y0, x1, y1], or null when the
+ * the caller read them. `cuts` are dividers the analyst drew where players overlap, [[x0, y0, x1, y1], ...] in
+ * these pixels: nothing crosses them. Returns the tight [x0, y0, x1, y1], or null when the
  * player's outline cannot be told from what is round them (a crowd, a second player touching them, no
  * grass at all), in which case the analyst's box should be kept.
  */
-export const fitBox = (image, rect, edges = {}, why = {}, hues = null) => study(image, rect, edges, why, hues)?.box || null;
+export const fitBox = (image, rect, edges = {}, why = {}, hues = null, cuts = []) => study(image, rect, edges, why, hues, cuts)?.box || null;
 
 /**
  * The player inside `rect` as pixels, for "Move player" (O3): {box, member, hue}, where `member` is 1 for each
@@ -147,8 +164,8 @@ export const fitBox = (image, rect, edges = {}, why = {}, hues = null) => study(
  * fitBox gives it. Null, with the reason in `why`, whenever fitBox would refuse: two players joined, a line or
  * the stands attached, no grass to tell them from. It never hands back half a player or a piece of a neighbour.
  */
-export const playerBlob = (image, rect, edges = {}, why = {}, hues = null) => {
-  const found = study(image, rect, edges, why, hues);
+export const playerBlob = (image, rect, edges = {}, why = {}, hues = null, cuts = []) => {
+  const found = study(image, rect, edges, why, hues, cuts);
   if (!found) return null;
   const { width, height } = image;
   // The piece of the opened mask, grown back by what the opening took, inside the closed mask: thin limbs the
@@ -193,7 +210,7 @@ const nearHue = (image, rect) => {
 };
 
 /** fitBox's work, with what playerBlob also needs: {box, seed, mask, closed, radius, hue}, or null. */
-const study = (image, rect, edges, why, hues) => {
+const study = (image, rect, edges, why, hues, cuts = []) => {
   const no = (reason) => { why.reason = reason; return null; };
   const { data, width, height } = image;
   const [rx0, ry0, rx1, ry1] = rect;
@@ -232,6 +249,10 @@ const study = (image, rect, edges, why, hues) => {
   // Close the gaps between a player's parts (socks, shorts, shirt).
   const closeBy = Math.max(1, Math.min(4, Math.round(boxH * 0.03)));
   const closed = morph(morph(mask, width, height, closeBy, true), width, height, closeBy, false);
+  // Dividers the analyst drew where two players overlap: nothing crosses them, so the closing above (which would
+  // bridge so thin a gap) is undone there. The opening and the growing back below only ever remove pixels, or
+  // add them back inside `closed`, so the divider holds.
+  divide(closed, width, height, cuts);
   // Pitch lines are a few pixels thick and often touch a player's boots; opening removes what is thinner than
   // the opening, and a thicker opening also takes thin limbs. So try the gentler opening first.
   const openings = boxH >= 50 ? [1, 2] : [0, 1];

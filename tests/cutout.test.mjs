@@ -190,3 +190,31 @@ test("a box that would run on into the next player down is refused, not stretche
   assert.ok(cut.reason, `refused, not ${cut.box}`);
   assert.match(cutReason(cut.reason), /touching/);
 });
+
+// Splitting overlapping players by hand (asked 2026-12-02): a line drawn where they meet is a wall.
+test("two overlapping players are refused, and cut apart along a line drawn where they meet", () => {
+  const image = picture(160, 120);
+  player(image, 50, 40);
+  player(image, 67, 40, [200, 30, 30]); // shoulder to shoulder with the first
+  const rect = [44, 32, 72, 92]; // round the blue one
+  assert.ok(cutOut(image, rect).reason, "refused without a divider");
+  const cut = cutOut(image, rect, {}, null, [[66.5, 28, 66.5, 92]]);
+  assert.ok(!cut.reason, cut.reason && cutReason(cut.reason));
+  assert.equal(opaque(cut, 55, 60), 255); // the blue shirt
+  assert.equal(opaque(cut, 70, 60), 0); // nothing of the red player came with them
+  assert.equal(opaque(cut, 55, 34), 0); // nor the grass above them
+});
+
+test("a divider that does not separate anything changes nothing, and a slanted one cuts a slanted join", () => {
+  const image = picture(140, 120);
+  player(image, 60, 40);
+  const alone = cutOut(image, [52, 32, 84, 92]);
+  const far = cutOut(image, [52, 32, 84, 92], {}, null, [[20, 10, 20, 110]]); // well away from them
+  assert.deepEqual(far.box, alone.box);
+  const two = picture(160, 120);
+  player(two, 50, 40);
+  player(two, 66, 40, [200, 30, 30]);
+  assert.ok(cutOut(two, [44, 32, 72, 92]).reason);
+  const slanted = cutOut(two, [44, 32, 72, 92], {}, null, [[69, 28, 64, 92]]);
+  assert.ok(!slanted.reason, slanted.reason && cutReason(slanted.reason));
+});

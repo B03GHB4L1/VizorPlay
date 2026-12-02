@@ -124,9 +124,9 @@ export const fillHole = (data, hole, width, height, hue = undefined) => {
  * `patch` the grass that covers the old spot (see-through away from it), each {data, width, height}.
  * Or {reason} when the player cannot be cut cleanly.
  */
-export const cutOut = (image, rect, edges = {}, hues = null) => {
+export const cutOut = (image, rect, edges = {}, hues = null, cuts = []) => {
   const why = {};
-  const blob = playerBlob(image, rect, edges, why, hues);
+  const blob = playerBlob(image, rect, edges, why, hues, cuts);
   if (!blob) return { reason: why.reason || "no player found" };
   const { data, width, height } = image;
   const body = grow(blob.member, width, height, EDGE);

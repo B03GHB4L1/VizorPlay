@@ -550,9 +550,12 @@ How it is made:
   between them, from the whole frame), and a player that runs on far past the
   box into the next one is refused, not stretched. Also used by the tracking
   box fit.
+- **Splitting overlapping players (2026-12-02):** when a cut is refused because
+  another player touches them, the next drag draws a divider where the two
+  meet and the cut is tried again (more dividers if still joined; Esc gives up).
+  Nothing crosses a divider. Hand-adjusting the outline itself is still missing.
 - **Still missing from O3:** widening or tightening the outline by hand when
-  it is refused or wrong; two players who overlap on screen are still refused
-  (no way yet to split them); the player's shadow stays in the patch (shadow
+  it is refused or wrong; the player's shadow stays in the patch (shadow
   reads as grass).
 
 ---
