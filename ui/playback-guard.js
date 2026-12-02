@@ -92,7 +92,7 @@ export const progressText = (converted, waitedMs) => {
 
 /** A status note over `host` (the box holding the video) whenever the video is waiting for its picture.
  *  Returns { say(title, detail), clear() } for messages the page itself decides, such as "converting". */
-export const showProgress = (video, host) => {
+export const showProgress = (video, host, isActive = () => true) => {
   const note = document.createElement("div");
   note.className = "play-status";
   note.setAttribute("role", "status");
@@ -108,7 +108,7 @@ export const showProgress = (video, host) => {
   const paint = (heading, text) => { title.textContent = heading; detail.textContent = text; note.hidden = false; };
   const converted = () => /\/api\/hls\//.test(video.currentSrc || video.src || "");
   // Not a paused video that is merely idle: only one that should be playing, or is mid-seek.
-  const waiting = () => !video.ended && Boolean(video.src) && (video.seeking || (!video.paused && video.readyState < 3));
+  const waiting = () => isActive() && !video.ended && Boolean(video.src) && (video.seeking || (!video.paused && video.readyState < 3));
   const refresh = () => {
     if (pinned) return;
     if (!waiting()) { note.hidden = true; return; }

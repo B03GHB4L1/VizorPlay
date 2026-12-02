@@ -3,6 +3,7 @@
 // tracking (M3) will link their points to players.
 import { projectRequest, newProject, rememberProject } from "./projects.js";
 import { saveImage, sendToClip, showSaved, showSaveError } from "./save-clip.js";
+import { watchStalls, showProgress } from "./playback-guard.js";
 import { angleFor, changedTiles, cropDrawn, drawItem, drawItems, handlesFor, itemAt, lensSpecs, minimapBox, OVAL_KINDS, shapePolygon, styleOf, textBounds, textBox, textFont, visibleAt, DEFAULT_STYLE, PATTERNS, SHAPES, TEXT_FONTS } from "./annotate/shapes.js";
 import { createDocument, dragHandle, moveItem, newItem, ringGeometry, roundGeometry, tallGeometry, simplify, clampPoint } from "./annotate/document.js";
 import { animation, freezeStart, outputToSource, playStart, setFreeze, stops, totalSeconds } from "./annotate/timeline.js";
@@ -4125,6 +4126,32 @@ function showClip(id, opened) {
   setSaveStatus("Saved locally");
   scheduleRender();
 }
+
+// A clip the player froze or stalled on although it looked playable: the engine converts it (HLS) from now on
+// (ui/playback-guard.js), and it carries on from the same moment. Both video elements are watched because they swap.
+const playerNote = new Map([video, standby].map((element) => [element, showProgress(element, stage, () => element === video)]));
+const convertStalled = async (element, url) => {
+  if (element !== video) return; // the standby video is not on show
+  const wasPlaying = playing;
+  const at = element.currentTime;
+  if (wasPlaying) pause();
+  const message = playerNote.get(element);
+  message.say("Converting this clip", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
+  try {
+    const { file } = await projectRequest("/api/files/convert", { url });
+    if (file.playback !== "hls") throw new Error("This clip froze in the player and cannot be converted on this computer.");
+    for (const [id, opened] of clipCache) if (opened.url === url) clipCache.set(id, { ...opened, url: file.url });
+    await loadInto(element, file.url);
+    await seekInto(element, at);
+    message.clear();
+    if (wasPlaying && element === video) play();
+    else scheduleRender();
+  } catch (error) {
+    message.clear();
+    showSaveError(error.message, "Clip");
+  }
+};
+[video, standby].forEach((element) => watchStalls(element, (url) => convertStalled(element, url)));
 
 const start = async () => {
   try {

@@ -535,6 +535,22 @@ class SharedApiTests(unittest.TestCase):
         self.assertTrue(Path(result["file"]["path"]).samefile(video_path))
 
 
+    def test_a_video_the_player_froze_on_is_marked_for_conversion(self):
+        video_path = Path(self.temporary.name) / "frozen-match.mp4"
+        video_path.write_bytes(b"abcdefghij")
+        saved = self.server.match_store.upsert({"home_team": "Home", "away_team": "Away",
+                                                "video_name": video_path.name, "video_path": str(video_path)})
+        _, opened = self.request("/api/files/reopen", method="POST", payload={"match_id": saved["id"]})
+        # The page reports the player's own, absolute address.
+        status, result = self.request("/api/files/convert", method="POST",
+                                      payload={"url": f"http://127.0.0.1:8613{opened['file']['url']}"})
+        self.assertEqual(status, 200)
+        self.assertTrue(Path(result["file"]["path"]).samefile(video_path))
+        self.assertTrue(self.server.playback.is_unsafe(video_path))
+        with self.assertRaises(HTTPError) as refused:
+            self.request("/api/files/convert", method="POST", payload={"url": "/api/media/" + "0" * 32})
+        self.assertEqual(refused.exception.code, 400)
+
 
 class ServerStartTests(unittest.TestCase):
     def test_starting_never_looks_up_the_computers_network_name(self):

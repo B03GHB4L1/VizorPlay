@@ -3582,7 +3582,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 return
             if path == "/api/files/convert":
                 # The player froze or stalled on a video it was given directly: from now on it plays converted (HLS).
-                found = re.fullmatch(r"/api/media/([0-9a-f]{32})", str(body.get("url") or ""))
+                found = re.fullmatch(r"/api/media/([0-9a-f]{32})", urlparse(str(body.get("url") or "")).path)  # the player reports its absolute address
                 selected = self.media_files.get(found.group(1)) if found else None
                 if selected is None or not selected.is_file():
                     raise ValueError("That video is no longer available. Open it again.")
