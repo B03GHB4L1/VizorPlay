@@ -24,7 +24,7 @@ class VersionTests(unittest.TestCase):
 
     def test_no_build_or_check_file_still_names_an_older_version(self):
         version = tuple(map(int, set_version.current().split(".")))
-        builds = [name for name in set_version.FILES if not name.endswith((".md", ".html", "-lock.json"))]
+        builds = [name for name in set_version.FILES if not name.endswith((".md", ".html", "-lock.json", "Cargo.lock"))]
         for name in builds:
             path = ROOT / name
             if not path.is_file():
@@ -35,6 +35,13 @@ class VersionTests(unittest.TestCase):
                 for found in re.findall(r"(?<![\d.])(1\.\d+\.\d+)(?![\d])", line):
                     with self.subTest(file=name, line=line.strip()[:80]):
                         self.assertGreaterEqual(tuple(map(int, found.split("."))), version)
+
+    def test_the_rust_lockfile_names_this_version_for_the_app_itself(self):
+        # Dependencies in the lockfile have their own numbers; only VizorPlay's entry follows the release.
+        lock = ROOT / "src-tauri/Cargo.lock"
+        if lock.is_file():
+            found = re.search(r'name = "vizorplay"\r?\nversion = "([^"]+)"', lock.read_text(encoding="utf-8"))
+            self.assertEqual(found.group(1), set_version.current())
 
     def test_only_a_newer_version_is_accepted(self):
         current = set_version.current()
