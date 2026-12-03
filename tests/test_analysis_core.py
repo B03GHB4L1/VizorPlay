@@ -85,7 +85,7 @@ class AnalysisCoreTests(unittest.TestCase):
         recorder = Recorder({})
         recorder.plotly_chart(figure)
         self.assertNotIn("bdata", json.dumps(recorder.elements))
-        frontend = (ROOT / "ui" / "analysis" / "tabs" / "tactical.js").read_text(encoding="utf-8")
+        frontend = (ROOT / "ui" / "analysis" / "dom.js").read_text(encoding="utf-8")
         self.assertIn("plotly-2.27.0.min.js", frontend)  # if Plotly.js is upgraded, this decoding can go
 
     def test_pressing_map_is_oriented_like_the_other_pitch_maps(self):

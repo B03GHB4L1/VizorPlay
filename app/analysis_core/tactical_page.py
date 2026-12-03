@@ -109,9 +109,14 @@ def _str_series(df, col, default=""):
 
 
 def _event_clock(row):
-    from .common import safe_int
-    minute = safe_int(row.get("minute", 0))
-    second = safe_int(row.get("second", 0))
+    def _to_int(val):
+        try:
+            f = float(val)
+            return int(f) if math.isfinite(f) else 0
+        except Exception:
+            return 0
+    minute = _to_int(row.get("minute", 0))
+    second = _to_int(row.get("second", 0))
     return f"{minute}'{second:02d}\""
 
 

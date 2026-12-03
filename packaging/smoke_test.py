@@ -86,11 +86,13 @@ def run(base, root):
     video = root / "fixture.mp4"
     subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24", "-t", "8",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video)], check=True, capture_output=True, timeout=60)
+    (root / "video-pick.txt").write_text(str(video), encoding="utf-8")
+    picked = request(base, "/api/files/video", {"period": "1H"})["file"]
     project = request(base, "/api/projects", {"name": "Packaged smoke test"})["project"]
     imported = request(base, f"/api/files/upload?project={project['id']}", raw=fixture_csv(),
                        headers={"Content-Type": "application/octet-stream", "X-File-Name": "fixture.csv"})["match"]
     assert imported["event_count"] == 2
-    request(base, f"/api/projects/{project['id']}", {"video_path": str(video), "video_name": video.name,
+    request(base, f"/api/projects/{project['id']}", {"video_path": picked["path"], "video_name": video.name,
         "markers": {"1H": "00:00:00", "2H": "00:00:00"}, "filter_settings": {"filter_types": ["Goal"]}})
     for asset in ("/", "/filters.html", "/analysis.html", "/assets/vizorplay-football.glb", "/vendor/loaders/GLTFLoader.js"):
         with urlopen(base + asset, timeout=5) as response:
@@ -117,7 +119,9 @@ def run(base, root):
     extra = root / "extra.mp4"
     subprocess.run([ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=red:size=320x180:rate=24", "-t", "8",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", str(extra)], check=True, capture_output=True, timeout=60)
-    request(base, f"/api/projects/{project['id']}", {"period_videos": {"ET1": str(extra)},
+    (root / "video-pick.txt").write_text(str(extra), encoding="utf-8")
+    picked_extra = request(base, "/api/files/video", {"period": "ET1"})["file"]
+    request(base, f"/api/projects/{project['id']}", {"period_videos": {"ET1": picked_extra["path"]},
         "markers": {"1H": "00:00:00", "2H": "00:00:00", "ET1": "00:00:00"}})
     individual = finished_job(base, request(base, "/api/jobs", {"match_id": project["id"], "options": {
         **options, "dry_run": False, "individual_clips": True, "output_dir": str(root / "exports"),
@@ -177,12 +181,19 @@ def owner_shutdown_smoke(command, root):
                              creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     try:
         data = root / "owned-backend"
-        environment = {**os.environ, "VIZORPLAY_OWNER_PID": str(owner.pid)}
+        (root / "video-pick.txt").write_text(str(root / "fixture.mp4"), encoding="utf-8")
+        environment = {
+            **os.environ,
+            "VIZORPLAY_OWNER_PID": str(owner.pid),
+            "VIZORPLAY_TEST_VIDEO_PICK": str(root / "video-pick.txt"),
+            "VIZORPLAY_EXPORT_DIR": str(root),
+        }
         with backend(command, data, env=environment, cwd=data) as base:
+            picked = request(base, "/api/files/video", {"period": "1H"})["file"]
             project = request(base, "/api/projects", {})["project"]
             request(base, f"/api/files/upload?project={project['id']}", raw=fixture_csv(),
                     headers={"Content-Type": "application/octet-stream", "X-File-Name": "fixture.csv"})
-            request(base, f"/api/projects/{project['id']}", {"video_path": str(root / "fixture.mp4"),
+            request(base, f"/api/projects/{project['id']}", {"video_path": picked["path"],
                     "video_name": "fixture.mp4", "markers": {"1H": "00:00:00", "2H": "00:00:00"}})
             analysis_smoke(base, project["id"])
             job = request(base, "/api/jobs", {"match_id": project["id"], "options": {
@@ -220,7 +231,12 @@ def main():
     command = [str(args.server.resolve())] if args.server else [sys.executable, str(ROOT / "packaging" / "clipmaker_api_server.py")]
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        with backend(command, root / "data") as base:
+        smoke_env = {
+            **os.environ,
+            "VIZORPLAY_TEST_VIDEO_PICK": str(root / "video-pick.txt"),
+            "VIZORPLAY_EXPORT_DIR": str(root),
+        }
+        with backend(command, root / "data", env=smoke_env) as base:
             run(base, root)
         owner_shutdown_smoke(command, root)
 

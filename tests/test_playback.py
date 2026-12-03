@@ -377,6 +377,7 @@ class HlsApiTests(unittest.TestCase):
         self.video = self.root / "match.mkv"
         ffmpeg(*picture(), *tone(), "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "ac3",
                str(self.video))
+        self.server.approved_videos.add(self.video.resolve())
 
     def tearDown(self):
         self.server.shutdown()

@@ -48,14 +48,16 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 if __package__:
     from .match_store import (
-        ALIGNMENT_KEYS, LINK_KEYS, MATCH_FILES, MATCH_KEYS, PERIOD_KEYS, STORE_ID, VIDEO_SUFFIXES,
+        ALIGNMENT_KEYS, ANALYSIS_STATE_LIMIT, LINK_KEYS, MATCH_FILES, MATCH_KEYS, PERIOD_KEYS,
+        STORE_ID, VIDEO_SUFFIXES, _CONTROL_KEY, _STATE_KEY,
         MatchStore, _same_or_under, atomic_json, clamp_buffer, clean_analysis_state,
     )
     from .process_owner import watch_process_owner
     from . import update_check, user_folders
 else:
     from match_store import (
-        ALIGNMENT_KEYS, LINK_KEYS, MATCH_FILES, MATCH_KEYS, PERIOD_KEYS, STORE_ID, VIDEO_SUFFIXES,
+        ALIGNMENT_KEYS, ANALYSIS_STATE_LIMIT, LINK_KEYS, MATCH_FILES, MATCH_KEYS, PERIOD_KEYS,
+        STORE_ID, VIDEO_SUFFIXES, _CONTROL_KEY, _STATE_KEY,
         MatchStore, _same_or_under, atomic_json, clamp_buffer, clean_analysis_state,
     )
     from process_owner import watch_process_owner
@@ -68,6 +70,10 @@ from live.recorder import PART as LIVE_PART, SEGMENT_FILE as LIVE_FILE, LiveReco
 # Navigating here asks the Windows desktop shell to install the update
 # (src-tauri/src/lib.rs watches for it).
 INSTALL_UPDATE_PATH = "/__vizorplay__/install-update"
+
+
+PERFORMANCE_LOG = 40
+_PERFORMANCE_PAGE = re.compile(r"^[a-z0-9-]{1,32}$")
 
 
 def clean_performance(value: Any) -> dict[str, Any]:
@@ -111,13 +117,6 @@ def system_summary(ffmpeg: str) -> dict[str, Any]:
         encoder = "unknown"
     return {"system": platform.system() or sys.platform, "release": platform.release(), "machine": platform.machine(),
             "encoder": encoder}
-
-
-ANALYSIS_STATE_LIMIT = 20_000
-_STATE_KEY = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
-# Control keys mirror classic widget keys, some of which contain spaces
-# (e.g. "vl_selected_moment_Defensive Transition").
-_CONTROL_KEY = re.compile(r"^[A-Za-z0-9_. -]{1,64}$")
 
 
 def _is_within_dir(candidate: Path, base: Path | None) -> bool:

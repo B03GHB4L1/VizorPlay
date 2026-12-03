@@ -37,6 +37,7 @@ class ProjectFilteringTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
         self.server = create_server("127.0.0.1", 0, self.root / "data")
+        self.server.default_export_dir = self.root
         self.store = self.server.match_store
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.server.server_port}"

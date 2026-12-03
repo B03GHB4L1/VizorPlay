@@ -165,10 +165,12 @@ def main() -> int:
     args.evidence.mkdir(parents=True, exist_ok=True)
     temporary = tempfile.TemporaryDirectory(prefix="vizorplay-safari-")
     folder = Path(temporary.name)
-    fixtures = make_fixtures(folder)
+    data_dir = folder / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    fixtures = make_fixtures(data_dir)
     engine_port, driver_port = free_port(), free_port()
     engine = subprocess.Popen([sys.executable, str(ROOT / "packaging" / "clipmaker_api_server.py"), "--port", str(engine_port),
-                               "--data-dir", str(folder / "data")], stdout=open(args.evidence / "engine.log", "w"),
+                               "--data-dir", str(data_dir)], stdout=open(args.evidence / "engine.log", "w"),
                               stderr=subprocess.STDOUT)
     driver = subprocess.Popen(["safaridriver", "--port", str(driver_port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     base, webdriver = f"http://127.0.0.1:{engine_port}", f"http://127.0.0.1:{driver_port}"

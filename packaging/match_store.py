@@ -27,8 +27,11 @@ def atomic_json(path: Path, value: Any) -> None:
             os.unlink(temporary_name)
 
 
-PERFORMANCE_LOG = 40
-_PERFORMANCE_PAGE = re.compile(r"^[a-z0-9-]{1,32}$")
+ANALYSIS_STATE_LIMIT = 20_000
+_STATE_KEY = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+# Control keys mirror classic widget keys, some of which contain spaces
+# (e.g. "vl_selected_moment_Defensive Transition").
+_CONTROL_KEY = re.compile(r"^[A-Za-z0-9_. -]{1,64}$")
 
 
 
