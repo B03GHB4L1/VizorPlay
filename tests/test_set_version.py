@@ -43,6 +43,12 @@ class VersionTests(unittest.TestCase):
             found = re.search(r'name = "vizorplay"\r?\nversion = "([^"]+)"', lock.read_text(encoding="utf-8"))
             self.assertEqual(found.group(1), set_version.current())
 
+    def test_the_website_download_buttons_name_this_version(self):
+        site = (ROOT / "site/index.html").read_text(encoding="utf-8")
+        files = re.findall(r"releases/download/v([\d.]+)/", site)
+        self.assertTrue(files)
+        self.assertEqual(set(files), {set_version.current()})
+
     def test_only_a_newer_version_is_accepted(self):
         current = set_version.current()
         self.assertEqual(set_version.main([current]), 1)
