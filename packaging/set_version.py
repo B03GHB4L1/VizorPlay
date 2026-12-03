@@ -74,16 +74,32 @@ def main(argv: list[str]) -> int:
     if tuple(map(int, new.split("."))) <= tuple(map(int, old.split("."))):
         print(f"{new} is not newer than {old}: installed copies would not see it as an update.")
         return 1
+    import os
+    import tempfile
+
     for name in FILES:
         path = ROOT / name
         if not path.is_file():
+            print(f"Warning: {name} is missing and was skipped.", file=sys.stderr)
             continue
         raw = path.read_bytes()
         newline = "\r\n" if b"\r\n" in raw else "\n"
         text = raw.decode("utf-8").replace("\r\n", "\n")
         changed = replace_in(text, old, new, name)
         if changed != text:
-            path.write_bytes(changed.replace("\n", newline).encode("utf-8"))
+            fd, tmp_name = tempfile.mkstemp(prefix=".ver-", suffix=".tmp", dir=str(path.parent))
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(changed.replace("\n", newline).encode("utf-8"))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp_name, path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
             print(f"{name}: {old} -> {new}")
     return 0
 

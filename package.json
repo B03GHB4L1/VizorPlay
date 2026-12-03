@@ -1,6 +1,7 @@
 {
   "name": "vizorplay-desktop",
   "private": true,
+  "type": "module",
   "version": "1.0.5",
   "scripts": {
     "test:e2e": "python tests/browser_smoke.py",

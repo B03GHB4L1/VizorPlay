@@ -273,6 +273,7 @@ def _slugify_filename_part(value):
 
 
 def save_scraped_match_csv(df, home_team, away_team, save_dir, source="whoscored"):
+    import tempfile
     save_dir = os.path.join(save_dir, "match data")
     os.makedirs(save_dir, exist_ok=True)
     source = _slugify_filename_part(source or "whoscored").lower()
@@ -281,7 +282,17 @@ def save_scraped_match_csv(df, home_team, away_team, save_dir, source="whoscored
         f"_vs_{_slugify_filename_part(away_team)}_all_events.csv"
     )
     save_path = os.path.join(save_dir, filename)
-    df.to_csv(save_path, index=False, encoding="utf-8-sig")
+    fd, tmp_path = tempfile.mkstemp(prefix=".csv-", suffix=".tmp", dir=save_dir)
+    os.close(fd)
+    try:
+        df.to_csv(tmp_path, index=False, encoding="utf-8-sig")
+        os.replace(tmp_path, save_path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
     return save_path
 
 
@@ -359,7 +370,7 @@ def insert_ball_carries(events_df, log_func=None, home_team=None):
         match_events.loc[match_events["endX"].isna(), "endX"] = match_events.loc[match_events["endX"].isna(), "x"]
         match_events.loc[match_events["endY"].isna(), "endY"] = match_events.loc[match_events["endY"].isna(), "y"]
 
-        match_carries = pd.DataFrame()
+        match_carries = []
         for idx in range(len(match_events) - 1):
             match_event = match_events.iloc[idx]
             prev_evt_team = match_event.get("team", "")
@@ -484,10 +495,10 @@ def insert_ball_carries(events_df, log_func=None, home_team=None):
                     "awayTeam": next_evt.get("awayTeam", ""),
                     "matchDate": next_evt.get("matchDate", ""),
                 }
-                match_carries = pd.concat([match_carries, pd.DataFrame([carry])], ignore_index=True, sort=False)
+                match_carries.append(carry)
 
         if len(match_carries) > 0:
-            result_df = pd.concat([events_df, match_carries], ignore_index=True, sort=False)
+            result_df = pd.concat([events_df, pd.DataFrame(match_carries)], ignore_index=True, sort=False)
             order = result_df["period"].map(_PERIOD_SORT_ORDER).fillna(99)
             result_df = result_df.assign(_po=order).sort_values(["_po", "minute", "second"], kind="mergesort").drop(columns="_po").reset_index(drop=True)
             log_func(f"  Inserted {len(match_carries)} synthetic Carry events.")

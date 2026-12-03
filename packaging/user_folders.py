@@ -102,5 +102,8 @@ def reveal_folder(path: Path, platform: str = sys.platform,
     if platform == "win32":
         os.startfile(str(path))  # type: ignore[attr-defined]  # Explorer, in the foreground
         return
-    run(["open" if platform == "darwin" else "xdg-open", str(path)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = run(["open" if platform == "darwin" else "xdg-open", str(path)],
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if proc is not None and hasattr(proc, "wait"):
+        import threading
+        threading.Thread(target=proc.wait, daemon=True).start()

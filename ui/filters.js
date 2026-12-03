@@ -830,6 +830,9 @@ const renderTimeline = () => {
       handle.setAttribute("role", "slider");
       handle.tabIndex = 0;
       handle.setAttribute("aria-label", `Clip ${index + 1} ${edge}`);
+      handle.setAttribute("aria-valuemin", String(Math.round(clip.start)));
+      handle.setAttribute("aria-valuemax", String(Math.round(clip.end)));
+      handle.setAttribute("aria-valuenow", String(Math.round(edge === "start" ? clip.start : clip.end)));
       handle.dataset.edge = edge;
       return handle;
     });

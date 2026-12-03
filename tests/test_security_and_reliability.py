@@ -268,6 +268,36 @@ class MediumPriorityRegressionTests(unittest.TestCase):
                 (root / name).mkdir()
             self.assertEqual([p.name for p in parts_of(root)], ["part01", "part09", "part99", "part100", "part101"])
 
+    def test_chains_and_possession_spells_break_at_halftime(self):
+        df = pd.DataFrame([
+            {"period": "FirstHalf", "minute": 44, "second": 50, "type": "Pass", "team": "Home", "x": 30, "endX": 45, "prog_pass": 10.0},
+            {"period": "FirstHalf", "minute": 44, "second": 55, "type": "Pass", "team": "Home", "x": 45, "endX": 55, "prog_pass": 10.0},
+            {"period": "SecondHalf", "minute": 45, "second": 1, "type": "Pass", "team": "Home", "x": 55, "endX": 70, "prog_pass": 10.0},
+        ])
+        # Across halftime, 2 passes in 1H + 1 pass in 2H must NOT form a 3-action chain.
+        self.assertEqual(core.detect_progressive_chains(df, min_chain_length=3), [])
+        spells = core.detect_possession_carries(df)
+        self.assertTrue(all(s["start_period"] == s["end_period"] for s in spells))
+
+    def test_scoresway_pairs_shot_and_save_across_minute_boundary(self):
+        from app.scoresway_scraper import reclassify_shots_and_saves
+        df = pd.DataFrame([
+            {"period": "FirstHalf", "minute": 45, "second": 59, "type": "BlockedShot", "team": "Home",
+             "playerName": "Striker", "is_gk_save": False, "is_def_block": False},
+            {"period": "FirstHalf", "minute": 46, "second": 0, "type": "Save", "team": "Away",
+             "playerName": "Keeper", "is_gk_save": True, "is_def_block": False},
+        ])
+        out = reclassify_shots_and_saves(df, {})
+        self.assertEqual(out.loc[0, "type"], "SavedShot")
+
+    def test_players_status_rejects_tampered_file_of_same_size(self):
+        from app.telestration import players
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fake = players.model_path(folder)
+            fake.write_bytes(b"\x00" * players.MODEL_BYTES)
+            self.assertFalse(players.status(folder)["installed"])
+
 
 if __name__ == "__main__":
     unittest.main()

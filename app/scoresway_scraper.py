@@ -595,7 +595,7 @@ def insert_scoresway_ball_carries(events_df, log_func=None, home_team=None):
         match_events.loc[match_events["endX"].isna(), "endX"] = match_events.loc[match_events["endX"].isna(), "x"]
         match_events.loc[match_events["endY"].isna(), "endY"] = match_events.loc[match_events["endY"].isna(), "y"]
 
-        match_carries = pd.DataFrame()
+        match_carries = []
         for idx in range(len(match_events) - 1):
             match_event = match_events.iloc[idx]
             prev_evt_team = match_event.get("team", "")
@@ -717,10 +717,10 @@ def insert_scoresway_ball_carries(events_df, log_func=None, home_team=None):
                     "awayTeam": next_evt.get("awayTeam", ""),
                     "matchDate": next_evt.get("matchDate", ""),
                 }
-                match_carries = pd.concat([match_carries, pd.DataFrame([carry])], ignore_index=True, sort=False)
+                match_carries.append(carry)
 
         if len(match_carries) > 0:
-            result_df = pd.concat([events_df, match_carries], ignore_index=True, sort=False)
+            result_df = pd.concat([events_df, pd.DataFrame(match_carries)], ignore_index=True, sort=False)
             period_order = {
                 "FirstHalf": 1, "SecondHalf": 2,
                 "FirstPeriodOfExtraTime": 3, "SecondPeriodOfExtraTime": 4,
@@ -775,29 +775,27 @@ def reclassify_shots_and_saves(df, context):
     save_events = df[df["type"] == "Save"][
         ["minute", "second", "period", "is_gk_save", "is_def_block"]
     ].copy()
+    save_events["_t"] = save_events["minute"].astype(int) * 60 + save_events["second"].astype(int)
     ball_touches = df[df["type"] == "BallTouch"][
         ["minute", "second", "period", "team"]
     ].copy()
+    ball_touches["_t"] = ball_touches["minute"].astype(int) * 60 + ball_touches["second"].astype(int)
 
     def paired_save(row):
-        minute = int(row["minute"])
-        second = int(row["second"])
+        t = int(row["minute"]) * 60 + int(row["second"])
         period = str(row["period"])
         return save_events[
-            (save_events["minute"].astype(int) == minute)
-            & (save_events["period"].astype(str) == period)
-            & (save_events["second"].astype(int).isin([second, second + 1]))
+            (save_events["period"].astype(str) == period)
+            & (save_events["_t"].isin([t, t + 1]))
         ]
 
     def followed_by_own_ball_touch(row):
-        minute = int(row["minute"])
-        second = int(row["second"])
+        t = int(row["minute"]) * 60 + int(row["second"])
         period = str(row["period"])
         team = str(row.get("team", ""))
         touches = ball_touches[
-            (ball_touches["minute"].astype(int) == minute)
-            & (ball_touches["period"].astype(str) == period)
-            & (ball_touches["second"].astype(int).isin([second + 1, second + 2]))
+            (ball_touches["period"].astype(str) == period)
+            & (ball_touches["_t"].isin([t + 1, t + 2]))
             & (ball_touches["team"].astype(str) == team)
         ]
         return not touches.empty
@@ -846,13 +844,14 @@ def add_keeper_save_zones(df):
     df = df.copy()
     saves = df.index[(df["type"] == "Save") & df["is_gk_save"].astype(bool)
                      & ~df[list(ZONE_COLUMNS)].astype(bool).any(axis=1)]
-    shots = df[df["type"].isin(SHOT_TYPES)]
+    shots = df[df["type"].isin(SHOT_TYPES)].copy()
+    shots["_t"] = shots["minute"].astype(int) * 60 + shots["second"].astype(int)
     for index in saves:
         save = df.loc[index]
+        save_t = int(save["minute"]) * 60 + int(save["second"])
         paired = shots[
             (shots["period"].astype(str) == str(save["period"]))
-            & (shots["minute"].astype(int) == int(save["minute"]))
-            & (shots["second"].astype(int).isin([int(save["second"]), int(save["second"]) - 1]))
+            & (shots["_t"].isin([save_t, save_t - 1]))
         ]
         if save["team"]:
             paired = paired[paired["team"].astype(str) != str(save["team"])]

@@ -1678,10 +1678,12 @@ def detect_progressive_chains(df_all, min_chain_length=3):
     chains     = []
     chain_idxs = []
     current_team = None
+    current_period = None
 
     for idx, row in df_all.iterrows():
         row_type = row.get("type", "")
         row_team = row.get("team", "")
+        row_period = row.get("period", "")
         is_prog  = False
 
         if has_prog_pass and row_type == "Pass":
@@ -1695,14 +1697,17 @@ def detect_progressive_chains(df_all, min_chain_length=3):
             except (TypeError, ValueError):
                 is_prog = bool(row.get("prog_carry"))
 
-        if is_prog and (current_team is None or row_team == current_team):
+        same_period = current_period is None or row_period == current_period
+        if is_prog and same_period and (current_team is None or row_team == current_team):
             chain_idxs.append(idx)
             current_team = row_team
+            current_period = row_period
         else:
             if len(chain_idxs) >= min_chain_length:
                 chains.append(_build_chain(chain_idxs, current_team))
-            chain_idxs   = [idx] if is_prog else []
-            current_team = row_team if is_prog else None
+            chain_idxs     = [idx] if is_prog else []
+            current_team   = row_team if is_prog else None
+            current_period = row_period if is_prog else None
 
     if len(chain_idxs) >= min_chain_length:
         chains.append(_build_chain(chain_idxs, current_team))
@@ -1777,14 +1782,16 @@ def detect_possession_carries(df_all):
             return True, row_team, [(idx, row)]
         return False, None, []
 
-    carries     = []
-    in_spell    = False
-    spell_team  = None
+    carries      = []
+    in_spell     = False
+    spell_team   = None
+    spell_period = None
     spell_events = []
 
     for idx, row in df_all.iterrows():
         row_team = str(row.get("team", "") or "").strip()
         row_type = str(row.get("type", "") or "").strip()
+        row_period = row.get("period", "")
 
         # Skip events with no team (Out/ball-out-of-play markers, neutral events).
         # The next attributed event will determine who retook possession.
@@ -1793,9 +1800,10 @@ def detect_possession_carries(df_all):
 
         if not in_spell:
             in_spell, spell_team, spell_events = _try_open(row_team, idx, row)
+            spell_period = row_period if in_spell else None
 
         else:
-            if row_team == spell_team:
+            if row_team == spell_team and row_period == spell_period:
                 spell_events.append((idx, row))
 
                 # A shot terminates the spell; include it then evaluate
@@ -1803,10 +1811,10 @@ def detect_possession_carries(df_all):
                     carry = _build(spell_events, spell_team)
                     if carry["starts_in_own_half"] and carry["end_x"] > 50:
                         carries.append(carry)
-                    in_spell, spell_team, spell_events = False, None, []
+                    in_spell, spell_team, spell_period, spell_events = False, None, None, []
 
             else:
-                # Possession changed — evaluate the completed spell
+                # Possession or period changed — evaluate the completed spell
                 if spell_events:
                     carry = _build(spell_events, spell_team)
                     if carry["starts_in_own_half"] and carry["end_x"] > 50:
@@ -1814,6 +1822,7 @@ def detect_possession_carries(df_all):
 
                 # Immediately try to open a new spell for the new team
                 in_spell, spell_team, spell_events = _try_open(row_team, idx, row)
+                spell_period = row_period if in_spell else None
 
     # Finalise any open spell at end of data
     if in_spell and spell_events:

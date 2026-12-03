@@ -120,7 +120,7 @@ def _scene_histogram(frame: Any) -> Any:
 def _shirt_histogram(frame: Any, box: tuple[int, int, int, int]) -> Any:
     """Colour of the upper body inside the box, grass masked out (None if too little is left)."""
     x, y, w, h = box
-    region = frame[max(0, y + int(h * 0.2)):max(1, y + int(h * 0.55)), max(0, x + int(w * 0.2)):max(1, x + int(w * 0.8))]
+    region = frame[max(0, y + int(h * 0.2)):max(0, y + int(h * 0.55)), max(0, x + int(w * 0.2)):max(0, x + int(w * 0.8))]
     if region.size == 0:
         return None
     hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)

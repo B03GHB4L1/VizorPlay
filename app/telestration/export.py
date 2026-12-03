@@ -724,6 +724,9 @@ def run_sequence(ffmpeg: str, items: list[dict[str, Any]], folder: Path, name: s
     finally:
         for session in sessions:
             shutil.rmtree(session["folder"], ignore_errors=True)
+        for item in items:
+            if item.get("kind") == "still" and isinstance(item.get("png"), Path):
+                shutil.rmtree(item["png"].parent, ignore_errors=True)
 
 
 def run_export(ffmpeg: str, session: dict[str, Any], folder: Path, name: str, save: Callable[..., Path],

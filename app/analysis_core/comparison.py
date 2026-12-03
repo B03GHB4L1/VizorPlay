@@ -175,8 +175,9 @@ def build_view(frames, controls, light_mode=True):
         result["notice"] = "Select two players to compare."
         return result
 
-    p1_ev = df_all[df_all["playerName"] == player1].copy()
-    p2_ev = df_all[df_all["playerName"] == player2].copy()
+    team1, team2 = chosen["1"]["team"], chosen["2"]["team"]
+    p1_ev = df_all[(df_all["playerName"] == player1) & (df_all["team"] == team1)].copy()
+    p2_ev = df_all[(df_all["playerName"] == player2) & (df_all["team"] == team2)].copy()
     p1_gk, p2_gk = helpers._is_gk(p1_ev), helpers._is_gk(p2_ev)
     if p1_gk != p2_gk:
         result["warning"] = (

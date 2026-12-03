@@ -53,7 +53,8 @@ def _digest(path: Path) -> str:
 
 def status(folder: Path) -> dict[str, Any]:
     path = model_path(folder)
-    return {"installed": path.is_file() and path.stat().st_size == MODEL_BYTES, "bytes": MODEL_BYTES,
+    installed = path.is_file() and path.stat().st_size == MODEL_BYTES and _digest(path) == MODEL_SHA256
+    return {"installed": installed, "bytes": MODEL_BYTES,
             "label": MODEL_LABEL, "source": MODEL_URL}
 
 
@@ -219,8 +220,8 @@ def on_grass(hsv: Any, box: Any) -> bool:
     import cv2
     x, y, w, h = box
     height, width = hsv.shape[:2]
-    x0, x1 = int(max(0, x - w * 0.5)), int(min(width, x + w * 1.5))
-    y0, y1 = int(min(height - 1, y + h * 0.9)), int(min(height, y + h * 1.15 + 2))
+    x0, x1 = int(max(0, x - w * 0.5)), int(max(0, min(width, x + w * 1.5)))
+    y0, y1 = int(max(0, min(height - 1, y + h * 0.9))), int(max(0, min(height, y + h * 1.15 + 2)))
     strip = hsv[y0:y1, x0:x1]
     if strip.size == 0:
         return True  # feet at the bottom edge of the frame
