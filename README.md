@@ -16,10 +16,11 @@ Pick a match, choose what you want to see (for example, every pass by one
 player, or every shot), and VizorPlay cuts those moments out of your match video
 for you.
 
-- **Get the match details automatically.** Paste a link to a match on Scoresway
-  or WhoScored and VizorPlay downloads the list of everything that happened in
-  it: every pass, shot, tackle and more, with the time it happened. You can
-  also use your own spreadsheet file (CSV).
+- **Get the match details.** Bring your own spreadsheet file (CSV), or load a
+  match from a Scoresway or WhoScored link. A link is read on your own computer
+  when you ask, and the details stay in your project. Those sites have their own
+  terms of use, and following them is up to you. The CSV route works without
+  either site.
 - **Add your match video.** One file for the whole match, or a separate file
   for each half.
 - **Choose the moments you want.** Filter by player, team, type of action,
