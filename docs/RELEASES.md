@@ -97,8 +97,15 @@ To render a tag-archive formula locally when troubleshooting, run:
 python packaging/render_homebrew_formula.py --version 1.0.5 --sha256 HASH --output Formula/vizorplay.rb
 ```
 
-The resulting formula belongs in the separate `homebrew-vizorplay` tap.
-Once that tap is published, macOS users install and upgrade with:
+The resulting formula belongs in the separate `homebrew-vizorplay` tap. After a
+release is published, the `homebrew-tap` job in `release.yml` copies the
+release's `vizorplay.rb` to `Formula/vizorplay.rb` in the tap and commits
+`vizorplay X.Y.Z`. It needs the repository secret `HOMEBREW_TAP_TOKEN`: a
+fine-grained token limited to `B03GHB4L1/homebrew-vizorplay` with
+**Contents: Read and write**. Without it the job fails with a message, the
+release itself stays published, and the formula must be copied by hand.
+
+macOS users install and upgrade with:
 
 ```text
 brew tap B03GHB4L1/vizorplay
