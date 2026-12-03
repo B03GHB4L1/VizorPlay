@@ -6,6 +6,7 @@ swaps in an analysis_core.st_shim.Recorder for each render, and sets the
 page-level globals ``df_all``, ``team`` and ``match_name`` the functions read.
 """
 # flake8: noqa
+import math
 import os
 import shutil
 import subprocess

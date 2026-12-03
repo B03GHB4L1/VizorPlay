@@ -236,7 +236,8 @@ class UpdaterWiringTests(unittest.TestCase):
             self.assertIn(f"VizorPlay_${{VERSION}}_{arch}.app.tar.gz", workflow)
             self.assertIn("--updater-archive", workflow)
         release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        self.assertEqual(release.count("secrets: inherit"), 3)
+        self.assertIn("TAURI_SIGNING_PRIVATE_KEY", release)
+        self.assertEqual(release.count("secrets: inherit"), 2)
 
     def test_ci_signs_and_tests_the_windows_update_and_release_publishes_the_feed(self):
         e2e = (ROOT / ".github/workflows/e2e.yml").read_text(encoding="utf-8")

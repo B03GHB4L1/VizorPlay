@@ -185,6 +185,7 @@ class PrepareApiTests(unittest.TestCase):
         make_video(normal)
         self.video = self.root / "Chelsea vs Hull City.mp4"
         split_into_pieces(normal, self.video)
+        self.server.approved_videos.add(self.video.resolve())
         # The engine imports app/ modules by their own names.
         import video_layout as engine_layout
         self.threshold = patch.object(engine_layout, "MANY_PIECES", 3)
