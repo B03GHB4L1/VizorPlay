@@ -529,10 +529,10 @@ def _apply_xt_and_progressive(df, app_dir, log, carry_inserter=None):
                 return np.nan
 
             dfxT["start_zone_value_xT"] = dfxT[["x1_bin_xT", "y1_bin_xT"]].apply(
-                lambda row: get_zone_value(row[0], row[1]), axis=1
+                lambda row: get_zone_value(row.iloc[0], row.iloc[1]), axis=1
             )
             dfxT["end_zone_value_xT"] = dfxT[["x2_bin_xT", "y2_bin_xT"]].apply(
-                lambda row: get_zone_value(row[0], row[1]), axis=1
+                lambda row: get_zone_value(row.iloc[0], row.iloc[1]), axis=1
             )
             dfxT["xT"] = dfxT["end_zone_value_xT"] - dfxT["start_zone_value_xT"]
             df["xT"] = np.nan
@@ -640,7 +640,7 @@ def scrape_whoscored(url, log_queue, app_dir, enrich_xg=True):
                 "Sec-Fetch-Dest": "document",
                 "Sec-Fetch-Mode": "navigate",
                 "Sec-Fetch-Site": "none",
-                "Sec-Fetch-User": "[CLR]1",
+                "Sec-Fetch-User": "?1",
                 "Cache-Control": "max-age=0",
             })
         try:

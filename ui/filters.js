@@ -1094,21 +1094,6 @@ const renderJob = (job) => {
   saveProject(activeMatch.id, { status: "complete", export_history: activeMatch.export_history }).catch((error) => showToast(error.message));
 };
 
-const pollJob = async (jobId) => {
-  try {
-    const result = await apiRequest(`/api/jobs/${jobId}`);
-    renderJob(result.job);
-    if (!["complete", "failed", "cancelled"].includes(result.job.status)) {
-      setTimeout(() => pollJob(jobId), 300);
-    }
-  } catch (error) {
-    jobState.textContent = "Connection interrupted";
-    field("job-detail").textContent = "Reconnecting to the engine...";
-    jobLogs.textContent = error.message;
-    setTimeout(() => pollJob(jobId), 2000);
-  }
-};
-
 // ---------------------------------------------------------------------------
 // The matches a project uses: the Matches filter, adding saved matches, taking one out
 // ---------------------------------------------------------------------------

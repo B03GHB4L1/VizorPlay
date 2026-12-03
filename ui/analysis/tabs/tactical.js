@@ -3,19 +3,7 @@
 // draws them and turns recorded controls back into inputs.
 import { projectRequest } from "../../projects.js";
 import { saveClipButton, plotlyConfig } from "../../save-clip.js";
-
-const el = (tag, attributes = {}, ...children) => {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(attributes)) {
-    if (value === undefined || value === null || value === false) continue;
-    if (key === "class") node.className = value;
-    else if (key === "text") node.textContent = value;
-    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
-    else node.setAttribute(key, value === true ? "" : value);
-  }
-  node.append(...children.filter(Boolean));
-  return node;
-};
+import { el, loadPlotly } from "../dom.js";
 
 // Tabs whose single pitch map sits beside its controls and stats, not under them.
 const SIDE_BY_SIDE_TABS = new Set(["defensive-transitions", "attacking-transitions"]);
@@ -60,18 +48,6 @@ const pitchLayout = (target, figure) => {
   // Capped so the whole pitch fits the window.
   adjusted.height = Math.round(Math.min(Math.max(natural, (narrow ? 240 : 360) + labelRoom), Math.max(420, window.innerHeight - 120) + labelRoom));
   return adjusted;
-};
-
-let plotlyLoading = null;
-const loadPlotly = () => {
-  if (window.Plotly) return Promise.resolve(window.Plotly);
-  plotlyLoading ||= new Promise((resolve, reject) => {
-    const script = el("script", { src: "/analysis-component/plotly-2.27.0.min.js" });
-    script.onload = () => resolve(window.Plotly);
-    script.onerror = () => { plotlyLoading = null; reject(new Error("Could not load the chart library.")); };
-    document.head.append(script);
-  });
-  return plotlyLoading;
 };
 
 // Classic panels use inline-styled HTML built from match data; keep only
