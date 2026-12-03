@@ -845,9 +845,10 @@ def exercise_scope_counts(page):
         data["qualifiers"] = [
             {"flag": "successful_only", "label": "Successful", "group": "Outcome & movement",
              "available": True, "count": 2},
-            *[item for item in data["qualifiers"] if item["flag"] != "successful_only"],
+            *[{**item, "available": False, "count": 0}
+              for item in data["qualifiers"] if item["flag"] != "successful_only"],
         ]
-        data["events"]["qualifiers"]["successful_only"] = [0, 1]
+        data["events"]["qualifiers"] = {"successful_only": [0, 1]}
         route.fulfill(response=response, json=data)
 
     page.route("**/api/filter-options", add_qualifier)
