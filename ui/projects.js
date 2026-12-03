@@ -179,7 +179,7 @@ export const openProjects = async () => {
     const link = document.createElement("a");
     link.href = `/?project=${encodeURIComponent(project.id)}`;
     const name = document.createElement("strong");
-    name.textContent = project.project_name || `${project.home_team} vs ${project.away_team}`;
+    name.textContent = projectTitle(project);
     const metadata = document.createElement("small");
     metadata.textContent = `${Number(project.event_count || 0).toLocaleString()} events | ${new Date(project.updated_at).toLocaleString()}`;
     link.append(name, metadata);

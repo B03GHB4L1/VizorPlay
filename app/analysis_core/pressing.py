@@ -1,6 +1,7 @@
 """Pressing & high turnovers: map option (moved from smp_component.pressing_map) and native view."""
 from __future__ import annotations
 
+import html
 import math
 
 from .common import map_context
@@ -70,7 +71,7 @@ def pressing_option(press_wins, selected_idx=None, light_mode=False, context_tit
                 "value": [px, py],
                 "customdata": int(w.get("idx")),
                 "symbolSize": 22 if selected else 16,
-                "tooltip": f"<b>{w.get('playerName', '')}</b><br>{w.get('type', '')} {w.get('minute', 0)}'{int(w.get('second', 0) or 0):02d}\" {p}<br>Zone: {label}",
+                "tooltip": f"<b>{html.escape(str(w.get('playerName', '')))}</b><br>{html.escape(str(w.get('type', '')))} {w.get('minute', 0)}'{int(w.get('second', 0) or 0):02d}\" {p}<br>Zone: {html.escape(str(label))}",
                 "itemStyle": {
                     "color": color,
                     "borderColor": "#1f4218" if light_mode and zone == "High" else _marker_border,
@@ -140,6 +141,8 @@ def build_view(frames, controls, light_mode=True):
     if df_all is None or df_all.empty:
         return view(empty="No match data loaded.")
     teams = team_options(df_all, frames.home_team, frames.away_team)
+    if not teams:
+        return view(empty="No team data found in this match.")
     team = controls.get("team") if controls.get("team") in teams else teams[0]
     zone = controls.get("zone") if controls.get("zone") in ZONES else ZONES[0]
     result = view(filters=[segmented("team", "Team", teams, team), segmented("zone", "Zone", ZONES, zone)],

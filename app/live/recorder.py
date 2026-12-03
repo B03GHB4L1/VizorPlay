@@ -34,7 +34,7 @@ LISTEN_PORTS = {"rtmp": 1935, "srt": 9000}
 LOW_DISK = 2 * 1024 ** 3      # warn below 2 GB free
 STOP_DISK = 300 * 1024 ** 2   # stop below 300 MB free, before the disk fills
 RETRY_SECONDS = 2
-PART = re.compile(r"^part\d{2}$")
+PART = re.compile(r"^part(\d+)$")
 SEGMENT_FILE = re.compile(r"^(init\.mp4|seg_\d{5}\.m4s)$")
 PROJECT_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 META = "recording.json"
@@ -53,11 +53,15 @@ def protocols(ffmpeg: str) -> set[str]:
     if ffmpeg not in _protocols:
         try:
             text = subprocess.run([ffmpeg, "-hide_banner", "-protocols"], capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace",
                                   timeout=20, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW).stdout
         except (OSError, subprocess.SubprocessError):
-            text = ""
+            return set()
         inputs = text.split("Input:", 1)[-1].split("Output:", 1)[0]
-        _protocols[ffmpeg] = {line.strip() for line in inputs.splitlines() if line.strip()}
+        found = {line.strip() for line in inputs.splitlines() if line.strip()}
+        if found:
+            _protocols[ffmpeg] = found
+        return found
     return _protocols[ffmpeg]
 
 
@@ -205,7 +209,9 @@ def settle_playlist(part: Path, tries: int = 20) -> None:
 def parts_of(folder: Path) -> list[Path]:
     # Saving deletes the folder once the video is joined, possibly while the page asks for the status.
     try:
-        return sorted(path for path in folder.iterdir() if path.is_dir() and PART.match(path.name))
+        matches = [(int(m.group(1)), path) for path in folder.iterdir()
+                   if path.is_dir() and (m := PART.match(path.name))]
+        return [path for _, path in sorted(matches)]
     except OSError:
         return []
 
@@ -488,35 +494,41 @@ def join(ffmpeg: str, folder: Path, output: Path, run: Callable[..., Any] = subp
         raise ValueError("Nothing was recorded.")
     output.parent.mkdir(parents=True, exist_ok=True)
     pieces = []
-    for part in parts:
-        # A closed playlist of the finished segments: a part cut off by a drop or crash
-        # has no end tag, and FFmpeg would otherwise wait for it to grow.
-        lines = ["#EXTM3U", "#EXT-X-VERSION:7", f"#EXT-X-TARGETDURATION:{SEGMENT_SECONDS + 1}",
-                 "#EXT-X-MEDIA-SEQUENCE:0", '#EXT-X-MAP:URI="init.mp4"']
-        for name, duration in read_playlist(part):
-            lines += [f"#EXTINF:{duration:.6f},", name]
-        (part / "join.m3u8").write_text("\n".join(lines + ["#EXT-X-ENDLIST", ""]), encoding="utf-8")
-        piece = folder / f"{part.name}.mp4"
-        _ffmpeg(run, [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-allowed_extensions", "ALL",
-                      "-i", "join.m3u8", "-c", "copy", str(piece)], cwd=part)
-        pieces.append(piece)
     temporary = output.with_name(output.stem + ".joining.mp4")
-    if len(pieces) == 1:
-        _ffmpeg(run, [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(pieces[0]), "-c", "copy",
-                      "-movflags", "+faststart", str(temporary)])
-    else:
-        listing = folder / "join.txt"
-        listing.write_text("".join(f"file '{piece.name}'\n" for piece in pieces), encoding="utf-8")
-        _ffmpeg(run, [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
-                      "-i", listing.name, "-c", "copy", "-movflags", "+faststart", str(temporary)], cwd=folder)
-    length = media_seconds(ffmpeg, temporary)
-    if length <= 0:
-        temporary.unlink(missing_ok=True)
-        raise ValueError("The joined recording could not be read back.")
-    os.replace(temporary, output)
-    for piece in pieces:
-        piece.unlink(missing_ok=True)
-    return length
+    listing = folder / "join.txt"
+    succeeded = False
+    try:
+        for part in parts:
+            # A closed playlist of the finished segments: a part cut off by a drop or crash
+            # has no end tag, and FFmpeg would otherwise wait for it to grow.
+            lines = ["#EXTM3U", "#EXT-X-VERSION:7", f"#EXT-X-TARGETDURATION:{SEGMENT_SECONDS + 1}",
+                     "#EXT-X-MEDIA-SEQUENCE:0", '#EXT-X-MAP:URI="init.mp4"']
+            for name, duration in read_playlist(part):
+                lines += [f"#EXTINF:{duration:.6f},", name]
+            (part / "join.m3u8").write_text("\n".join(lines + ["#EXT-X-ENDLIST", ""]), encoding="utf-8")
+            piece = folder / f"{part.name}.mp4"
+            _ffmpeg(run, [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-allowed_extensions", "ALL",
+                          "-i", "join.m3u8", "-c", "copy", str(piece)], cwd=part)
+            pieces.append(piece)
+        if len(pieces) == 1:
+            _ffmpeg(run, [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(pieces[0]), "-c", "copy",
+                          "-movflags", "+faststart", str(temporary)])
+        else:
+            listing.write_text("".join(f"file '{piece.name}'\n" for piece in pieces), encoding="utf-8")
+            _ffmpeg(run, [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
+                          "-i", listing.name, "-c", "copy", "-movflags", "+faststart", str(temporary)], cwd=folder)
+        length = media_seconds(ffmpeg, temporary)
+        if length <= 0:
+            raise ValueError("The joined recording could not be read back.")
+        os.replace(temporary, output)
+        succeeded = True
+        return length
+    finally:
+        if not succeeded:
+            temporary.unlink(missing_ok=True)
+        listing.unlink(missing_ok=True)
+        for piece in pieces:
+            piece.unlink(missing_ok=True)
 
 
 CLIP_LIMIT = 300  # seconds: a clip, not a half
@@ -564,14 +576,15 @@ def cut(ffmpeg: str, folder: Path, start: float, end: float, output: str,
 
 
 def _ffmpeg(run: Callable[..., Any], command: list[str], cwd: Path | None = None) -> None:
-    result = run(command, cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                 timeout=3600, creationflags=_NO_WINDOW)
+    result = run(command, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                 stdin=subprocess.DEVNULL, timeout=3600, creationflags=_NO_WINDOW)
     if result.returncode != 0:
         raise ValueError(f"Joining the recording failed: {(result.stderr or '').strip()[-300:]}")
 
 
 def media_seconds(ffmpeg: str, path: Path) -> float:
     result = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace",
                             stdin=subprocess.DEVNULL, timeout=60, creationflags=_NO_WINDOW)
     match = re.search(r"Duration: (\d+):(\d+):([\d.]+)", result.stderr or "")
     if not match:

@@ -721,7 +721,14 @@ def insert_scoresway_ball_carries(events_df, log_func=None, home_team=None):
 
         if len(match_carries) > 0:
             result_df = pd.concat([events_df, match_carries], ignore_index=True, sort=False)
-            result_df = result_df.sort_values(["period", "minute", "second"]).reset_index(drop=True)
+            period_order = {
+                "FirstHalf": 1, "SecondHalf": 2,
+                "FirstPeriodOfExtraTime": 3, "SecondPeriodOfExtraTime": 4,
+                "ExtraTimeFirstHalf": 3, "ExtraTimeSecondHalf": 4,
+                "PenaltyShootout": 5,
+            }
+            order = result_df["period"].map(period_order).fillna(99)
+            result_df = result_df.assign(_po=order).sort_values(["_po", "minute", "second"], kind="mergesort").drop(columns="_po").reset_index(drop=True)
             log_func(f"  Inserted {len(match_carries)} Scoresway synthetic Carry events.")
             return result_df
     except Exception as exc:
@@ -1097,7 +1104,7 @@ def performfeeds_kind(response_url, match_id=None):
     return kind
 
 
-def discover_with_browser(url, match_id=None, log=lambda msg: None):
+def discover_with_browser(url, match_id=None, log=lambda msg: None, feed_urls_out=None):
     """Let the page's scripts run in the installed browser and capture its feeds.
 
     Pages such as the match summary load the match feed but not the event
@@ -1120,11 +1127,14 @@ def discover_with_browser(url, match_id=None, log=lambda msg: None):
     if match_text and not event_text and found:
         event_url = (f"https://api.performfeeds.com/soccerdata/matchevent/{found.group(1)}/{found.group(2)}"
                      "?_rt=c&_lcl=en&_fmt=json")
+        feed_urls.setdefault("matchevent", event_url)
         log("Loading the event feed named by the page's match feed...")
         try:
             event_text = _fetch_url(event_url)
         except Exception as exc:
             log(f"Event feed request failed: {exc}")
+    if isinstance(feed_urls_out, dict):
+        feed_urls_out.update(feed_urls)
     return match_text, event_text
 
 
@@ -1149,7 +1159,7 @@ def fetch_scoresway_feed_data(url, log=lambda msg: None):
         log("Trying browser network capture...")
         from browser_capture import BrowserUnavailable
         try:
-            match_text, event_text = discover_with_browser(url, match_id=match_id, log=log)
+            match_text, event_text = discover_with_browser(url, match_id=match_id, log=log, feed_urls_out=feeds)
         except BrowserUnavailable as exc:
             raise ValueError(f"The page did not list its data feeds. {exc}") from exc
         except Exception as exc:

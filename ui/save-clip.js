@@ -301,6 +301,8 @@ export const annotateClip = async (url, name, button, projectId = activeProjectI
   try {
     if (!projectId) throw new Error("Open a saved project first.");
     const { clip } = await post("/api/editor/clips", { project_id: projectId, media, name });
+    const { flushProject } = await import("./projects.js");
+    await flushProject();
     window.location.href = `/annotate.html?project=${encodeURIComponent(projectId)}&clip=${encodeURIComponent(clip.id)}`;
     return clip;
   } catch (error) {

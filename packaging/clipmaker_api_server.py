@@ -183,14 +183,56 @@ VIDEO_SUFFIXES = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts"}
 PERIOD_KEYS = {"1H", "2H", "ET1", "ET2", "PEN"}
 
 
-def clean_client_project(body: dict[str, Any], existing: dict[str, Any] | None) -> dict[str, Any]:
+def _is_within_dir(candidate: Path, base: Path | None) -> bool:
+    if base is None:
+        return False
+    try:
+        candidate.resolve().relative_to(base.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def validate_output_dir(
+    requested: str,
+    *,
+    existing_output_dir: str = "",
+    approved_output_dirs: set[Path] | None = None,
+    data_dir: Path | None = None,
+    default_export_dir: Path | None = None,
+) -> Path:
+    """Validate a client-supplied export directory against approved locations."""
+    candidate = Path(requested).expanduser().resolve()
+    if existing_output_dir:
+        try:
+            if candidate == Path(existing_output_dir).expanduser().resolve():
+                return candidate
+        except OSError:
+            pass
+    if approved_output_dirs is not None and candidate in approved_output_dirs:
+        return candidate
+    if _is_within_dir(candidate, default_export_dir) or _is_within_dir(candidate, data_dir):
+        return candidate
+    raise ValueError("Choose an export folder with the folder picker.")
+
+
+def clean_client_project(
+    body: dict[str, Any],
+    existing: dict[str, Any] | None,
+    *,
+    approved_videos: set[Path] | None = None,
+    approved_output_dirs: set[Path] | None = None,
+    data_dir: Path | None = None,
+    default_export_dir: Path | None = None,
+) -> dict[str, Any]:
     """Validate file paths a browser request may set on a project.
 
     Paths are later served back through /api/media and read by /api/events, so
     a request must not be able to point them at arbitrary files (AGENTS.md:
     no arbitrary filesystem access through the browser API). Event data only
-    comes from scraping or importing; videos must be existing video files.
-    Unchanged values are accepted so a project whose video moved still saves."""
+    comes from scraping or importing; new videos must come from the native file
+    picker (or app data), and unchanged values are accepted so a project whose
+    video moved still saves."""
     existing = existing or {}
     body = dict(body)
     if "csv_path" in body and str(body.get("csv_path") or "") != str(existing.get("csv_path") or ""):
@@ -210,6 +252,9 @@ def clean_client_project(body: dict[str, Any], existing: dict[str, Any] | None) 
         path = Path(text)
         if path.suffix.lower() not in VIDEO_SUFFIXES or not path.is_file():
             raise ValueError("Choose an existing video file (MP4, MKV, MOV, AVI, WebM, M4V or TS).")
+        resolved = path.resolve()
+        if approved_videos is not None and resolved not in approved_videos and not _is_within_dir(resolved, data_dir):
+            raise ValueError("Choose the video with the file picker.")
         return str(path)
 
     if "video_path" in body:
@@ -220,6 +265,17 @@ def clean_client_project(body: dict[str, Any], existing: dict[str, Any] | None) 
             raise ValueError("Period videos must be keyed by 1H, 2H, ET1, ET2 or PEN.")
         previous = existing.get("period_videos") or {}
         body["period_videos"] = {key: video(value, previous.get(key)) for key, value in videos.items()}
+    if isinstance(body.get("filter_settings"), dict):
+        requested_dir = str(body["filter_settings"].get("output_dir") or "").strip().strip('"')
+        if requested_dir:
+            prev_dir = str((existing.get("filter_settings") or {}).get("output_dir") or "").strip().strip('"')
+            validate_output_dir(
+                requested_dir,
+                existing_output_dir=prev_dir,
+                approved_output_dirs=approved_output_dirs,
+                data_dir=data_dir,
+                default_export_dir=default_export_dir,
+            )
     return body
 
 
@@ -787,7 +843,10 @@ class MatchStore:
             if self._migrated:
                 return
             for path in sorted((self.data_dir / "projects").glob("*/project.json")):
-                value = self._read(path, "project")
+                try:
+                    value = self._read(path, "project")
+                except (ValueError, OSError):
+                    continue
                 if int(value.get("schema_version") or 1) < self.SCHEMA:
                     self._migrate_one(value, path.parent, keep_project=True)
             if self.path.exists():
@@ -1057,10 +1116,16 @@ def choose_output_folder(initial_dir: str = "") -> Path | None:
                 return None
             raise ValueError("The macOS folder picker is unavailable. Enter an export folder path instead.")
         return Path(selected.stdout.strip()).resolve()
-    import tkinter as tk
-    from tkinter import filedialog
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except ImportError:
+        raise ValueError("The desktop folder picker is unavailable on this computer.") from None
 
-    root = tk.Tk()
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        raise ValueError("The desktop folder picker could not open.") from None
     root.withdraw()
     root.attributes("-topmost", True)
     options: dict[str, Any] = {"parent": root, "title": "Choose export folder"}
@@ -2460,6 +2525,9 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and origin not in {f"http://{expected}", f"http://localhost:{self.server.server_port}"}:
             raise ValueError("Requests from other websites are not allowed.")
+        fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if fetch_site == "cross-site":
+            raise ValueError("Requests from other websites are not allowed.")
 
     def library(self) -> list[dict[str, Any]]:
         """Every saved match, with the projects that use it."""
@@ -3534,9 +3602,21 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 return
             if path.startswith("/api/projects/"):
                 project_id = path.rsplit("/", 1)[-1]
-                if self.store.get(project_id) is None:
+                existing_project = self.store.get(project_id)
+                if existing_project is None:
                     raise ValueError("Project not found")
-                saved = self.store.upsert({**clean_client_project(body, self.store.get(project_id)), "id": project_id})
+                with self.server._approval_lock:  # type: ignore[attr-defined]
+                    approved_videos = set(self.server.approved_videos)  # type: ignore[attr-defined]
+                    approved_dirs = set(self.server.approved_output_dirs)  # type: ignore[attr-defined]
+                cleaned = clean_client_project(
+                    body,
+                    existing_project,
+                    approved_videos=approved_videos,
+                    approved_output_dirs=approved_dirs,
+                    data_dir=self.store.data_dir,
+                    default_export_dir=self.server.default_export_dir,  # type: ignore[attr-defined]
+                )
+                saved = self.store.upsert({**cleaned, "id": project_id})
                 if saved.get("source") in ("coded", "both") and set(body) & {"markers", "video_path", "period_videos",
                                                                               "home_team", "away_team"}:
                     # Coded events are kept in video time: re-time their table to the new kick-offs.
@@ -3549,7 +3629,18 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, {"project": saved})
                 return
             if path == "/api/matches":
-                saved = self.store.upsert(clean_client_project(body, self.store.get(str(body.get("id") or ""))))
+                with self.server._approval_lock:  # type: ignore[attr-defined]
+                    approved_videos = set(self.server.approved_videos)  # type: ignore[attr-defined]
+                    approved_dirs = set(self.server.approved_output_dirs)  # type: ignore[attr-defined]
+                cleaned = clean_client_project(
+                    body,
+                    self.store.get(str(body.get("id") or "")),
+                    approved_videos=approved_videos,
+                    approved_output_dirs=approved_dirs,
+                    data_dir=self.store.data_dir,
+                    default_export_dir=self.server.default_export_dir,  # type: ignore[attr-defined]
+                )
+                saved = self.store.upsert(cleaned)
                 self.send_json(HTTPStatus.OK, {"match": saved})
                 return
             if path == "/api/scrape":
@@ -3597,6 +3688,8 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 if selected.suffix.lower() not in VIDEO_SUFFIXES or not selected.is_file():
                     raise ValueError("Choose a video file (MP4, MKV, MOV, AVI, WebM, M4V or TS).")
                 token = uuid.uuid4().hex
+                with self.server._approval_lock:  # type: ignore[attr-defined]
+                    self.server.approved_videos.add(selected.resolve())  # type: ignore[attr-defined]
                 self.media_files[token] = selected
                 self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected)})
                 return
@@ -3651,11 +3744,16 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                     raise ValueError(f"Video not found: {selected.name} has moved, been renamed or its drive is "
                                      "not connected. Find it again on Intake.")
                 token = uuid.uuid4().hex
+                with self.server._approval_lock:  # type: ignore[attr-defined]
+                    self.server.approved_videos.add(selected.resolve())  # type: ignore[attr-defined]
                 self.media_files[token] = selected
                 self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected)})
                 return
             if path == "/api/folders/output":
                 selected = choose_output_folder(str(body.get("initial_dir") or ""))
+                if selected is not None:
+                    with self.server._approval_lock:  # type: ignore[attr-defined]
+                        self.server.approved_output_dirs.add(selected.resolve())  # type: ignore[attr-defined]
                 self.send_json(
                     HTTPStatus.OK,
                     {"cancelled": selected is None, "path": str(selected or "")},
@@ -3766,6 +3864,18 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 if match is None:
                     raise ValueError("Save the match setup before building a clip plan.")
                 options = body.get("options") if isinstance(body.get("options"), dict) else {}
+                requested_dir = str(options.get("output_dir") or "").strip().strip('"')
+                if requested_dir:
+                    with self.server._approval_lock:  # type: ignore[attr-defined]
+                        approved_dirs = set(self.server.approved_output_dirs)  # type: ignore[attr-defined]
+                    saved_dir = str((match.get("filter_settings") or {}).get("output_dir") or "").strip().strip('"')
+                    validate_output_dir(
+                        requested_dir,
+                        existing_output_dir=saved_dir,
+                        approved_output_dirs=approved_dirs,
+                        data_dir=self.store.data_dir,
+                        default_export_dir=self.server.default_export_dir,  # type: ignore[attr-defined]
+                    )
                 if len(match.get("match_ids", [])) > 1 and options.get("clip_windows") and not options.get("dry_run"):
                     # Clips of several matches: each uses its own match's video.
                     options = {**options, "dry_run": False}
@@ -3854,7 +3964,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                     self.send_json(HTTPStatus.OK, {"cancelled": True})
                 return
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown API endpoint"})
-        except (ValueError, json.JSONDecodeError) as error:
+        except (ValueError, TypeError, json.JSONDecodeError) as error:
             self.reply_error(HTTPStatus.BAD_REQUEST, str(error), post=True)
         except Exception as error:
             self.reply_error(HTTPStatus.INTERNAL_SERVER_ERROR, str(error), post=True)
@@ -3884,6 +3994,15 @@ class EngineServer(ThreadingHTTPServer):
     # which left a reloaded page without its engine connection.
     request_queue_size = 128
 
+    def __init__(self, *args, **kwargs) -> None:
+        self._serving = threading.Event()
+        super().__init__(*args, **kwargs)
+
+    def service_actions(self) -> None:
+        if not self._serving.is_set():
+            self._serving.set()
+        super().service_actions()
+
     def server_bind(self) -> None:
         # HTTPServer.server_bind names the server with socket.getfqdn(), a
         # reverse lookup that can search the local network. On macOS that makes
@@ -3902,6 +4021,9 @@ def create_server(host: str, port: int, data_dir: Path) -> ThreadingHTTPServer:
     server.update_status = update_check.UpdateStatus(desktop=False)  # type: ignore[attr-defined]
     server.media_files = {}  # type: ignore[attr-defined]
     server.saved_clips = {}  # type: ignore[attr-defined]  # id -> clip saved to the user's folder
+    server.approved_videos = set()  # type: ignore[attr-defined]
+    server.approved_output_dirs = set()  # type: ignore[attr-defined]
+    server._approval_lock = threading.Lock()  # type: ignore[attr-defined]
     server.analysis_frames = LazyFrameCache()  # type: ignore[attr-defined]
     server.default_export_dir = None  # type: ignore[attr-defined]  # main() sets the user's videos folder
     server.editor_clips = EditorClips(data_dir, _find_ffmpeg)  # type: ignore[attr-defined]
@@ -3953,7 +4075,10 @@ def main() -> int:
     server.default_export_dir = Path(override).resolve() if override else user_folders.default_export_dir()
     server.update_status = update_check.UpdateStatus(desktop=owner_pid is not None)
     if owner_pid is not None:
-        watch_process_owner(owner_pid, server.shutdown)
+        def shutdown_when_serving() -> None:
+            server._serving.wait(timeout=5.0)
+            server.shutdown()
+        watch_process_owner(owner_pid, shutdown_when_serving)
 
     def sweep_imports() -> None:
         try:
@@ -3972,6 +4097,11 @@ def main() -> int:
     finally:
         server.live.close()  # its segments stay on disk and can be saved next time
         server.playback.close()  # stops its FFmpeg runs and removes their temporary pieces
+        server.preparations.close()
+        if server.tracking_jobs is not None:
+            server.tracking_jobs.close()
+        if server.editor_exports is not None:
+            server.editor_exports.close()
         if not server.jobs.close():
             print("Export workers did not finish within the shutdown deadline", file=sys.stderr)
         server.server_close()

@@ -92,7 +92,9 @@ export async function startNativeWorkspace({ projectId, matchId = "", view, conf
     });
 
     let cleanup = null;
+    let requestSeq = 0;
     const select = async (slug, userAction = false) => {
+      const req = ++requestSeq;
       active = slug;
       if (cleanup) { cleanup(); cleanup = null; }
       buttons.forEach((button) => {
@@ -122,13 +124,14 @@ export async function startNativeWorkspace({ projectId, matchId = "", view, conf
           projectId, matchId, view, slug, summary, state: state[view]?.controls?.[stateKey] || {},
           save: (controls) => persistControls(stateKey, controls),
         });
-        if (active === slug) cleanup = typeof result === "function" ? result : null;
+        if (req === requestSeq) cleanup = typeof result === "function" ? result : null;
         else if (typeof result === "function") result(); // The user moved on while it loaded.
       } catch (error) {
+        if (req !== requestSeq) return;
         panel.replaceChildren(element("div", { class: "native-message native-error", role: "alert" },
           element("h2", { text: `${tab.label} could not load` }), element("p", { text: error.message })));
       } finally {
-        panel.removeAttribute("aria-busy");
+        if (req === requestSeq) panel.removeAttribute("aria-busy");
       }
     };
 

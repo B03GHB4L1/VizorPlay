@@ -20,8 +20,9 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/e2e.yml
-    # The Windows installer is signed for in-app updates during acceptance.
-    secrets: inherit
+    # Pass only the signing key needed for installer acceptance (never HOMEBREW_TAP_TOKEN).
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
     with:
       scoresway_url: ${{ inputs.scoresway_url || '' }}
       whoscored_url: ${{ inputs.whoscored_url || '' }}

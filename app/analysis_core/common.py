@@ -1,6 +1,7 @@
 """Small helpers shared by the Analyst Room views (moved unchanged from the page)."""
 from __future__ import annotations
 
+import math
 import os
 
 import pandas as pd
@@ -32,13 +33,28 @@ def safe_float(v):
         return None
 
 
+def safe_int(v, default=0):
+    if v is None or isinstance(v, bool):
+        return int(v) if isinstance(v, bool) else default
+    try:
+        f = float(v)
+        if not math.isfinite(f):
+            return default
+        return int(f)
+    except Exception:
+        return default
+
+
 def safe_bool(v):
     if isinstance(v, bool):
         return v
     if isinstance(v, str):
-        return v.strip().lower() in ("true", "1", "yes")
+        return v.strip().lower() in ("true", "1", "1.0", "yes")
     try:
-        return bool(int(v))
+        f = float(v)
+        if not math.isfinite(f):
+            return False
+        return bool(int(f))
     except Exception:
         return False
 
@@ -55,7 +71,7 @@ def reclassify_shot(row):
 def fmt_time(minute, second, period):
     p = PERIOD_MAP.get(period, 1)
     label = {1: "1H", 2: "2H", 3: "ET1", 4: "ET2", 5: "PSO"}.get(p, "UNK")
-    return f"{minute}'{int(second):02d}\" {label}"
+    return f"{safe_int(minute)}'{safe_int(second):02d}\" {label}"
 
 
 def filter_by_pitch_zone(df, selected_zone):

@@ -74,7 +74,8 @@ def picker(label, placeholder, frame, label_fn):
 
 
 def event_of(row):
-    return {"minute": int(row.get("minute", 0)), "second": int(row.get("second", 0)),
+    from .common import safe_int
+    return {"minute": safe_int(row.get("minute", 0)), "second": safe_int(row.get("second", 0)),
             "period": str(row.get("period", "FirstHalf")), "player": str(row.get("playerName", ""))}
 
 

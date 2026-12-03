@@ -44,8 +44,10 @@ def goal_geometry(dx_m, dy_m):
 
 def opta_geometry(x, y):
     """Opta / WhoScored coordinates: 0-100 each way, attacking towards x = 100."""
-    x = pd.to_numeric(x, errors="coerce")
-    y = pd.to_numeric(y, errors="coerce")
+    x = pd.to_numeric(x, errors="coerce").to_numpy(dtype=float)
+    y = pd.to_numeric(y, errors="coerce").to_numpy(dtype=float)
+    x = np.where(np.isfinite(x), x, np.nan)
+    y = np.where(np.isfinite(y), y, np.nan)
     return goal_geometry((100 - x) * 1.05, (y - 50) * 0.68)
 
 
@@ -64,23 +66,25 @@ def _assist_kinds(frame, shots):
     cross = pd.Series(False, index=shots)
     if not len(shots):
         return through, cross
-    key_pass = (frame["type"].astype(str).eq("Pass") & (_flag(frame, "is_key_pass") | _flag(frame, "is_assist")))
-    through_flag = _flag(frame, "is_through_ball")
-    cross_flag = _flag(frame, "is_cross")
-    team = frame["team"].astype(str) if "team" in frame else pd.Series("", index=frame.index)
-    positions = {label: pos for pos, label in enumerate(frame.index)}
-    labels = list(frame.index)
-    for shot in shots:
-        pos = positions[shot]
+    key_pass = (frame["type"].astype(str).eq("Pass") & (_flag(frame, "is_key_pass") | _flag(frame, "is_assist"))).to_numpy(dtype=bool)
+    through_flag = _flag(frame, "is_through_ball").to_numpy(dtype=bool)
+    cross_flag = _flag(frame, "is_cross").to_numpy(dtype=bool)
+    team = (frame["team"].astype(str) if "team" in frame else pd.Series("", index=frame.index)).to_numpy()
+    is_shot_mask = frame["type"].astype(str).isin(SHOT_TYPES).to_numpy(dtype=bool) if "type" in frame else np.zeros(len(frame), dtype=bool)
+    shot_positions = np.flatnonzero(is_shot_mask)
+    through_arr = np.zeros(len(shot_positions), dtype=bool)
+    cross_arr = np.zeros(len(shot_positions), dtype=bool)
+    for out_i, pos in enumerate(shot_positions):
+        shot_team = team[pos]
         for back in range(1, 5):
             if pos - back < 0:
                 break
-            prev = labels[pos - back]
-            if key_pass.at[prev] and team.at[prev] == team.at[shot]:
-                through.at[shot] = bool(through_flag.at[prev])
-                cross.at[shot] = bool(cross_flag.at[prev])
+            prev = pos - back
+            if key_pass[prev] and team[prev] == shot_team:
+                through_arr[out_i] = bool(through_flag[prev])
+                cross_arr[out_i] = bool(cross_flag[prev])
                 break
-    return through, cross
+    return pd.Series(through_arr, index=shots), pd.Series(cross_arr, index=shots)
 
 
 def shot_features(frame):
@@ -88,7 +92,9 @@ def shot_features(frame):
     penalty and big-chance flags. Index matches the shot rows of ``frame``."""
     types = frame["type"].astype(str) if "type" in frame else pd.Series("", index=frame.index)
     shots = frame[types.isin(SHOT_TYPES)]
-    distance, angle = opta_geometry(shots.get("x"), shots.get("y"))
+    xs = shots["x"] if "x" in shots else pd.Series(np.nan, index=shots.index)
+    ys = shots["y"] if "y" in shots else pd.Series(np.nan, index=shots.index)
+    distance, angle = opta_geometry(xs, ys)
     header = _flag(shots, "is_header").astype(float)
     through, cross = _assist_kinds(frame, shots.index)
     out = pd.DataFrame({
@@ -141,7 +147,7 @@ def predict(features, weights=None):
         logits = logits + np.where(features["big_chance"].to_numpy(dtype=bool), big["offset_yes"], big["offset_no"])
     values = _sigmoid(logits)
     values = np.where(features["penalty"].to_numpy(dtype=bool), float(weights["penalty_xg"]), values)
-    missing = np.isnan(features["distance"].to_numpy(dtype=float))
+    missing = ~np.isfinite(features["distance"].to_numpy(dtype=float))
     excluded = features["own_goal"].to_numpy(dtype=bool) | features["shootout"].to_numpy(dtype=bool) | missing
     values = np.where(excluded, np.nan, values)
     return pd.Series(np.round(values, 4), index=features.index)

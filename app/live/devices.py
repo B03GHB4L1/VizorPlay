@@ -49,7 +49,9 @@ def input_formats(ffmpeg: str) -> set[str]:
             match = re.match(r"\s*D\S?\s+([\w,]+)\s", line)
             if match:
                 found.update(match.group(1).split(","))
-        _formats[ffmpeg] = found
+        if found:
+            _formats[ffmpeg] = found
+        return found
     return _formats[ffmpeg]
 
 

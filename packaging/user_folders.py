@@ -28,16 +28,27 @@ def _windows_videos() -> Path | None:
         _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
                     ("Data3", wintypes.WORD), ("Data4", wintypes.BYTE * 8)]
 
+    ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    ole32.CLSIDFromString.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(GUID)]
+    ole32.CLSIDFromString.restype = ctypes.c_long
+    shell32.SHGetKnownFolderPath.argtypes = [
+        ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_wchar_p),
+    ]
+    shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+    ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole32.CoTaskMemFree.restype = None
+
     guid = GUID()
-    if ctypes.windll.ole32.CLSIDFromString(_VIDEOS_GUID, ctypes.byref(guid)):
+    if ole32.CLSIDFromString(_VIDEOS_GUID, ctypes.byref(guid)):
         return None
     pointer = ctypes.c_wchar_p()
-    if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(pointer)):
+    if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(pointer)):
         return None
     try:
         return Path(pointer.value) if pointer.value else None
     finally:
-        ctypes.windll.ole32.CoTaskMemFree(pointer)
+        ole32.CoTaskMemFree(pointer)
 
 
 def _linux_videos(home: Path, env: Mapping[str, str], run: Callable[..., subprocess.CompletedProcess]) -> Path | None:

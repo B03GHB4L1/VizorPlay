@@ -83,8 +83,14 @@ def _pass_accuracy(frame):
     return f"{round(successful / len(frame) * 100)}%"
 
 
+def _bool_count(frame, col):
+    if col not in frame.columns or frame.empty:
+        return 0
+    return int(frame[col].map(safe_bool).sum())
+
+
 def _key_passes(frame):
-    return int(frame["is_key_pass"].sum()) if "is_key_pass" in frame.columns else 0
+    return _bool_count(frame, "is_key_pass")
 
 
 def build_pass_view(frames, controls, light_mode=True):
@@ -145,15 +151,15 @@ def build_pass_view(frames, controls, light_mode=True):
         return result
     shown = team_passes[team_passes["playerName"] == player].copy()
     if pass_type != "All passes" and pass_type in available:
-        shown = shown[shown[available[pass_type]] == True]  # noqa: E712 (classic semantics)
+        shown = shown[shown[available[pass_type]].map(safe_bool)]
     shown = _depth(filter_by_pitch_zone(shown, zone), depth).dropna(subset=["x", "endX"])
     if not shown.empty:
         successful = len(shown[shown["outcomeType"] == "Successful"]) if "outcomeType" in shown.columns else 0
         result["stats"] = [
             {"label": "Passes", "home": len(shown)},
             {"label": "Accuracy", "home": f"{round(successful / len(shown) * 100) if len(shown) > 0 else 0}%"},
-            {"label": "Key Passes", "home": int(shown["is_key_pass"].sum()) if "is_key_pass" in shown.columns else 0},
-            {"label": "Crosses", "home": int(shown["is_cross"].sum()) if "is_cross" in shown.columns else 0}]
+            {"label": "Key Passes", "home": _bool_count(shown, "is_key_pass")},
+            {"label": "Crosses", "home": _bool_count(shown, "is_cross")}]
     if shown.empty:
         result["empty"] = "No passes match the current filter."
         return result

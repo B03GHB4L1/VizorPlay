@@ -19,6 +19,7 @@ _FOOTBALL_GLOSSARY_CACHE = None
 PERIOD_MAP = {
     "FirstHalf": 1, "SecondHalf": 2,
     "FirstPeriodOfExtraTime": 3, "SecondPeriodOfExtraTime": 4,
+    "ExtraTimeFirstHalf": 3, "ExtraTimeSecondHalf": 4,
     "PenaltyShootout": 5,
     1: 1, 2: 2, 3: 3, 4: 4, 5: 5,
 }
@@ -688,7 +689,7 @@ def ensure_computed_event_flags(df):
         if col not in df.columns:
             df[col] = False
     # Also clean NaN values for all is_* columns (carry events may introduce them)
-    _BOOL_MAP = {"TRUE": True, "FALSE": False, "1": True, "0": False, "YES": True, "NO": False}
+    _BOOL_MAP = {"TRUE": True, "FALSE": False, "1": True, "1.0": True, "0": False, "0.0": False, "YES": True, "NO": False}
     for col in df.columns:
         if col.startswith("is_"):
             if df[col].dtype == object or df[col].isna().any():
@@ -1123,7 +1124,16 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
 
         def get_video_duration(path, ffmpeg_bin):
             import subprocess, re
-            r = subprocess.run([ffmpeg_bin, "-i", path], capture_output=True, text=True)
+            r = subprocess.run(
+                [ffmpeg_bin, "-i", path],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                stdin=subprocess.DEVNULL,
+                timeout=60,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
             output = (r.stdout or "") + (r.stderr or "")
             m = re.search(r"Duration:\s*(\d+):(\d+):([\d.]+)", output)
             if not m:
@@ -1146,9 +1156,13 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
             with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as stderr_file:
                 proc = subprocess.Popen(
                     cmd,
+                    stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=stderr_file,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 while proc.poll() is None:
                     if cancelled():
@@ -1564,12 +1578,13 @@ def call_llm(system_prompt, user_message):
 
 
 def read_csv_safe(path):
-    # Cache by (path, modification time) so the cache busts if the file changes
+    # Cache by (path, modification time) so the cache busts if the file changes.
+    # Always return a copy so callers cannot mutate the cached DataFrame.
     try:
         _mtime = os.path.getmtime(path)
     except OSError:
         _mtime = 0
-    return _read_csv_cached(path, _mtime)
+    return _read_csv_cached(path, _mtime).copy()
 
 def normalize_event_labels(df):
     df = df.copy()
@@ -1586,13 +1601,20 @@ def _read_csv_cached(path, _mtime):
         df = pd.read_csv(path, encoding="latin-1")
 
     df = normalize_event_labels(df)
-    bool_cols = [c for c in df.columns if c.startswith("is_") or c in ("prog_pass", "prog_carry")]
+    bool_map = {"TRUE": True, "FALSE": False, "1": True, "1.0": True, "0": False, "0.0": False, "YES": True, "NO": False}
+    bool_cols = [c for c in df.columns if c.startswith("is_")]
     for col in bool_cols:
         if df[col].dtype == object:
-            result = df[col].astype(str).str.strip().str.upper().map(
-                {"TRUE": True, "FALSE": False, "1": True, "0": False, "YES": True, "NO": False}
-            )
+            result = df[col].astype(str).str.strip().str.upper().map(bool_map)
             df[col] = result.where(result.notna(), other=False).astype(bool)
+    for col in ("prog_pass", "prog_carry"):
+        if col in df.columns and df[col].dtype == object:
+            numeric = pd.to_numeric(df[col], errors="coerce")
+            if numeric.notna().any():
+                df[col] = numeric
+            else:
+                result = df[col].astype(str).str.strip().str.upper().map(bool_map)
+                df[col] = result.where(result.notna(), other=False).astype(bool)
     df = ensure_computed_event_flags(df)
     return df
 
@@ -3107,23 +3129,50 @@ from pathlib import Path as _Path
 _SNAPSHOTS_DIR = _Path.home() / ".clipmaker_snapshots"
 
 
+_SNAPSHOT_NAME_RE = re.compile(r"^[A-Za-z0-9 _.-]{1,120}$")
+
+
 def _get_snapshots_dir():
     _SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
     return _SNAPSHOTS_DIR
 
 
+def _snapshot_path(name):
+    text = str(name or "").strip()
+    if not text or text in {".", ".."} or not _SNAPSHOT_NAME_RE.fullmatch(text):
+        raise ValueError("Invalid snapshot name.")
+    directory = _get_snapshots_dir().resolve()
+    target = (directory / f"{text}.json").resolve()
+    if target.parent != directory:
+        raise ValueError("Invalid snapshot name.")
+    return target
+
+
 def save_filter_snapshot(name, config):
-    """Save a filter configuration dict to a named JSON snapshot."""
-    snapshot_file = _get_snapshots_dir() / f"{name}.json"
-    with open(snapshot_file, "w") as f:
-        json.dump(config, f, indent=2)
+    """Save a filter configuration dict to a named JSON snapshot atomically."""
+    import tempfile
+    snapshot_file = _snapshot_path(name)
+    directory = snapshot_file.parent
+    fd, tmp_name = tempfile.mkstemp(prefix=".snap-", suffix=".tmp", dir=str(directory))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(config, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, snapshot_file)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def load_filter_snapshot(name):
     """Load a filter configuration dict from a named snapshot."""
-    snapshot_file = _get_snapshots_dir() / f"{name}.json"
+    snapshot_file = _snapshot_path(name)
     if snapshot_file.exists():
-        with open(snapshot_file, "r") as f:
+        with open(snapshot_file, "r", encoding="utf-8") as f:
             return json.load(f)
     return None
 
@@ -3136,7 +3185,7 @@ def list_snapshots():
 
 def delete_snapshot(name):
     """Delete a saved snapshot by name."""
-    snapshot_file = _get_snapshots_dir() / f"{name}.json"
+    snapshot_file = _snapshot_path(name)
     if snapshot_file.exists():
         snapshot_file.unlink()
 

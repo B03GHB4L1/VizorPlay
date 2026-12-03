@@ -437,6 +437,10 @@ class Session:
                 producer["process"].wait(timeout=5)
             except subprocess.TimeoutExpired:
                 producer["process"].kill()
+                try:
+                    producer["process"].wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
         shutil.rmtree(self.folder, ignore_errors=True)
 
     # -- inside the lock ----------------------------------------------------
@@ -602,6 +606,10 @@ class Session:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
             with self.cond:
                 self.cond.notify_all()
             shutil.rmtree(run, ignore_errors=True)
@@ -719,7 +727,7 @@ class Playback:
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
             target = self.folder / "unsafe_videos.json"
-            part = target.with_suffix(".part")
+            part = self.folder / f".unsafe-{uuid.uuid4().hex[:8]}.part"
             part.write_text(json.dumps(snapshot), encoding="utf-8")
             os.replace(part, target)
         except OSError:

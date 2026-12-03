@@ -95,13 +95,22 @@ def summary(path: str | os.PathLike) -> dict:
                     tracks += 1
                 elif child == "mvhd":
                     handle.seek(child_offset + child_header)
-                    version = handle.read(1)[0]
+                    vbyte = handle.read(1)
+                    if not vbyte:
+                        raise ValueError(f"{path.name} has a truncated MP4 header.")
+                    version = vbyte[0]
                     if version == 1:
                         handle.seek(child_offset + child_header + 4 + 16)
-                        timescale, units = struct.unpack(">IQ", handle.read(12))
+                        raw = handle.read(12)
+                        if len(raw) < 12:
+                            raise ValueError(f"{path.name} has a truncated MP4 header.")
+                        timescale, units = struct.unpack(">IQ", raw)
                     else:
                         handle.seek(child_offset + child_header + 4 + 8)
-                        timescale, units = struct.unpack(">II", handle.read(8))
+                        raw = handle.read(8)
+                        if len(raw) < 8:
+                            raise ValueError(f"{path.name} has a truncated MP4 header.")
+                        timescale, units = struct.unpack(">II", raw)
                     duration = units / timescale if timescale else None
             return {"duration": duration, "tracks": tracks}
     raise ValueError(f"{path.name} has no MP4 index, so it cannot be prepared.")
@@ -133,7 +142,7 @@ def prepare(path: str | os.PathLike, ffmpeg: str, progress: Callable[[float], No
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   text=True, creationflags=flags)
+                                   text=True, encoding="utf-8", errors="replace", creationflags=flags)
     except OSError as error:
         raise ValueError(f"FFmpeg could not start: {error}") from error
     errors: list[str] = []
@@ -201,6 +210,7 @@ class Preparations:
         self._find_ffmpeg = find_ffmpeg
         self._jobs: dict[str, dict] = {}
         self._cancels: dict[str, threading.Event] = {}
+        self._workers: list[threading.Thread] = []
         self._lock = threading.Lock()
 
     def start(self, path: Path) -> dict:
@@ -216,8 +226,12 @@ class Preparations:
                    "error": "", "started": time.time()}
             self._jobs[job_id] = job
             self._cancels[job_id] = threading.Event()
-        threading.Thread(target=self._run, args=(job_id, path, ffmpeg), name=f"prepare-{job_id[:8]}",
-                         daemon=True).start()
+        worker = threading.Thread(target=self._run, args=(job_id, path, ffmpeg), name=f"prepare-{job_id[:8]}",
+                                  daemon=True)
+        with self._lock:
+            self._workers = [t for t in self._workers if t.is_alive()]
+            self._workers.append(worker)
+        worker.start()
         return dict(job)
 
     def _run(self, job_id: str, path: Path, ffmpeg: str) -> None:
@@ -229,8 +243,8 @@ class Preparations:
             status, error = "done", ""
         except PrepareCancelled as stopped:
             status, error = "cancelled", str(stopped)
-        except (ValueError, OSError) as failure:
-            status, error = "failed", str(failure)
+        except Exception as failure:
+            status, error = "failed", str(failure) or failure.__class__.__name__
         with self._lock:
             self._jobs[job_id].update(status=status, error=error)
 
@@ -249,3 +263,16 @@ class Preparations:
     def busy(self, path: Path) -> bool:
         with self._lock:
             return any(job["path"] == str(Path(path)) and job["status"] == "running" for job in self._jobs.values())
+
+    def close(self, timeout: float = 5.0) -> None:
+        with self._lock:
+            cancels = list(self._cancels.values())
+            workers = list(self._workers)
+        for event in cancels:
+            event.set()
+        deadline = time.monotonic() + timeout
+        for worker in workers:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            worker.join(timeout=remaining)

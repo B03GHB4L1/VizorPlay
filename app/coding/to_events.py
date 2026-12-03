@@ -160,7 +160,11 @@ def rows(document: dict[str, Any], markers: dict[str, Any], video_of: Callable[[
     return [row for _, _, row in table], unplaced
 
 
-PERIOD_RANK = {name.lower(): number for number, _, name, _ in PERIODS}
+PERIOD_RANK = {
+    **{name.lower(): number for number, _, name, _ in PERIODS},
+    "extratimefirsthalf": 3,
+    "extratimesecondhalf": 4,
+}
 
 
 def _period_rank(value: Any) -> int:

@@ -438,8 +438,10 @@ const connectApi = async () => {
     document.querySelector("[data-new-project]").disabled = false;
     document.querySelector("main").inert = false;
   } catch (error) {
-    setEngineState("Engine unavailable", false);
+    setEngineState("Engine unavailable — retrying...", false);
     showToast(error.message);
+    document.querySelector("main").inert = false;
+    setTimeout(connectApi, 3000);
   }
 };
 
@@ -868,6 +870,7 @@ const openProject = async (project) => {
   if (project.csv_path) {
     try {
       const result = await apiRequest("/api/events", { method: "POST", body: JSON.stringify({ csv_path: project.csv_path }) });
+      if (activeMatch.id !== project.id) return;
       showEvents(result.events);
       document.querySelector(".event-footer span").textContent = `${result.event_count.toLocaleString()} saved rows`;
       if (Number.isInteger(result.home_score) && Number.isInteger(result.away_score)
@@ -877,13 +880,14 @@ const openProject = async (project) => {
         document.querySelector("[data-away-score]").textContent = result.away_score;
         document.querySelector("[data-frame-score]").textContent = `${result.home_score} - ${result.away_score}`;
       }
-    } catch (error) { showToast("Saved event data is unavailable. Import the CSV or scrape the match again."); }
+    } catch (error) { if (activeMatch.id === project.id) showToast("Saved event data is unavailable. Import the CSV or scrape the match again."); }
   }
   if (project.video_path) {
     try {
       const result = await apiRequest("/api/files/reopen", { method: "POST", body: JSON.stringify({ match_id: project.id }) });
+      if (activeMatch.id !== project.id) return;
       showSelectedVideo(result.file, false);
-    } catch (error) { showMissingVideo(project.video_name || project.video_path.split(/[\\/]/).pop(), error.message); }
+    } catch (error) { if (activeMatch.id === project.id) showMissingVideo(project.video_name || project.video_path.split(/[\\/]/).pop(), error.message); }
   }
   // Separate period videos: flag any that are no longer where they were.
   Object.entries(project.period_videos || {}).filter(([, path]) => path).forEach(([period, path]) => {
@@ -892,10 +896,15 @@ const openProject = async (project) => {
   });
 };
 
-document.querySelector("[data-project-name]").addEventListener("change", persistIntake);
-document.querySelector("#match-url").addEventListener("change", persistIntake);
-document.querySelector("[data-project-name]").addEventListener("input", persistIntake);
-document.querySelector("#match-url").addEventListener("input", persistIntake);
+let intakeSaveTimer;
+const persistIntakeSoon = () => {
+  clearTimeout(intakeSaveTimer);
+  intakeSaveTimer = setTimeout(persistIntake, 350);
+};
+document.querySelector("[data-project-name]").addEventListener("change", () => { clearTimeout(intakeSaveTimer); persistIntake(); });
+document.querySelector("#match-url").addEventListener("change", () => { clearTimeout(intakeSaveTimer); persistIntake(); });
+document.querySelector("[data-project-name]").addEventListener("input", persistIntakeSoon);
+document.querySelector("#match-url").addEventListener("input", persistIntakeSoon);
 
 document
   .querySelector("[data-continue]")
@@ -1275,9 +1284,15 @@ document
       const seconds = markerSet ? parseClock(button.dataset.marker) : (sameFile ? currentSeconds() : 0);
       if (!sameFile && activeMatch.id && sourceOf(button.dataset.period)) {
         // A different file: reopen it and land on the period's kick-off once it is ready.
-        apiRequest("/api/files/reopen", { method: "POST", body: JSON.stringify({ match_id: activeMatch.id, period: button.dataset.period }) })
-          .then((result) => { pendingSeek = seconds; showSelectedVideo(result.file, false); })
-          .catch((error) => showToast(error.message));
+        const targetMatchId = activeMatch.id;
+        const targetPeriod = button.dataset.period;
+        apiRequest("/api/files/reopen", { method: "POST", body: JSON.stringify({ match_id: targetMatchId, period: targetPeriod }) })
+          .then((result) => {
+            if (activeMatch.id !== targetMatchId || activePeriod !== targetPeriod) return;
+            pendingSeek = seconds;
+            showSelectedVideo(result.file, false);
+          })
+          .catch((error) => { if (activeMatch.id === targetMatchId) showToast(error.message); });
       } else if (markerSet && Number.isFinite(matchVideo.duration)) {
         setScrubTime(seconds, false);
       }
@@ -1425,9 +1440,11 @@ const initializeBall = async () => {
       stillRendered = false;
     };
     resize();
-    new ResizeObserver(resize).observe(heroBall);
+    const resizeObserver = new ResizeObserver(resize);
+    resizeObserver.observe(heroBall);
     let visible = true;
-    new IntersectionObserver(entries => visible = entries[0].isIntersecting).observe(heroBall);
+    const visibilityObserver = new IntersectionObserver(entries => visible = entries[0].isIntersecting);
+    visibilityObserver.observe(heroBall);
     let lastFrame = -Infinity;
     renderer.setAnimationLoop(time => {
       if (!visible || document.hidden || time - lastFrame < 1000 / 30) return;
@@ -1446,6 +1463,8 @@ const initializeBall = async () => {
     // Effects reduced while the page is open: back to the still picture.
     window.addEventListener("vizorplay-effects", (event) => {
       if (event.detail?.mode !== "reduced") return;
+      resizeObserver.disconnect();
+      visibilityObserver.disconnect();
       renderer.setAnimationLoop(null);
       heroBall.classList.remove("model-ready");
       renderer.domElement.remove();

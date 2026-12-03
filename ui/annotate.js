@@ -69,7 +69,12 @@ const setMenu = (open) => {
 menuButton.onclick = () => setMenu(menu.hidden);
 document.addEventListener("click", (event) => { if (!event.target.closest("#analysis-menu, [data-analysis-menu]")) setMenu(false); });
 $("[data-new-project]").onclick = async () => {
-  try { const project = await newProject(); location.href = `/?project=${project.id}`; } catch (error) { status.textContent = error.message; }
+  try {
+    await save();
+    if (dirty) return;
+    const project = await newProject();
+    location.href = `/?project=${project.id}`;
+  } catch (error) { status.textContent = error.message; }
 };
 document.querySelectorAll(".filter-topbar nav a").forEach((link) => {
   const url = new URL(link.href, location.origin);
@@ -610,16 +615,19 @@ const setSaveStatus = (text, failed = false) => {
   saveStatus.textContent = text;
   saveStatus.classList.toggle("save-failed", failed);
 };
+let savingInFlight = false;
 const save = () => {
   clearTimeout(saveTimer);
   if (!dirty) return saving;
   dirty = false;
+  savingInFlight = true;
   const body = { annotations: doc.value };
   const path = `/api/editor/${encodeURIComponent(projectId)}/${encodeURIComponent(clipId)}`; // this clip, even if another opens before the save runs
   setSaveStatus("Saving...");
   saving = saving.then(() => projectRequest(path, body))
     .then(() => { if (!dirty) setSaveStatus("Saved locally"); })
-    .catch((error) => { dirty = true; setSaveStatus(`Save failed: ${error.message}`, true); });
+    .catch((error) => { dirty = true; setSaveStatus(`Save failed: ${error.message}`, true); })
+    .finally(() => { savingInFlight = false; });
   return saving;
 };
 const queueSave = () => {
@@ -629,7 +637,7 @@ const queueSave = () => {
   saveTimer = setTimeout(save, 600);
 };
 window.addEventListener("beforeunload", (event) => {
-  if (!dirty) return;
+  if (!dirty && !savingInFlight) return;
   // Try once more on the way out, then warn.
   fetch(`/api/editor/${encodeURIComponent(projectId)}/${encodeURIComponent(clipId)}`, {
     method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ annotations: doc.value }),
@@ -640,7 +648,7 @@ window.addEventListener("beforeunload", (event) => {
 // Leaving through a link waits for the save first.
 document.addEventListener("click", async (event) => {
   const link = event.target.closest("a[href]");
-  if (!link || !dirty || link.closest("[data-sequence-lane]")) return; // a clip of the sequence opens in place, after a save
+  if (!link || (!dirty && !savingInFlight) || link.closest("[data-sequence-lane]")) return; // a clip of the sequence opens in place, after a save
   event.preventDefault();
   event.stopImmediatePropagation();
   await save();
@@ -1807,7 +1815,11 @@ const followSelected = (action) => {
       trackStatus("Could not tell the player's outline from what is round them on this frame. Drag a corner of the dashed box to fit it by hand.", true);
       return;
     }
-    keyTrack(track.id, fitted).then(() => trackStatus("Box fitted to the player on this frame; the rest of the clip is tracked again from it. Undo puts it back."));
+    keyTrack(track.id, fitted).then(() => {
+      if (!status.classList.contains("error")) {
+        trackStatus("Box fitted to the player on this frame; the rest of the clip is tracked again from it. Undo puts it back.");
+      }
+    });
     return;
   }
   if (action === "confirm" && at) updateTrack(track.id, (current) => setKeyframe(current, frame, at.box));
@@ -1900,8 +1912,10 @@ const cutPlayer = async (box, dividers = []) => {
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
     const loaded = new Image();
-    loaded.src = URL.createObjectURL(blob); // drawn at once from what was just cut, not fetched back
+    const objectUrl = URL.createObjectURL(blob);
+    loaded.src = objectUrl; // drawn at once from what was just cut, not fetched back
     await loaded.decode().catch(() => {});
+    URL.revokeObjectURL(objectUrl);
     CUTOUTS.set(payload.id, loaded);
     const round = (v) => Math.round(v * 1e5) / 1e5;
     const frac = (x, y) => [round(Math.min(1, Math.max(0, (sx + x) / vw))), round(Math.min(1, Math.max(0, (sy + y) / vh)))];

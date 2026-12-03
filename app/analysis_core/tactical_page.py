@@ -93,7 +93,7 @@ def _pitch_accent(color=None):
 def _bool_series(df, col):
     if col not in df.columns:
         return pd.Series(False, index=df.index)
-    return df[col].astype(str).str.strip().str.lower().isin(["true", "1", "yes"])
+    return df[col].astype(str).str.strip().str.lower().isin(["true", "1", "1.0", "yes"])
 
 
 def _num(df, col, default=0.0):
@@ -109,8 +109,9 @@ def _str_series(df, col, default=""):
 
 
 def _event_clock(row):
-    minute = int(float(row.get("minute", 0) or 0))
-    second = int(float(row.get("second", 0) or 0))
+    from .common import safe_int
+    minute = safe_int(row.get("minute", 0))
+    second = safe_int(row.get("second", 0))
     return f"{minute}'{second:02d}\""
 
 
@@ -792,13 +793,22 @@ def _cut_tactical_clip(row, before=8, after=12):
     main = _video_state(row).get("video_path") or src
     target = video_encoder.describe(ffmpeg, main) if os.path.isfile(main) else None
     _, picture = video_encoder.cut_args(video_encoder.SOFTWARE, ffmpeg, 23, "ultrafast", src, target)
-    result = subprocess.run([
-        ffmpeg, "-y", "-ss", str(start_ts), "-i", src,
-        "-t", str(duration), "-map", "0:v:0", *video_encoder.sound_map(ffmpeg, src),
-        *picture, "-c:a", "aac", "-avoid_negative_ts", "make_zero", out,
-    ], capture_output=True, text=True)
-    if result.returncode != 0:
-        raise ValueError(f"FFmpeg error: {result.stderr[-400:]}")
+    try:
+        result = subprocess.run([
+            ffmpeg, "-y", "-ss", str(start_ts), "-i", src,
+            "-t", str(duration), "-map", "0:v:0", *video_encoder.sound_map(ffmpeg, src),
+            *picture, "-c:a", "aac", "-avoid_negative_ts", "make_zero", out,
+        ], capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode != 0:
+            raise ValueError(f"FFmpeg error: {result.stderr[-400:]}")
+    except Exception:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        raise
     return out
 
 
@@ -808,9 +818,11 @@ def _concat_tactical_clips(paths):
     if len(paths) == 1:
         return paths[0]
     list_file = tempfile.NamedTemporaryFile(suffix=".txt", delete=False, mode="w", encoding="utf-8")
+    out = None
     try:
         for path in paths:
-            list_file.write(f"file '{path.replace(os.sep, '/')}'\n")
+            escaped = path.replace(os.sep, "/").replace("'", "'\\''")
+            list_file.write(f"file '{escaped}'\n")
         list_file.close()
         tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
         out = tmp.name
@@ -818,10 +830,19 @@ def _concat_tactical_clips(paths):
         result = subprocess.run([
             _get_ffmpeg(), "-y", "-f", "concat", "-safe", "0",
             "-i", list_file.name, "-c", "copy", out,
-        ], capture_output=True, text=True)
+        ], capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if result.returncode != 0:
             raise ValueError(f"FFmpeg concat error: {result.stderr[-400:]}")
         return out
+    except Exception:
+        if out:
+            try:
+                os.remove(out)
+            except OSError:
+                pass
+        raise
     finally:
         try:
             os.remove(list_file.name)
@@ -1088,7 +1109,7 @@ def render_video_lab(df, team):
     picks = [str(pick) for pick in st.multiselect("Reel moments", current["reel_pick"].tolist(),
                                                    key=f"vl_reel_moments_{playlist}")]
     reel_rows = current[current["reel_pick"].isin(picks)]
-    order = [column for column in ("match_id", "period", "event_seconds", "minute", "second") if column in reel_rows.columns]
+    order = [column for column in ("match_id", "period_order", "event_seconds", "minute", "second") if column in reel_rows.columns]
     reel_rows = reel_rows.sort_values(order, kind="stable") if order else reel_rows
 
     def _video_identity(moment):
@@ -1151,11 +1172,17 @@ def render_video_lab(df, team):
         disabled = not clip_ready
         if st.button("Cut Moment", key="vl_cut", width="stretch", disabled=disabled):
             with st.spinner("Cutting tactical clip..."):
+                previous_clip = st.session_state.get("vl_clip_path")
                 try:
                     path = _cut_tactical_clip(selected, before=before, after=after)
                     st.session_state["vl_clip_path"] = path
                     st.session_state["vl_clip_key"] = clip_key
                     st.session_state["vl_clip_error"] = None
+                    if previous_clip and previous_clip != path:
+                        try:
+                            os.remove(previous_clip)
+                        except OSError:
+                            pass
                 except Exception as exc:
                     st.session_state.pop("vl_clip_path", None)
                     st.session_state["vl_clip_error"] = str(exc)
@@ -1164,17 +1191,32 @@ def render_video_lab(df, team):
     with b2:
         if st.button("Build Reel", key="vl_reel", width="stretch", disabled=not reel_ready):
             made = []
+            reel_out = None
+            previous_reel = st.session_state.get("vl_reel_path")
             with st.spinner("Building tactical reel..."):
                 try:
                     for _, row in reel_rows.iterrows():
                         made.append(_cut_tactical_clip(row.to_dict(), before=before, after=after))
-                    st.session_state["vl_reel_path"] = _concat_tactical_clips(made)
+                    reel_out = _concat_tactical_clips(made)
+                    st.session_state["vl_reel_path"] = reel_out
                     st.session_state["vl_reel_key"] = reel_key
                     st.session_state["vl_reel_error"] = None
+                    if previous_reel and previous_reel != reel_out:
+                        try:
+                            os.remove(previous_reel)
+                        except OSError:
+                            pass
                 except Exception as exc:
                     st.session_state.pop("vl_reel_path", None)
                     st.session_state["vl_reel_error"] = str(exc)
                     st.session_state["vl_reel_key"] = reel_key
+                finally:
+                    for piece in made:
+                        if piece != reel_out:
+                            try:
+                                os.remove(piece)
+                            except OSError:
+                                pass
             st.rerun()
     with b3:
         for message in readiness_errors:
@@ -1191,8 +1233,6 @@ def render_video_lab(df, team):
         if reel_ready and reel_path and os.path.exists(reel_path):
             st.markdown("##### Playlist Reel")
             st.video(reel_path)
-            with open(reel_path, "rb") as file:
-                st.download_button("Download Reel", file.read(), file_name=f"{team}_{playlist.replace(' ', '_')}_reel.mp4", mime="video/mp4")
         elif reel_error:
             st.error(f"Could not build reel: {reel_error}")
 
@@ -1331,13 +1371,16 @@ def compute_style_metrics(df, team):
     touches_att_third = _str_series(team_df, "depth_zone").eq("Attacking Third").sum()
     opp_att_third = _str_series(opp_df, "depth_zone").eq("Attacking Third").sum()
     field_tilt = touches_att_third / max(touches_att_third + opp_att_third, 1) * 100
-    ppda_zone = df["x"] >= PPDA_PRESS_ZONE_MIN_X
-    opponent_passes_allowed = int((df["team"].astype(str).ne(team) & df["type"].eq("Pass") & ppda_zone).sum())
+    # Opta x is always in the acting team's attacking direction (0 = own goal, 100 = opponent goal).
+    # Pressing high means our defensive actions at x >= 40 and opponent passes in their build-up 60% (x <= 60).
+    ppda_def_zone = df["x"] >= PPDA_PRESS_ZONE_MIN_X
+    ppda_opp_pass_zone = df["x"] <= (100 - PPDA_PRESS_ZONE_MIN_X)
+    opponent_passes_allowed = int((df["team"].astype(str).ne(team) & df["type"].eq("Pass") & ppda_opp_pass_zone).sum())
     ppda_committed_fouls = df["type"].eq("Foul") & _str_series(df, "outcomeType").eq("Unsuccessful")
     press_defensive_actions = int((
         df["team"].astype(str).eq(team)
         & (df["type"].isin(PPDA_DEFENSIVE_ACTION_TYPES) | ppda_committed_fouls)
-        & ppda_zone
+        & ppda_def_zone
     ).sum())
     ppda = opponent_passes_allowed / max(press_defensive_actions, 1)
     pressing_score = max(0, min((PPDA_SCORE_CEILING - ppda) / PPDA_SCORE_CEILING * 100, 100))
@@ -1825,7 +1868,7 @@ def _restart_type(row):
     ]
     for label, col in checks:
         value = str(row.get(col, "")).strip().lower()
-        if value in {"true", "1", "yes"}:
+        if value in {"true", "1", "1.0", "yes"}:
             return label
     return str(row.get("type", "Restart"))
 

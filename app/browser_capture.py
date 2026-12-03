@@ -90,14 +90,43 @@ class WebSocket:
         if b" 101 " not in head.split(b"\r\n", 1)[0]:
             raise CaptureError("Browser refused the DevTools connection.")
 
-    def _exact(self, count: int) -> bytes:
+    def _fill(self, count: int) -> None:
         while len(self._buffer) < count:
             chunk = self.sock.recv(max(65536, count - len(self._buffer)))
             if not chunk:
                 raise CaptureError("Browser closed the DevTools connection.")
             self._buffer += chunk
-        data, self._buffer = self._buffer[:count], self._buffer[count:]
-        return data
+
+    def _read_frame(self, timeout: float) -> tuple[int, int, bytes] | None:
+        """Read one complete WebSocket frame without ever discarding partial bytes on timeout."""
+        self.sock.settimeout(max(0.01, timeout))
+        try:
+            self._fill(2)
+        except socket.timeout:
+            return None
+        # Once a frame has started arriving, allow enough time for large CDP payloads
+        # (e.g. multi-MB Network.getResponseBody) without dropping or desyncing bytes.
+        self.sock.settimeout(max(5.0, timeout))
+        first, second = self._buffer[0], self._buffer[1]
+        opcode, size = first & 0x0F, second & 0x7F
+        offset = 2
+        if size == 126:
+            self._fill(offset + 2)
+            size = struct.unpack(">H", self._buffer[offset:offset + 2])[0]
+            offset += 2
+        elif size == 127:
+            self._fill(offset + 8)
+            size = struct.unpack(">Q", self._buffer[offset:offset + 8])[0]
+            offset += 8
+        mask_len = 4 if second & 0x80 else 0
+        total = offset + mask_len + size
+        self._fill(total)
+        mask = self._buffer[offset:offset + mask_len]
+        payload = self._buffer[offset + mask_len:total]
+        self._buffer = self._buffer[total:]
+        if mask:
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        return first, opcode, payload
 
     def _frame(self, opcode: int, payload: bytes) -> None:
         header = bytes([0x80 | opcode])
@@ -116,20 +145,15 @@ class WebSocket:
 
     def recv(self, timeout: float) -> Optional[dict]:
         """Next message, or None when nothing arrives within ``timeout``."""
-        self.sock.settimeout(max(0.01, timeout))
         parts = []
         try:
             while True:
-                first, second = self._exact(2)
-                opcode, size = first & 0x0F, second & 0x7F
-                if size == 126:
-                    size = struct.unpack(">H", self._exact(2))[0]
-                elif size == 127:
-                    size = struct.unpack(">Q", self._exact(8))[0]
-                mask = self._exact(4) if second & 0x80 else b""
-                payload = self._exact(size)
-                if mask:
-                    payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+                frame = self._read_frame(max(5.0, timeout) if parts else timeout)
+                if frame is None:
+                    if parts:
+                        raise CaptureError("Browser sent an incomplete DevTools message.")
+                    return None
+                first, opcode, payload = frame
                 if opcode == 0x8:
                     raise CaptureError("Browser closed the DevTools connection.")
                 if opcode == 0x9:

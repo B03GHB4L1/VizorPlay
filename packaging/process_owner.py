@@ -27,7 +27,7 @@ def _wait_for_kqueue_exit(pid: int, timeout: float | None) -> bool:
             return False
         event = events[0]
         if event.flags & select.KQ_EV_ERROR:
-            if event.data == errno.ESRCH:
+            if event.data in {errno.ESRCH, errno.EPERM}:
                 return True
             raise OSError(event.data, os.strerror(event.data))
         return bool(event.fflags & select.KQ_NOTE_EXIT)
@@ -52,9 +52,10 @@ def wait_for_process_exit(pid: int, timeout: float | None = None) -> bool:
         kernel.CloseHandle.restype = wintypes.BOOL
         handle = kernel.OpenProcess(0x00100000, False, pid)
         if not handle:
-            if ctypes.get_last_error() == 87:  # PID no longer exists.
+            error = ctypes.get_last_error()
+            if error in {87, 5}:  # PID no longer exists or was recycled by a privileged process.
                 return True
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise ctypes.WinError(error)
         try:
             result = kernel.WaitForSingleObject(handle, 0xFFFFFFFF if timeout is None else int(timeout * 1000))
             if result == 0xFFFFFFFF:
@@ -71,6 +72,8 @@ def wait_for_process_exit(pid: int, timeout: float | None = None) -> bool:
         except ProcessLookupError:
             return True
         except OSError as error:
+            if error.errno == errno.EPERM:
+                return True
             if error.errno not in {errno.ENOSYS, errno.EINVAL}:
                 raise
         else:

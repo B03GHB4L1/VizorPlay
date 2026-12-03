@@ -112,7 +112,7 @@ def animation(item: dict[str, Any], t: float) -> dict[str, Any] | None:
         state["offsetY"] += (1 - leaving) * SLIDE_DISTANCE
         state["alpha"] *= leaving
     loop_seconds = show.get("loopSeconds", PULSE_SECONDS)
-    phase = ((t - start) % loop_seconds) / loop_seconds
+    phase = (max(0.0, t - start) % loop_seconds) / loop_seconds
     if show.get("pulse"):
         state["pulse"] = phase
     loop = show.get("loop")

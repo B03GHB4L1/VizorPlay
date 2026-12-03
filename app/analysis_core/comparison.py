@@ -142,6 +142,8 @@ def _selection(frames, controls):
     """Validated teams, players and roles, as the classic tab resolves them."""
     df_all = frames.df_all
     teams = team_options(df_all, frames.home_team, frames.away_team)
+    if not teams:
+        return [], {}
     chosen = {}
     for side in ("1", "2"):
         team = controls.get(f"team{side}") if controls.get(f"team{side}") in teams else teams[0]
@@ -157,6 +159,8 @@ def build_view(frames, controls, light_mode=True):
     if df_all is None or df_all.empty:
         return view(empty="No match data loaded.")
     teams, chosen = _selection(frames, controls)
+    if not teams:
+        return view(empty="No team data found in this match.")
     filters = []
     for side in ("1", "2"):
         item = chosen[side]

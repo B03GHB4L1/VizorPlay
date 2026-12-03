@@ -59,7 +59,7 @@ def resolve_event_team_names(df):
 
 def _reattribute_own_goals(shots, home_team, away_team):
     if "is_own_goal" in shots.columns and home_team and away_team:
-        own_goal = shots["is_own_goal"].astype(str).str.lower().isin(["true", "1", "yes"])
+        own_goal = shots["is_own_goal"].astype(str).str.strip().str.lower().isin(["true", "1", "1.0", "yes"])
         home_own_goal = own_goal & (shots["team"] == home_team)
         away_own_goal = own_goal & (shots["team"] == away_team)
         shots.loc[home_own_goal, "team"] = away_team
@@ -115,6 +115,9 @@ def build_analyst_frames(raw: pd.DataFrame, source: str = "") -> AnalystFrames:
     """Prepare a raw match CSV frame exactly as the Analyst Room does."""
     from .project import analysis_frame
     df_all = analysis_frame(raw)
+    for col in ("minute", "second"):
+        if col in df_all.columns:
+            df_all[col] = pd.to_numeric(df_all[col], errors="coerce").fillna(0)
     # The selected CSV is the source of truth; use event team names for filters/maps.
     home_team, away_team = resolve_event_team_names(df_all)
     if "period" in df_all.columns:

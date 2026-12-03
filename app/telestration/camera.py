@@ -130,7 +130,11 @@ def measure(reference: Reference, current: Any, guess: Any, size: tuple[int, int
     scale = np.diag([float(width), float(height), 1.0])
     # Where the reference corners should be now if the camera kept still since the last frame: a head start
     # for the flow, so a long way from the reference is still found.
-    back = scale @ np.linalg.inv(guess) @ np.linalg.inv(scale)
+    try:
+        inv_guess = np.linalg.inv(guess)
+        back = scale @ inv_guess @ np.linalg.inv(scale)
+    except np.linalg.LinAlgError:
+        return None, 0.0, 0.0
     start = cv2.perspectiveTransform(corners, back).astype(np.float32)
     moved, status, _ = cv2.calcOpticalFlowPyrLK(reference.gray, current, corners, start, winSize=(21, 21), maxLevel=3,
                                                 criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01),
@@ -152,8 +156,10 @@ def measure(reference: Reference, current: Any, guess: Any, size: tuple[int, int
     if agreeing < MIN_CORNERS:
         return None, 0.0, share
     step = _to_fractions(matrix, size)
+    if not np.isfinite(step).all() or abs(float(step[2, 2])) < 1e-9:
+        return None, 0.0, share
     step = step / step[2, 2]
-    if not _sensible(step @ np.linalg.inv(guess)):  # judged against the last frame: one frame's move
+    if not _sensible(step @ inv_guess):  # judged against the last frame: one frame's move
         return None, 0.0, share
     sure = (agreeing / len(before)) * min(1.0, agreeing / FULL_CORNERS)
     return step, round(sure, 3), share * agreeing / len(before)
@@ -219,10 +225,16 @@ def follow_camera(ffmpeg: str, video: Path, clip: dict[str, Any], start: int, en
         else:
             guess = step
             path = reference.path @ step
-            path = path / path[2, 2]
-            if share < REFERENCE_SHARE or index - reference.frame >= REFERENCE_FRAMES:
-                reference = Reference(gray, path, index)
-                guess = np.eye(3)
+            if not np.isfinite(path).all() or abs(float(path[2, 2])) < 1e-9:
+                reference = Reference(gray, np.eye(3), index)
+                starts.append(start + index)
+                guess, sure = np.eye(3), 1.0
+                path = reference.path
+            else:
+                path = path / path[2, 2]
+                if share < REFERENCE_SHARE or index - reference.frame >= REFERENCE_FRAMES:
+                    reference = Reference(gray, path, index)
+                    guess = np.eye(3)
         paths.append(path)
         sureness.append(sure)
         previous_gray, previous_scene = gray, scene
@@ -231,5 +243,9 @@ def follow_camera(ffmpeg: str, video: Path, clip: dict[str, Any], start: int, en
     if not paths:
         raise ValueError("This clip could not be read to follow the camera.")
     _steady(paths, [frame - start for frame in starts], sureness)
-    rows = [[_round(value) for value in (path / path[2, 2]).reshape(-1)[:8]] + [sure] for path, sure in zip(paths, sureness)]
+    rows = []
+    for path, sure in zip(paths, sureness):
+        denom = float(path[2, 2])
+        norm = (path / denom) if (np.isfinite(denom) and abs(denom) >= 1e-9 and np.isfinite(path).all()) else np.eye(3)
+        rows.append([_round(value) for value in norm.reshape(-1)[:8]] + [sure])
     return {"from": start, "rows": rows, "starts": starts}

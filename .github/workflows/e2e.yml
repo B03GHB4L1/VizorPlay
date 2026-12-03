@@ -23,13 +23,16 @@ on:
         description: Optional real WhoScored match URL
         type: string
         default: ''
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
   group: full-e2e-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   core:
@@ -56,6 +59,14 @@ jobs:
           node-version: 22
       - run: python -m pip install -r requirements-e2e.txt
       - uses: ./.github/actions/ubuntu-mirror
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/Library/Caches/ms-playwright
+            ~/AppData/Local/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('requirements-e2e.txt') }}
       - run: python -m playwright install --with-deps chromium
       - name: Regression tests
         env:
@@ -119,6 +130,15 @@ jobs:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Cache tauri-driver
+        id: tauri-driver-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/tauri-driver*
+          key: tauri-driver-2.1.0-${{ runner.os }}
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
         run: |
@@ -136,7 +156,8 @@ jobs:
           python -m PyInstaller --noconfirm packaging/pyinstaller/clipmaker_server.spec
           mkdir -p src-tauri/resources/backend
           cp -a dist/vizorplay-engine/. src-tauri/resources/backend/
-      - run: cargo install tauri-driver --version 2.1.0 --locked
+      - if: steps.tauri-driver-cache.outputs.cache-hit != 'true'
+        run: cargo install tauri-driver --version 2.1.0 --locked
       - name: Match Edge WebDriver to installed WebView2 runtime
         if: runner.os == 'Windows'
         shell: pwsh
@@ -340,6 +361,14 @@ jobs:
           cache: pip
       - run: python -m pip install -r requirements-e2e.txt
       - uses: ./.github/actions/ubuntu-mirror
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/Library/Caches/ms-playwright
+            ~/AppData/Local/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('requirements-e2e.txt') }}
       - run: python -m playwright install --with-deps chromium-headless-shell
       - run: python tests/live_scrape.py
         env:

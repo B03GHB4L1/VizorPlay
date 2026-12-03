@@ -58,14 +58,27 @@ const setMenu = (open) => {
   if (open) menu.querySelector("button")?.focus();
 };
 menuButton.onclick = () => setMenu(menu.hidden);
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") setMenu(false); });
 document.addEventListener("click", (event) => { if (!event.target.closest("#code-menu, [data-code-menu]")) setMenu(false); });
 $("[data-new-project]").onclick = async () => {
-  try { const created = await newProject(); location.href = `/?project=${created.id}`; } catch (error) { showError(error.message); }
+  try {
+    await flush();
+    if (hasDirty()) return;
+    const created = await newProject();
+    location.href = `/?project=${created.id}`;
+  } catch (error) { showError(error.message); }
 };
 document.querySelectorAll("a[data-project-navigation]").forEach((link) => {
   const url = new URL(link.href, location.origin);
   if (projectId) url.searchParams.set("project", projectId);
   link.href = url.pathname + url.search;
+  link.addEventListener("click", async (event) => {
+    if (!hasDirty() && !sending) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    await flush();
+    if (!hasDirty()) location.href = link.href;
+  }, true);
 });
 
 const showError = (message) => {
@@ -84,6 +97,8 @@ let leadsDirty = {};
 let pendingSquads = null;
 let sending = null;
 let retryTimer = null;
+let lastSaveFailed = false;
+const hasDirty = () => Boolean(dirty.size || Object.keys(leadsDirty).length || pendingSquads);
 
 const showSave = (text, failed = false) => {
   document.querySelectorAll("[data-project-status]").forEach((element) => {
@@ -93,8 +108,9 @@ const showSave = (text, failed = false) => {
 };
 
 const flush = () => {
-  if (sending || (!dirty.size && !Object.keys(leadsDirty).length && !pendingSquads)) return sending;
+  if (sending || !hasDirty()) return sending;
   clearTimeout(retryTimer);
+  lastSaveFailed = false;
   const sent = new Map(dirty);
   const sentLeads = leadsDirty;
   const sentSquads = pendingSquads;
@@ -116,6 +132,7 @@ const flush = () => {
       unplaced = new Set(result.unplaced);
       saved = new Set(result.events.map((event) => event.id));
       squads = result.squads || squads;
+      lastSaveFailed = false;
       showSave("Saved locally");
       showError("");
     })
@@ -124,6 +141,7 @@ const flush = () => {
       for (const [id, event] of sent) if (!dirty.has(id)) dirty.set(id, event);
       leadsDirty = { ...sentLeads, ...leadsDirty };
       if (sentSquads && !pendingSquads) pendingSquads = sentSquads;
+      lastSaveFailed = true;
       showSave("Save failed", true);
       showError(`${error.message} Your codes are kept here and saving tries again.`);
       retryTimer = setTimeout(flush, 3000);
@@ -132,7 +150,7 @@ const flush = () => {
       finish();
       sending = null;
       render();
-      if (!errorBox.textContent) flush();
+      if (!lastSaveFailed && hasDirty()) flush();
     });
   return sending;
 };

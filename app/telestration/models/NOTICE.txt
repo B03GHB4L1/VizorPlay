@@ -8,5 +8,5 @@ Licence: Apache License, Version 2.0 (the licence of that model directory)
 SHA-256: 2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d
 
 Used by VizorPlay's analyst editor to follow a player (app/telestration/tracker.py).
-Before release: confirm the training data terms (not stated in the model README)
-and include the full Apache 2.0 licence text with the distribution.
+The full Apache License, Version 2.0 text is bundled in LICENSE-APACHE-2.0.txt.
+Note: confirm the model's training data terms against the upstream opencv_zoo README if redistributed separately.

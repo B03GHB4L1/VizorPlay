@@ -35,12 +35,12 @@ class SharedUiTests(unittest.TestCase):
         self.assertIn("problem ||", (UI / "app.js").read_text(encoding="utf-8"))  # what to install, shown on Intake
 
     def test_vizorplay_brand_and_footer_version(self):
-        for name in ("index.html", "filters.html", "analysis.html", "annotate.html"):
+        for name in ("index.html", "filters.html", "analysis.html", "annotate.html", "code.html"):
             source = (UI / name).read_text(encoding="utf-8")
             # The brand panel shows the wordmark; the button's label names it.
             self.assertIn('<span class="cm-logo" aria-hidden="true"><img src="assets/brand/vizorplay-wordmark.svg" alt=""', source)
             self.assertIn('<link rel="icon" href="assets/brand/vizorplay-mark.svg" type="image/svg+xml" />', source)
-            self.assertIn('<span>VizorPlay</span><span>Version 1.0.5</span>', source)
+            self.assertIn('<footer class="app-footer"><span>Version 1.0.5</span></footer>', source)
             self.assertNotIn("ClipMaker", source)
             self.assertNotIn("<sup>", source)
             title = re.search(r"<title>(.*?)</title>", source).group(1)

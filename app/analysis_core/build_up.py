@@ -211,6 +211,8 @@ def build_view(frames, controls, light_mode=True):
     if df_all is None or df_all.empty:
         return view(empty="No match data loaded.")
     teams = team_options(df_all, frames.home_team, frames.away_team)
+    if not teams:
+        return view(empty="No team data found in this match.")
     team = controls.get("team") if controls.get("team") in teams else teams[0]
     mode = controls.get("mode") if controls.get("mode") in MODES else MODES[0]
     result = view(filters=[segmented("team", "Team", teams, team), segmented("mode", "Mode", MODES, mode)],

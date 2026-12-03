@@ -1,6 +1,8 @@
 """Shot Map: data rules shared by the classic tab and the native workspace."""
 from __future__ import annotations
 
+import html
+
 from .common import (
     AWAY_COLOR, HOME_COLOR, OUTCOME_ICON, OUTCOME_LABEL, PITCH_ZONE_OPTIONS,
     filter_by_pitch_zone, map_context, reclassify_shot, safe_bool, safe_float, scope_line,
@@ -196,8 +198,8 @@ def xg_race_option(shots_df, home_team, away_team, selected_idx=None, light_mode
                 "symbolSize": (16 if goal else 7) + (6 if selected else 0),
                 "itemStyle": {"color": colors[team], "borderColor": ink if goal else colors[team],
                               "borderWidth": 2 if goal or selected else 1.2},
-                "tooltip": (f"<b>{row.get('playerName', '')}</b> ({team})<br>{int(row.get('minute', 0))}'"
-                            f"{int(row.get('second', 0) or 0):02d}\" · {reclassify_shot(row)}<br>"
+                "tooltip": (f"<b>{html.escape(str(row.get('playerName', '')))}</b> ({html.escape(str(team))})<br>{int(row.get('minute', 0))}'"
+                            f"{int(row.get('second', 0) or 0):02d}\" · {html.escape(str(reclassify_shot(row)))}<br>"
                             f"xG {xg_text(xg)}{' (own goal)' if xg is None else ''} · running total {total:.2f}"),
             })
         line.append([round(end, 2), round(total, 3)])

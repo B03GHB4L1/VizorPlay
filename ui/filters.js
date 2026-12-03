@@ -710,7 +710,9 @@ const updatePlayhead = () => {
 };
 
 // Stop at the clip's end, or carry on into the next clip.
+let playbackRaf = 0;
 const watchPlayback = () => {
+  playbackRaf = 0;
   if (video.paused) return;
   const clip = focused();
   if (clip && !draggingEdge && video.currentTime >= clip.end - 0.04) {
@@ -722,7 +724,7 @@ const watchPlayback = () => {
     }
   }
   updatePlayhead();
-  requestAnimationFrame(watchPlayback);
+  if (!video.paused && !playbackRaf) playbackRaf = requestAnimationFrame(watchPlayback);
 };
 
 const setPlayIcon = (playing) => {
@@ -1225,16 +1227,29 @@ const mergeJobs = (jobs) => {
     finished_at: jobs.map((job) => job.finished_at).filter(Boolean).sort().pop(),
   };
 };
-const pollJobs = async (ids) => {
+const pollJobs = async (ids, failures = 0) => {
   try {
     const jobs = await Promise.all(ids.map((id) => apiRequest(`/api/jobs/${id}`).then((result) => result.job)));
     renderJob(mergeJobs(jobs));
-    if (!jobs.every((job) => finishedStates.includes(job.status))) setTimeout(() => pollJobs(ids), 300);
+    if (!jobs.every((job) => finishedStates.includes(job.status))) setTimeout(() => pollJobs(ids, 0), 300);
   } catch (error) {
+    const missing = /not found|unknown job|404/i.test(String(error.message || ""));
+    if (missing || failures >= 14) {
+      activeJobId = null;
+      activeJobIds = [];
+      setExportBusy(false);
+      cancelJobButton.hidden = true;
+      exportButton.disabled = false;
+      planOutput.dataset.jobStatus = "failed";
+      jobState.textContent = "Export status lost";
+      field("job-detail").textContent = "Could not reconnect to the export job. You can try exporting again.";
+      jobLogs.textContent = error.message;
+      return;
+    }
     jobState.textContent = "Connection interrupted";
     field("job-detail").textContent = "Reconnecting to the engine...";
     jobLogs.textContent = error.message;
-    setTimeout(() => pollJobs(ids), 2000);
+    setTimeout(() => pollJobs(ids, failures + 1), 2000);
   }
 };
 
@@ -1361,15 +1376,19 @@ const loadMatch = async (matchId) => {
   renderActions();
   renderQualifiers();
   await renderMatchesPanel();
+  if (revision !== previewRevision) return;
   restoringProject = true;
-  applyOptions(activeMatch.filter_settings || {});
-  if (activeMatch.preview_windows?.length) {
-    showClips(activeMatch.preview_windows, activeMatch.preview_range || {});
-    field("summary-note").textContent = hasFootage()
-      ? `${clipCount(clips.length)} ready to review.`
-      : "Clips found. Add match footage in Intake before exporting.";
+  try {
+    applyOptions(activeMatch.filter_settings || {});
+    if (activeMatch.preview_windows?.length) {
+      showClips(activeMatch.preview_windows, activeMatch.preview_range || {});
+      field("summary-note").textContent = hasFootage()
+        ? `${clipCount(clips.length)} ready to review.`
+        : "Clips found. Add match footage in Intake before exporting.";
+    }
+  } finally {
+    restoringProject = false;
   }
-  restoringProject = false;
 };
 
 const connect = async () => {
@@ -1796,6 +1815,8 @@ async function annotateMany(targets) {
       session = added.session;
       first = first || added.clip;
     }
+    clearTimeout(persistTimer);
+    await persistFilters();
     window.location.href = `/annotate.html?project=${encodeURIComponent(activeMatch.id)}&clip=${encodeURIComponent(first.id)}`;
   } catch (error) {
     note.textContent = first
@@ -1863,7 +1884,7 @@ field("quality").onchange = () => {
 document.querySelector(".export-settings").addEventListener("change", persistFilters);
 
 form.addEventListener("change", persistFilters);
-form.addEventListener("input", persistFilters);
+form.addEventListener("input", persistSoon);
 document.querySelector("[data-project-name]").addEventListener("change", persistFilters);
 document.querySelectorAll("[data-preset], [data-reset-filters], [data-load-snapshot], [data-select-all-actions], [data-clear-actions], [data-select-all-players], [data-clear-players]").forEach((button) => button.addEventListener("click", persistFilters));
 const menuButton = document.querySelector("[data-filter-menu]");

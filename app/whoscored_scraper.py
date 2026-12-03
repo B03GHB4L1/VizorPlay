@@ -8,6 +8,13 @@ import pandas as pd
 
 
 SHOT_TYPES = {"SavedShot", "MissedShots", "Goal", "ShotOnPost", "BlockedShot", "AttemptSaved", "Attempt"}
+_PERIOD_SORT_ORDER = {
+    "FirstHalf": 1, "SecondHalf": 2,
+    "FirstPeriodOfExtraTime": 3, "SecondPeriodOfExtraTime": 4,
+    "ExtraTimeFirstHalf": 3, "ExtraTimeSecondHalf": 4,
+    "PenaltyShootout": 5,
+    1: 1, 2: 2, 3: 3, 4: 4, 5: 5,
+}
 
 
 def _in_box(x, y):
@@ -399,6 +406,8 @@ def insert_ball_carries(events_df, log_func=None, home_team=None):
                 and str(match_event.get("playerName", "") or "").strip() != ""
                 and str(next_evt.get("playerName", "") or "").strip() != ""
                 and match_event.get("type") != "BallTouch"
+                and not _is_dead_ball_or_restart_event(match_event)
+                and not _is_dead_ball_or_restart_event(next_evt)
                 and dx**2 + dy**2 >= 3.0**2
                 and dx**2 + dy**2 <= 100.0**2
                 and dt >= 1.0
@@ -479,7 +488,8 @@ def insert_ball_carries(events_df, log_func=None, home_team=None):
 
         if len(match_carries) > 0:
             result_df = pd.concat([events_df, match_carries], ignore_index=True, sort=False)
-            result_df = result_df.sort_values(["period", "minute", "second"]).reset_index(drop=True)
+            order = result_df["period"].map(_PERIOD_SORT_ORDER).fillna(99)
+            result_df = result_df.assign(_po=order).sort_values(["_po", "minute", "second"], kind="mergesort").drop(columns="_po").reset_index(drop=True)
             log_func(f"  Inserted {len(match_carries)} synthetic Carry events.")
             return result_df
     except Exception as exc:
@@ -535,17 +545,18 @@ def _apply_xt_and_progressive(df, app_dir, log, carry_inserter=None):
     try:
         df["prog_pass"] = np.nan
         df["prog_carry"] = np.nan
+        # Scale 0-100 Opta coordinates to metres (105m x 68m) so opponent goal centre is (105, 34).
         pass_mask = (df["type"] == "Pass") & (df["outcomeType"] == "Successful")
         if pass_mask.any():
             df.loc[pass_mask, "prog_pass"] = (
-                np.sqrt((105 - df.loc[pass_mask, "x"]) ** 2 + (34 - df.loc[pass_mask, "y"]) ** 2)
-                - np.sqrt((105 - df.loc[pass_mask, "endX"]) ** 2 + (34 - df.loc[pass_mask, "endY"]) ** 2)
+                np.sqrt((105 - df.loc[pass_mask, "x"] * 1.05) ** 2 + (34 - df.loc[pass_mask, "y"] * 0.68) ** 2)
+                - np.sqrt((105 - df.loc[pass_mask, "endX"] * 1.05) ** 2 + (34 - df.loc[pass_mask, "endY"] * 0.68) ** 2)
             )
         carry_mask = (df["type"] == "Carry") & (df["outcomeType"] == "Successful")
         if carry_mask.any():
             df.loc[carry_mask, "prog_carry"] = (
-                np.sqrt((105 - df.loc[carry_mask, "x"]) ** 2 + (34 - df.loc[carry_mask, "y"]) ** 2)
-                - np.sqrt((105 - df.loc[carry_mask, "endX"]) ** 2 + (34 - df.loc[carry_mask, "endY"]) ** 2)
+                np.sqrt((105 - df.loc[carry_mask, "x"] * 1.05) ** 2 + (34 - df.loc[carry_mask, "y"] * 0.68) ** 2)
+                - np.sqrt((105 - df.loc[carry_mask, "endX"] * 1.05) ** 2 + (34 - df.loc[carry_mask, "endY"] * 0.68) ** 2)
             )
         log("  Progressive pass/carry distances calculated.")
     except Exception as exc:
@@ -562,8 +573,8 @@ def _apply_xt_and_progressive(df, app_dir, log, carry_inserter=None):
         carry_mask = (df["type"] == "Carry") & (df["outcomeType"] == "Successful") & (df["prog_carry"].isna())
         if carry_mask.any():
             df.loc[carry_mask, "prog_carry"] = (
-                np.sqrt((105 - df.loc[carry_mask, "x"]) ** 2 + (34 - df.loc[carry_mask, "y"]) ** 2)
-                - np.sqrt((105 - df.loc[carry_mask, "endX"]) ** 2 + (34 - df.loc[carry_mask, "endY"]) ** 2)
+                np.sqrt((105 - df.loc[carry_mask, "x"] * 1.05) ** 2 + (34 - df.loc[carry_mask, "y"] * 0.68) ** 2)
+                - np.sqrt((105 - df.loc[carry_mask, "endX"] * 1.05) ** 2 + (34 - df.loc[carry_mask, "endY"] * 0.68) ** 2)
             )
             log(f"  Progressive carry distances calculated for {carry_mask.sum()} inserted carry events.")
     except Exception as exc:
@@ -979,7 +990,8 @@ def scrape_whoscored(url, log_queue, app_dir, enrich_xg=True):
                 "This competition may not be supported."
             )
 
-        df = pd.DataFrame(rows).sort_values(["period", "minute", "second"]).reset_index(drop=True)
+        df = pd.DataFrame(rows)
+        df = df.assign(_po=df["period"].map(_PERIOD_SORT_ORDER).fillna(99)).sort_values(["_po", "minute", "second"], kind="mergesort").drop(columns="_po").reset_index(drop=True)
 
         # ── Reclassify SavedShot vs BlockedShot ───────────────────────────────
         # Each SavedShot has a paired Save event at the same minute+second+period.

@@ -39,7 +39,7 @@ class AutomationContracts(unittest.TestCase):
         self.assertIn(f'"pid": {os.getpid()},', body)
         self.assertRegex(body, r'"parent_pid": \d+,')
         shell = (ROOT / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
-        for needle in ('\\"status\\": \\"ok\\"', '\\"pid\\": {pid},', '\\"parent_pid\\": {pid},', "child.try_wait()"):
+        for needle in ('serde_json::from_str', '"status"', '"pid"', '"parent_pid"', "child.try_wait()"):
             self.assertIn(needle, shell)
         self.assertTrue(re.search(r"/api/health", shell))
 

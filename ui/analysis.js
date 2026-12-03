@@ -1,4 +1,4 @@
-import { projectRequest, newProject, rememberProject } from "./projects.js";
+import { projectRequest, newProject, rememberProject, flushProject } from "./projects.js";
 
 const params = new URLSearchParams(location.search);
 const projectId = params.get("project") || sessionStorage.getItem("clipmaker.active-match");
@@ -29,7 +29,8 @@ const connect = async () => {
     if (!projectId) throw new Error("Open a project in Intake first.");
     const { project } = await projectRequest(`/api/projects/${encodeURIComponent(projectId)}`);
     rememberProject(project);
-    document.querySelector("[data-analysis-project]").textContent = project.project_name || `${project.home_team} vs ${project.away_team}`;
+    document.querySelector("[data-analysis-project]").textContent = project.project_name
+      || (project.home_team && project.away_team ? `${project.home_team} vs ${project.away_team}` : "Untitled project");
     // A project that uses several matches: pick the one to analyse (Tactical Lab compares matches itself).
     const matches = (project.matches || []).filter((match) => match.has_events);
     const matchId = matches.some((match) => match.id === requestedMatch) ? requestedMatch : (matches.length > 1 ? project.match_id : "");
@@ -37,7 +38,8 @@ const connect = async () => {
       const select = document.querySelector("[data-analysis-match]");
       select.replaceChildren(...matches.map((match) => new Option(match.title, match.id)));
       select.value = matchId;
-      select.addEventListener("change", () => {
+      select.addEventListener("change", async () => {
+        await flushProject();
         const next = new URL(location.href);
         next.searchParams.set("match", select.value);
         location.href = next.toString();

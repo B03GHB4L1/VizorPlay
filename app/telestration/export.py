@@ -117,6 +117,13 @@ class ExportSessions:
         if re.fullmatch(r"[a-f0-9]{16}", still_id or ""):
             shutil.rmtree(self.root / still_id, ignore_errors=True)
 
+    def close(self) -> None:
+        with self._lock:
+            folders = [session["folder"] for session in self._sessions.values()]
+            self._sessions.clear()
+        for folder in folders:
+            shutil.rmtree(folder, ignore_errors=True)
+
     def get(self, session_id: str) -> dict[str, Any] | None:
         if not re.fullmatch(r"[a-f0-9]{16}", session_id or ""):
             return None
@@ -127,54 +134,59 @@ class ExportSessions:
         """Store the overlay from output frame `frame` on: RGBA pixels of `box` (x, y, width, height).
         Empty data means no drawings from that frame. With `tiles` instead, `data` holds the pixels
         of those boxes, laid over the overlay before (a patch: moving board tokens, M8)."""
-        session = self.get(session_id)
-        if session is None:
-            raise LookupError("This export is no longer open. Start it again.")
-        if session["started"]:
-            raise ValueError("This export is already rendering.")
-        if isinstance(frame, bool) or not isinstance(frame, int) or not 0 <= frame < session["frames"]:
-            raise ValueError("Overlay frames must be frames of the export.")
-        if frame <= session["last"]:
-            raise ValueError("Overlays must arrive in order.")
-        record = session["record"]
-        if lenses is not None:
-            (session["folder"] / f"lens-{frame:06d}.json").write_text(json.dumps(clean_lenses(lenses)), encoding="utf-8")
-        if tiles is not None:
-            if box is not None or session["last"] < 0:
-                raise ValueError("A patch goes over an earlier overlay.")
-            if not isinstance(tiles, list) or not 1 <= len(tiles) <= MAX_TILES:
-                raise ValueError("A patch needs between 1 and 4096 tiles.")
-            size = 0
-            for tile in tiles:
-                if (not isinstance(tile, list) or len(tile) != 4
-                        or any(isinstance(v, bool) or not isinstance(v, int) for v in tile)):
-                    raise ValueError("Each tile needs x, y, width and height.")
-                x, y, w, h = tile
+        with self._lock:
+            session = self._sessions.get(session_id) if re.fullmatch(r"[a-f0-9]{16}", session_id or "") else None
+            if session is None:
+                raise LookupError("This export is no longer open. Start it again.")
+            if session["started"]:
+                raise ValueError("This export is already rendering.")
+            if isinstance(frame, bool) or not isinstance(frame, int) or not 0 <= frame < session["frames"]:
+                raise ValueError("Overlay frames must be frames of the export.")
+            if frame <= session["last"]:
+                raise ValueError("Overlays must arrive in order.")
+            record = session["record"]
+            cleaned_lenses = clean_lenses(lenses) if lenses is not None else None
+            if tiles is not None:
+                if box is not None or session["last"] < 0:
+                    raise ValueError("A patch goes over an earlier overlay.")
+                if not isinstance(tiles, list) or not 1 <= len(tiles) <= MAX_TILES:
+                    raise ValueError("A patch needs between 1 and 4096 tiles.")
+                size = 0
+                for tile in tiles:
+                    if (not isinstance(tile, list) or len(tile) != 4
+                            or any(isinstance(v, bool) or not isinstance(v, int) for v in tile)):
+                        raise ValueError("Each tile needs x, y, width and height.")
+                    x, y, w, h = tile
+                    if not (0 <= x and 0 <= y and w >= 1 and h >= 1 and x + w <= record["width"] and y + h <= record["height"]):
+                        raise ValueError("A tile must be inside the frame.")
+                    size += w * h * 4
+                if len(data) != size:
+                    raise ValueError("The patch's size does not match its tiles.")
+                header = json.dumps(tiles).encode("utf-8")
+                data = len(header).to_bytes(4, "big") + header + data
+                name = f"overlay-{frame:06d}.patch"
+            elif data:
+                if (not isinstance(box, (list, tuple)) or len(box) != 4
+                        or any(isinstance(v, bool) or not isinstance(v, int) for v in box)):
+                    raise ValueError("Overlays need their box: x, y, width and height.")
+                x, y, w, h = box
                 if not (0 <= x and 0 <= y and w >= 1 and h >= 1 and x + w <= record["width"] and y + h <= record["height"]):
-                    raise ValueError("A tile must be inside the frame.")
-                size += w * h * 4
-            if len(data) != size:
-                raise ValueError("The patch's size does not match its tiles.")
-            header = json.dumps(tiles).encode("utf-8")
-            data = len(header).to_bytes(4, "big") + header + data
-            name = f"overlay-{frame:06d}.patch"
-        elif data:
-            if (not isinstance(box, (list, tuple)) or len(box) != 4
-                    or any(isinstance(v, bool) or not isinstance(v, int) for v in box)):
-                raise ValueError("Overlays need their box: x, y, width and height.")
-            x, y, w, h = box
-            if not (0 <= x and 0 <= y and w >= 1 and h >= 1 and x + w <= record["width"] and y + h <= record["height"]):
-                raise ValueError("The overlay's box must be inside the frame.")
-            if len(data) != w * h * 4:
-                raise ValueError("The overlay's size does not match its box.")
-            name = f"overlay-{frame:06d}-{x}-{y}-{w}-{h}.rgba"
-        if tiles is None and not data:
-            name = f"overlay-{frame:06d}.clear"
-        target = session["folder"] / name
-        temporary = target.with_suffix(".part")
-        temporary.write_bytes(data)
-        os.replace(temporary, target)
-        session["last"] = frame
+                    raise ValueError("The overlay's box must be inside the frame.")
+                if len(data) != w * h * 4:
+                    raise ValueError("The overlay's size does not match its box.")
+                name = f"overlay-{frame:06d}-{x}-{y}-{w}-{h}.rgba"
+            else:
+                name = f"overlay-{frame:06d}.clear"
+            if cleaned_lenses is not None:
+                lens_target = session["folder"] / f"lens-{frame:06d}.json"
+                lens_tmp = lens_target.with_suffix(".part")
+                lens_tmp.write_text(json.dumps(cleaned_lenses), encoding="utf-8")
+                os.replace(lens_tmp, lens_target)
+            target = session["folder"] / name
+            temporary = target.with_suffix(".part")
+            temporary.write_bytes(data)
+            os.replace(temporary, target)
+            session["last"] = frame
 
     def add_batch(self, session_id: str, body: bytes) -> int:
         """Store several overlays sent in one request (see unpack_batch); returns how many."""

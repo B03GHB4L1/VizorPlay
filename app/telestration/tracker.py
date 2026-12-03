@@ -8,10 +8,12 @@ second of doubt, stops the span (see segments.py).
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -28,7 +30,9 @@ TRACK_HEIGHT = 540
 CUT_DISTANCE = 0.45  # Bhattacharyya distance between consecutive frames' colour histograms
 EDGE_SHRINK = 0.7  # a box against the frame edge at under 70% of its seed area is leaving the picture
 MODEL_NAME = "vittrack.onnx"
+MODEL_SHA256 = "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d"
 REDUCED_NOTICE = "Tracking quality is reduced: the ViT tracker model is missing, so a simpler tracker is used."
+CORRUPT_NOTICE = "Tracking quality is reduced: the ViT tracker model failed its integrity check, so a simpler tracker is used."
 
 
 class TrackingUnavailable(ValueError):  # reported to the editor as a bad request
@@ -47,12 +51,26 @@ def model_path() -> Path | None:
     return next((path for path in candidates if path.is_file()), None)
 
 
+def _model_sha256_ok(path: Path) -> bool:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+    except OSError:
+        return False
+    return digest.hexdigest() == MODEL_SHA256
+
+
 def make_tracker(model: Path | None = None) -> tuple[Any, str | None]:
     """(tracker, notice); notice is set when quality is reduced."""
     if cv2 is None:
         raise TrackingUnavailable("Player tracking needs OpenCV, which is missing from this installation.")
-    model = model if model is not None else model_path()
+    explicit = model is not None
+    model = model if explicit else model_path()
     if model is not None and model.is_file() and hasattr(cv2, "TrackerVit_create"):
+        if not explicit and not _model_sha256_ok(model):
+            return cv2.TrackerMIL_create(), CORRUPT_NOTICE
         params = cv2.TrackerVit_Params()
         params.net = str(model)
         return cv2.TrackerVit_create(params), None
@@ -135,11 +153,18 @@ def read_frames_backwards(ffmpeg: str, video: Path, fps: float, first: int, last
                           chunk: int = 48) -> Iterator[Any]:
     """Frames `last` down to `first`, decoded a short chunk at a time so memory stays flat."""
     top = last
+    first_chunk = True
     while top >= first:
         bottom = max(first, top - chunk + 1)
-        frames = list(read_frames(ffmpeg, video, fps, bottom, top - bottom + 1, size))
+        expected = top - bottom + 1
+        frames = list(read_frames(ffmpeg, video, fps, bottom, expected, size))
         if not frames:
             return
+        # If `last` was past EOF, the first chunk is short and does not include `last`;
+        # stop rather than seeding the backward pass on the wrong frame.
+        if first_chunk and len(frames) < expected:
+            return
+        first_chunk = False
         yield from reversed(frames)
         top = bottom - 1
 
@@ -239,6 +264,7 @@ class TrackingJobs:
     def __init__(self) -> None:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._cancels: dict[str, threading.Event] = {}
+        self._workers: list[threading.Thread] = []
         self._lock = threading.Lock()
 
     def start(self, work: Callable[[threading.Event, Callable[[int, int], None]], dict[str, Any]]) -> dict[str, Any]:
@@ -268,7 +294,11 @@ class TrackingJobs:
             with self._lock:
                 self._jobs[job_id].update(outcome)
 
-        threading.Thread(target=run, daemon=True, name=f"tracking-{job_id}").start()
+        worker = threading.Thread(target=run, daemon=True, name=f"tracking-{job_id}")
+        with self._lock:
+            self._workers = [t for t in self._workers if t.is_alive()]
+            self._workers.append(worker)
+        worker.start()
         return self.get(job_id)
 
     def get(self, job_id: str) -> dict[str, Any] | None:
@@ -289,3 +319,14 @@ class TrackingJobs:
             events = list(self._cancels.values())
         for event in events:
             event.set()
+
+    def close(self, timeout: float = 5.0) -> None:
+        self.cancel_all()
+        with self._lock:
+            workers = list(self._workers)
+        deadline = time.monotonic() + timeout
+        for worker in workers:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            worker.join(timeout=remaining)
