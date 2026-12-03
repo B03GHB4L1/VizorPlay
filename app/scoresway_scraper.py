@@ -7,6 +7,7 @@ from urllib.parse import urljoin
 import numpy as np
 import pandas as pd
 
+import whoscored_scraper
 from whoscored_scraper import (
     OPTA_COLUMNS,
     OPTA_QUALIFIER_COLUMNS,
@@ -544,196 +545,22 @@ def is_scoresway_gk_save(event_type, player_id, qualifiers, context):
     return not context.goalkeeper_player_ids
 
 
-SCORESWAY_NON_CARRY_EVENT_TYPES = {
-    "BlockedShot", "Card", "CollectionEnd", "CornerAwarded", "DeletedEvent",
-    "End", "EndDelay", "Foul", "FoulThrowIn", "FormationChange", "Goal",
-    "MissedShot", "MissedShots", "Out", "PlayerChangedPosition",
-    "PlayerOff", "PlayerOn", "PlayerRetired", "PlayerReturns",
-    "RefereeDropBall", "SubstitutionOff", "SubstitutionOn",
-    "SavedShot", "ShotOnPost", "Start", "StartDelay", "Substitution",
-    "TeamSetUp",
-}
-
-SCORESWAY_NON_CARRY_RESTART_FLAGS = {
-    "is_corner", "is_freekick", "is_throw_in", "is_goal_kick", "is_keeper_throw",
-    "is_gk_hoof", "is_gk_kick_from_hands", "is_penalty",
-}
+SCORESWAY_NON_CARRY_EVENT_TYPES = set(whoscored_scraper.NON_CARRY_EVENT_TYPES)
+SCORESWAY_NON_CARRY_RESTART_FLAGS = set(whoscored_scraper.NON_CARRY_RESTART_FLAGS)
 
 
 def _truthy_flag(value):
-    if isinstance(value, str):
-        return value.strip().lower() in {"true", "1", "yes", "y"}
-    return bool(value)
+    return whoscored_scraper._truthy_flag(value)
 
 
 def _is_scoresway_dead_ball_or_restart_event(event):
-    if event.get("type", "") in SCORESWAY_NON_CARRY_EVENT_TYPES:
-        return True
-    return any(_truthy_flag(event.get(flag, False)) for flag in SCORESWAY_NON_CARRY_RESTART_FLAGS)
+    return whoscored_scraper._is_dead_ball_or_restart_event(event)
 
 
 def insert_scoresway_ball_carries(events_df, log_func=None, home_team=None):
-    if log_func is None:
-        log_func = lambda x: None
-
-    if home_team is None:
-        if "homeTeam" in events_df.columns:
-            ht = events_df["homeTeam"].dropna()
-            home_team = ht.iloc[0] if len(ht) > 0 else ""
-        else:
-            home_team = ""
-
-    try:
-        match_events = events_df.copy().reset_index(drop=True)
-        if "cumulative_mins" not in match_events.columns:
-            match_events["cumulative_mins"] = match_events["minute"] + (match_events["second"] / 60)
-
-        for col in ["x", "y", "endX", "endY", "minute", "second"]:
-            if col in match_events.columns:
-                match_events[col] = pd.to_numeric(match_events[col], errors="coerce")
-
-        match_events.loc[match_events["endX"].isna(), "endX"] = match_events.loc[match_events["endX"].isna(), "x"]
-        match_events.loc[match_events["endY"].isna(), "endY"] = match_events.loc[match_events["endY"].isna(), "y"]
-
-        match_carries = []
-        for idx in range(len(match_events) - 1):
-            match_event = match_events.iloc[idx]
-            prev_evt_team = match_event.get("team", "")
-            next_evt_idx = idx + 1
-            init_next_evt = match_events.iloc[next_evt_idx]
-            incorrect_next_evt = True
-
-            while incorrect_next_evt and next_evt_idx < len(match_events):
-                next_evt = match_events.iloc[next_evt_idx]
-                if (
-                    next_evt.get("type") == "TakeOn"
-                    and next_evt.get("outcomeType") == "Successful"
-                ):
-                    incorrect_next_evt = True
-                elif (
-                    (
-                        next_evt.get("type") == "TakeOn"
-                        and next_evt.get("outcomeType") == "Unsuccessful"
-                    )
-                    or (next_evt.get("type") == "Foul")
-                    or (next_evt.get("type") == "Card")
-                ):
-                    incorrect_next_evt = True
-                else:
-                    incorrect_next_evt = False
-                next_evt_idx += 1
-
-            if next_evt_idx >= len(match_events):
-                continue
-
-            next_evt = match_events.iloc[next_evt_idx - 1]
-            try:
-                dx = 105 * (match_event.get("endX", 0) - next_evt.get("x", 0)) / 100
-                dy = 68 * (match_event.get("endY", 0) - next_evt.get("y", 0)) / 100
-                dt = 60 * (
-                    next_evt.get("cumulative_mins", 0) - match_event.get("cumulative_mins", 0)
-                )
-            except (TypeError, ValueError):
-                continue
-
-            carry_distance_sq = dx**2 + dy**2
-            valid_carry = (
-                prev_evt_team == next_evt.get("team", "")
-                and not _is_scoresway_dead_ball_or_restart_event(match_event)
-                and not _is_scoresway_dead_ball_or_restart_event(next_evt)
-                and match_event.get("type") != "BallTouch"
-                and carry_distance_sq >= 3.0**2
-                and carry_distance_sq <= 60.0**2
-                and dt >= 1.0
-                and dt <= 10.0
-                and match_event.get("period") == next_evt.get("period")
-            )
-
-            if valid_carry:
-                carry = {
-                    "minute": int(np.floor((((init_next_evt.get("minute", 0) * 60 + init_next_evt.get("second", 0))
-                                             + (match_event.get("minute", 0) * 60 + match_event.get("second", 0))) / 2) / 60)),
-                    "second": int((((init_next_evt.get("minute", 0) * 60 + init_next_evt.get("second", 0))
-                                    + (match_event.get("minute", 0) * 60 + match_event.get("second", 0))) / 2) % 60),
-                    "type": "Carry",
-                    "outcomeType": "Successful",
-                    "period": next_evt.get("period", ""),
-                    "playerName": next_evt.get("playerName", ""),
-                    "team": next_evt.get("team", ""),
-                    "x": match_event.get("endX", ""),
-                    "y": match_event.get("endY", ""),
-                    "endX": next_evt.get("x", ""),
-                    "endY": next_evt.get("y", ""),
-                    "goal_mouth_y": "",
-                    "goal_mouth_z": "",
-                    "is_key_pass": False,
-                    "is_cross": False,
-                    "is_long_ball": False,
-                    "is_switch_of_play": False,
-                    "is_diagonal_long_ball": False,
-                    "is_box_entry_pass": False,
-                    "is_deep_completion": False,
-                    "is_box_entry_carry": _is_box_entry_carry(
-                        match_event.get("endX", ""), match_event.get("endY", ""),
-                        next_evt.get("x", ""), next_evt.get("y", ""),
-                    ),
-                    "is_final_third_entry_pass": False,
-                    "is_final_third_entry_carry": _is_final_third_entry_carry(
-                        match_event.get("endX", ""), next_evt.get("x", ""),
-                    ),
-                    "is_through_ball": False,
-                    "is_corner": False,
-                    "is_freekick": False,
-                    "is_header": False,
-                    "is_own_goal": False,
-                    "is_big_chance": False,
-                    "is_big_chance_shot": False,
-                    "is_gk_save": False,
-                    "is_penalty": False,
-                    "is_volley": False,
-                    "is_chipped": False,
-                    "is_direct_from_corner": False,
-                    "is_left_foot": False,
-                    "is_right_foot": False,
-                    "is_fast_break": False,
-                    "is_touch_in_box": False,
-                    "is_assist_throughball": False,
-                    "is_assist_cross": False,
-                    "is_assist_corner": False,
-                    "is_assist_freekick": False,
-                    "is_intentional_assist": False,
-                    "is_yellow_card": False,
-                    "is_red_card": False,
-                    "is_second_yellow": False,
-                    "is_nutmeg": False,
-                    "is_success_in_box": False,
-                    "pitch_zone": _pitch_zone(match_event.get("endY", ""), flip=(home_team != "")),
-                    "depth_zone": _depth_zone(match_event.get("endX", "")),
-                    "xT": np.nan,
-                    "prog_pass": np.nan,
-                    "prog_carry": np.nan,
-                    "matchName": next_evt.get("matchName", ""),
-                    "homeTeam": next_evt.get("homeTeam", ""),
-                    "awayTeam": next_evt.get("awayTeam", ""),
-                    "matchDate": next_evt.get("matchDate", ""),
-                }
-                match_carries.append(carry)
-
-        if len(match_carries) > 0:
-            result_df = pd.concat([events_df, pd.DataFrame(match_carries)], ignore_index=True, sort=False)
-            period_order = {
-                "FirstHalf": 1, "SecondHalf": 2,
-                "FirstPeriodOfExtraTime": 3, "SecondPeriodOfExtraTime": 4,
-                "ExtraTimeFirstHalf": 3, "ExtraTimeSecondHalf": 4,
-                "PenaltyShootout": 5,
-            }
-            order = result_df["period"].map(period_order).fillna(99)
-            result_df = result_df.assign(_po=order).sort_values(["_po", "minute", "second"], kind="mergesort").drop(columns="_po").reset_index(drop=True)
-            log_func(f"  Inserted {len(match_carries)} Scoresway synthetic Carry events.")
-            return result_df
-    except Exception as exc:
-        log_func(f"  Warning: Could not insert Scoresway carry events: {exc}")
-    return events_df
+    return whoscored_scraper.insert_ball_carries(
+        events_df, log_func=log_func, home_team=home_team
+    )
 
 
 def enforce_expected_schema(df):

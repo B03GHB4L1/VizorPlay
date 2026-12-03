@@ -321,9 +321,10 @@ def _fuzzy_player_match(ws_name, fm_name):
 NON_CARRY_EVENT_TYPES = {
     "BlockedShot", "Card", "CollectionEnd", "CornerAwarded", "DeletedEvent",
     "End", "EndDelay", "Foul", "FoulThrowIn", "FormationChange", "Goal",
-    "FormationSet", "MissedShot", "MissedShots", "Out", "PlayerChangedPosition", "PlayerOff",
-    "PlayerOn", "PlayerRetired", "PlayerReturns", "RefereeDropBall",
-    "SavedShot", "ShotOnPost", "Start", "StartDelay", "Substitution",
+    "FormationSet", "MissedShot", "MissedShots", "OffsidePass", "Out",
+    "PlayerChangedPosition", "PlayerOff", "PlayerOn", "PlayerRetired",
+    "PlayerReturns", "RefereeDropBall", "SavedShot", "ShotOnPost", "Start",
+    "StartDelay", "Substitution", "SubstitutionOff", "SubstitutionOn",
     "TeamSetUp",
 }
 
@@ -331,6 +332,11 @@ NON_CARRY_RESTART_FLAGS = {
     "is_corner", "is_freekick", "is_throw_in", "is_goal_kick", "is_keeper_throw",
     "is_gk_hoof", "is_gk_kick_from_hands", "is_penalty",
 }
+
+MIN_CARRY_DISTANCE_M = 5.0
+MAX_CARRY_DISTANCE_M = 60.0
+MIN_CARRY_DURATION_S = 1.0
+MAX_CARRY_DURATION_S = 15.0
 
 
 def _truthy_flag(value):
@@ -371,37 +377,36 @@ def insert_ball_carries(events_df, log_func=None, home_team=None):
         match_events.loc[match_events["endY"].isna(), "endY"] = match_events.loc[match_events["endY"].isna(), "y"]
 
         match_carries = []
+        bridged_indices = set()
         for idx in range(len(match_events) - 1):
+            if idx in bridged_indices:
+                continue
             match_event = match_events.iloc[idx]
             prev_evt_team = match_event.get("team", "")
             next_evt_idx = idx + 1
             init_next_evt = match_events.iloc[next_evt_idx]
             incorrect_next_evt = True
+            skipped_here = []
 
             while incorrect_next_evt and next_evt_idx < len(match_events):
                 next_evt = match_events.iloc[next_evt_idx]
+                # Only bridge across a successful TakeOn by the same team (beating a defender mid-carry).
+                # Fouls, cards, and unsuccessful take-ons terminate the carry instead of bridging across them.
                 if (
                     next_evt.get("type") == "TakeOn"
                     and next_evt.get("outcomeType") == "Successful"
+                    and next_evt.get("team", "") == prev_evt_team
                 ):
+                    skipped_here.append(next_evt_idx)
                     incorrect_next_evt = True
-                elif (
-                    (
-                        next_evt.get("type") == "TakeOn"
-                        and next_evt.get("outcomeType") == "Unsuccessful"
-                    )
-                    or (next_evt.get("type") == "Foul")
-                    or (next_evt.get("type") == "Card")
-                ):
-                    incorrect_next_evt = True
+                    next_evt_idx += 1
                 else:
                     incorrect_next_evt = False
-                next_evt_idx += 1
 
             if next_evt_idx >= len(match_events):
                 continue
 
-            next_evt = match_events.iloc[next_evt_idx - 1]
+            next_evt = match_events.iloc[next_evt_idx]
             try:
                 dx = 105 * (match_event.get("endX", 0) - next_evt.get("x", 0)) / 100
                 dy = 68 * (match_event.get("endY", 0) - next_evt.get("y", 0)) / 100
@@ -411,22 +416,29 @@ def insert_ball_carries(events_df, log_func=None, home_team=None):
             except (TypeError, ValueError):
                 continue
 
+            if np.isnan(dx) or np.isnan(dy) or np.isnan(dt):
+                continue
+
+            carry_distance_sq = dx**2 + dy**2
             valid_carry = (
-                prev_evt_team == next_evt.get("team", "")
+                bool(str(prev_evt_team or "").strip())
+                and prev_evt_team == next_evt.get("team", "")
                 # Team-level events (formations, starts, ends) have a team but no player or ball.
                 and str(match_event.get("playerName", "") or "").strip() != ""
                 and str(next_evt.get("playerName", "") or "").strip() != ""
+                and str(match_event.get("outcomeType", "") or "").strip() != "Unsuccessful"
                 and match_event.get("type") != "BallTouch"
                 and not _is_dead_ball_or_restart_event(match_event)
                 and not _is_dead_ball_or_restart_event(next_evt)
-                and dx**2 + dy**2 >= 3.0**2
-                and dx**2 + dy**2 <= 100.0**2
-                and dt >= 1.0
-                and dt < 50.0
+                and carry_distance_sq >= MIN_CARRY_DISTANCE_M**2
+                and carry_distance_sq <= MAX_CARRY_DISTANCE_M**2
+                and dt >= MIN_CARRY_DURATION_S
+                and dt <= MAX_CARRY_DURATION_S
                 and match_event.get("period") == next_evt.get("period")
             )
 
             if valid_carry:
+                bridged_indices.update(skipped_here)
                 carry = {
                     "minute": int(np.floor((((init_next_evt.get("minute", 0) * 60 + init_next_evt.get("second", 0))
                                              + (match_event.get("minute", 0) * 60 + match_event.get("second", 0))) / 2) / 60)),

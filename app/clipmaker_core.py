@@ -8,6 +8,7 @@ import threading
 import time
 import json
 import re
+import numpy as np
 import pandas as pd
 
 _FOOTBALL_GLOSSARY_CACHE = None
@@ -699,6 +700,105 @@ def ensure_computed_event_flags(df):
     return df
 
 
+PROGRESSIVE_PASS_MIN_START_X = 100.0 / 3.0  # Opta: attacking two-thirds of the pitch
+PROGRESSIVE_PASS_MIN_CLOSER_RATIO = 0.25    # Opta: at least 25% closer to opponent's goal
+PROGRESSIVE_CARRY_MIN_UPFIELD_M = 5.0       # Opta: more than 5 metres upfield
+_PASS_SET_PIECE_FLAGS = ("is_corner", "is_freekick", "is_throw_in", "is_goal_kick")
+
+
+def _bool_flag_series(df, col):
+    if col not in df.columns:
+        return pd.Series(False, index=df.index, dtype=bool)
+    series = df[col]
+    if pd.api.types.is_bool_dtype(series):
+        return series.fillna(False)
+    return series.astype(str).str.strip().str.lower().isin({"true", "1", "1.0", "yes"})
+
+
+def progressive_action_mask(df):
+    """Return a boolean Series marking Opta-defined Progressive Passes and Progressive Carries.
+
+    Opta Analyst definitions:
+    - Progressive Pass: completed open-play pass in the attacking two-thirds
+      (x >= 100/3) that moves the ball at least 25% closer to the opponent's goal.
+    - Progressive Carry: completed ball carry moving the ball more than 5 metres
+      upfield ((endX - x) * 1.05 > 5.0).
+
+    When coordinates are absent (legacy or minimal synthetic tables), falls back
+    to positive numeric prog_pass / prog_carry values.
+    """
+    if df is None or len(df) == 0:
+        return pd.Series(False, index=df.index if df is not None else None, dtype=bool)
+
+    type_series = df["type"].astype(str) if "type" in df.columns else pd.Series("", index=df.index)
+    if "outcomeType" in df.columns:
+        outcome_ok = df["outcomeType"].astype(str).str.strip() == "Successful"
+    else:
+        outcome_ok = pd.Series(True, index=df.index, dtype=bool)
+
+    x = pd.to_numeric(df["x"], errors="coerce") if "x" in df.columns else pd.Series(np.nan, index=df.index)
+    y = pd.to_numeric(df["y"], errors="coerce") if "y" in df.columns else pd.Series(np.nan, index=df.index)
+    end_x = pd.to_numeric(df["endX"], errors="coerce") if "endX" in df.columns else pd.Series(np.nan, index=df.index)
+    end_y = pd.to_numeric(df["endY"], errors="coerce") if "endY" in df.columns else pd.Series(np.nan, index=df.index)
+
+    has_pass_coords = x.notna() & y.notna() & end_x.notna() & end_y.notna()
+    has_carry_coords = x.notna() & end_x.notna()
+
+    not_set_piece = pd.Series(True, index=df.index, dtype=bool)
+    for sp_col in _PASS_SET_PIECE_FLAGS:
+        not_set_piece &= ~_bool_flag_series(df, sp_col)
+
+    start_dist = np.sqrt((105.0 - x * 1.05) ** 2 + (34.0 - y * 0.68) ** 2)
+    end_dist = np.sqrt((105.0 - end_x * 1.05) ** 2 + (34.0 - end_y * 0.68) ** 2)
+    pass_geom = (
+        (type_series == "Pass")
+        & has_pass_coords
+        & outcome_ok
+        & not_set_piece
+        & (x >= PROGRESSIVE_PASS_MIN_START_X)
+        & (start_dist > 0)
+        & ((start_dist - end_dist) >= PROGRESSIVE_PASS_MIN_CLOSER_RATIO * start_dist)
+    )
+    if "prog_pass" in df.columns:
+        pass_fallback = (
+            (type_series == "Pass")
+            & (~has_pass_coords)
+            & pd.to_numeric(df["prog_pass"], errors="coerce").fillna(0).gt(0)
+        )
+    else:
+        pass_fallback = pd.Series(False, index=df.index, dtype=bool)
+
+    carry_geom = (
+        (type_series == "Carry")
+        & has_carry_coords
+        & outcome_ok
+        & (((end_x - x) * 1.05) > PROGRESSIVE_CARRY_MIN_UPFIELD_M)
+    )
+    if "prog_carry" in df.columns:
+        carry_fallback = (
+            (type_series == "Carry")
+            & (~has_carry_coords)
+            & pd.to_numeric(df["prog_carry"], errors="coerce").fillna(0).gt(0)
+        )
+    else:
+        carry_fallback = pd.Series(False, index=df.index, dtype=bool)
+
+    return (pass_geom | pass_fallback | carry_geom | carry_fallback).fillna(False).astype(bool)
+
+
+def forward_action_mask(df):
+    """Return a boolean Series marking Forward Passes and Forward Carries (endX > x)."""
+    if df is None or len(df) == 0:
+        return pd.Series(False, index=df.index if df is not None else None, dtype=bool)
+
+    type_series = df["type"].astype(str) if "type" in df.columns else pd.Series("", index=df.index)
+    is_move = type_series.isin({"Pass", "Carry"})
+    x = pd.to_numeric(df["x"], errors="coerce") if "x" in df.columns else pd.Series(np.nan, index=df.index)
+    end_x = pd.to_numeric(df["endX"], errors="coerce") if "endX" in df.columns else pd.Series(np.nan, index=df.index)
+    has_x = x.notna() & end_x.notna()
+    return (is_move & has_x & (end_x > x)).fillna(False).astype(bool)
+
+
 def apply_filters(df, config, log=None):
     df = ensure_computed_event_flags(df)
     original = len(df)
@@ -713,17 +813,10 @@ def apply_filters(df, config, log=None):
                 log(f"  [WARN] filter_types={selected} matched 0/{before} events. Available types: {available[:15]}")
 
     if config.get("progressive_only"):
-        prog_cols = [c for c in ["prog_pass", "prog_carry"] if c in df.columns]
-        if prog_cols:
-            prog_values = df[prog_cols].apply(pd.to_numeric, errors="coerce").fillna(0)
-            progressive_mask = (prog_values > 0).any(axis=1)
-
+        if any(c in df.columns for c in ("prog_pass", "prog_carry", "x", "endX")):
+            progressive_mask = progressive_action_mask(df)
             selected_types = set(config.get("filter_types") or [])
-            progressive_types = set()
-            if "prog_pass" in prog_cols:
-                progressive_types.add("Pass")
-            if "prog_carry" in prog_cols:
-                progressive_types.add("Carry")
+            progressive_types = {"Pass", "Carry"}
 
             if selected_types:
                 # In mixed reels, progressive-only should narrow only selected
@@ -736,6 +829,23 @@ def apply_filters(df, config, log=None):
 
             if log and len(filtered) == 0 and len(df) > 0:
                 log("  [WARN] progressive_only matched 0 events")
+            df = filtered
+
+    if config.get("forward_only"):
+        if {"x", "endX"} <= set(df.columns):
+            fwd_mask = forward_action_mask(df)
+            selected_types = set(config.get("filter_types") or [])
+            movement_types = {"Pass", "Carry"}
+
+            if selected_types:
+                type_series = df["type"].astype(str) if "type" in df.columns else pd.Series("", index=df.index)
+                non_movement_selected_mask = ~type_series.isin(movement_types)
+                filtered = df[fwd_mask | non_movement_selected_mask]
+            else:
+                filtered = df[fwd_mask]
+
+            if log and len(filtered) == 0 and len(df) > 0:
+                log("  [WARN] forward_only matched 0 events")
             df = filtered
 
     # Dedicated OR logic: all shots + key passes only (used by Attacking Chaos preset)
@@ -1005,7 +1115,7 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
         for flag in ["key_passes_only", "crosses_only", "through_balls_only",
                       "corners_only", "freekicks_only", "headers_only",
                       "big_chances_only", "headed_shots_only", "long_balls_only", "own_goals_only",
-                      "successful_only", "unsuccessful_only", "progressive_only",
+                      "successful_only", "unsuccessful_only", "progressive_only", "forward_only",
                       "penalties_only", "volleys_only", "chipped_only",
                       "direct_from_corner_only", "left_foot_only", "right_foot_only",
                       "fast_break_only", "touch_in_box_only",
@@ -1632,10 +1742,10 @@ def detect_progressive_chains(df_all, min_chain_length=3):
     if df_all is None or df_all.empty:
         return []
 
-    has_prog_pass  = "prog_pass"  in df_all.columns
-    has_prog_carry = "prog_carry" in df_all.columns
-    if not has_prog_pass and not has_prog_carry:
+    if not any(col in df_all.columns for col in ("prog_pass", "prog_carry", "x", "endX")):
         return []
+
+    prog_flags = progressive_action_mask(df_all).to_numpy()
 
     def _end_x(row):
         try:
@@ -1680,22 +1790,11 @@ def detect_progressive_chains(df_all, min_chain_length=3):
     current_team = None
     current_period = None
 
-    for idx, row in df_all.iterrows():
+    for pos, (idx, row) in enumerate(df_all.iterrows()):
         row_type = row.get("type", "")
         row_team = row.get("team", "")
         row_period = row.get("period", "")
-        is_prog  = False
-
-        if has_prog_pass and row_type == "Pass":
-            try:
-                is_prog = float(row.get("prog_pass", 0)) > 0
-            except (TypeError, ValueError):
-                is_prog = bool(row.get("prog_pass"))
-        if not is_prog and has_prog_carry and row_type == "Carry":
-            try:
-                is_prog = float(row.get("prog_carry", 0)) > 0
-            except (TypeError, ValueError):
-                is_prog = bool(row.get("prog_carry"))
+        is_prog = bool(prog_flags[pos])
 
         same_period = current_period is None or row_period == current_period
         if is_prog and same_period and (current_team is None or row_team == current_team):

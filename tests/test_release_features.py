@@ -51,7 +51,7 @@ SCOPES = {
     "goal": frozenset({"Goal"}), "save": frozenset({"Save"}),
     "card": frozenset({"Card"}), "takeon": frozenset({"TakeOn"}),
     "claim": frozenset({"Claim"}),
-    "carry": frozenset({"Carry"}), "global": None,
+    "carry": frozenset({"Carry"}), "movement": frozenset({"Pass", "Carry"}), "global": None,
     "duel": frozenset({"Aerial", "Tackle", "Challenge", "TakeOn", "Dispossessed"}),
 }
 
@@ -61,6 +61,7 @@ CHECKLIST = tuple(tuple(line.split()) for line in """
 successful_only outcomeType outcome_success
 unsuccessful_only outcomeType outcome_failure
 progressive_only __progressive__ progressive
+forward_only __forward__ movement
 fast_break_only is_fast_break global
 touch_in_box_only is_touch_in_box global
 key_passes_only is_key_pass pass
@@ -167,10 +168,10 @@ class FilterAcceptance(unittest.TestCase):
         self.assertEqual(removed, len(rows) - len(expected))
         self.assertNotIn("_xt_num", result.columns)
 
-    def test_catalog_matches_all_87_explicit_non_ai_semantics(self):
-        self.assertEqual(len(CHECKLIST), 87)
-        self.assertEqual(len({flag for flag, _, _ in CHECKLIST}), 87)
-        self.assertEqual(len(FILTER_QUALIFIERS), 87)
+    def test_catalog_matches_all_88_explicit_non_ai_semantics(self):
+        self.assertEqual(len(CHECKLIST), 88)
+        self.assertEqual(len({flag for flag, _, _ in CHECKLIST}), 88)
+        self.assertEqual(len(FILTER_QUALIFIERS), 88)
         self.assertEqual({flag: column for flag, column, _ in CHECKLIST},
                          {flag: column for flag, column, *_ in FILTER_QUALIFIERS})
 
@@ -187,7 +188,10 @@ class FilterAcceptance(unittest.TestCase):
                     if kind == "outcome_failure":
                         row[column] = "Unsuccessful"
                     elif kind == "progressive":
-                        row["prog_carry"] = "1"
+                        row["prog_pass"] = "1"
+                    elif kind == "movement":
+                        row["x"] = 40
+                        row["endX"] = 55
                     elif column.startswith("is_"):
                         row[column] = " yes "
                     pd.DataFrame([row]).to_csv(path, index=False)
@@ -216,6 +220,111 @@ class FilterAcceptance(unittest.TestCase):
                 with self.subTest(logic=logic, types=types):
                     self.assert_selection(rows, {"progressive_only": True,
                         "qualifier_logic": logic, "filter_types": types}, expected)
+
+    def test_opta_progressive_vs_forward_geometry(self):
+        rows = [
+            # Completed open-play pass in attacking two-thirds moving >=25% closer to goal -> Progressive + Forward
+            event("opta-prog-pass", "Pass", x=50, y=50, endX=68, endY=50, prog_pass=18.9),
+            # Short 2m forward nudge in attacking two-thirds (<25% closer) -> Forward only
+            event("short-fwd-pass", "Pass", x=50, y=50, endX=52, endY=50, prog_pass=2.1),
+            # Long forward pass from defensive third (x < 33.33) -> Forward only
+            event("def-third-pass", "Pass", x=20, y=50, endX=75, endY=50, prog_pass=57.75),
+            # Set-piece free kick in attacking two-thirds -> Forward only (not open play)
+            event("fk-pass", "Pass", x=50, y=50, endX=75, endY=50, is_freekick=True, prog_pass=26.25),
+            # Unsuccessful pass in attacking two-thirds -> Forward only
+            event("unsucc-pass", "Pass", x=50, y=50, endX=75, endY=50, outcomeType="Unsuccessful"),
+            # Short square sideways pass (endX == x, <25% closer) -> neither Progressive nor Forward
+            event("short-square-pass", "Pass", x=70, y=35, endX=70, endY=50),
+            # Wide-to-central cut-in (endX == x, >=25% closer to goal) -> Progressive but NOT Forward
+            event("cut-in-pass", "Pass", x=70, y=5, endX=70, endY=50),
+            # Backward pass -> neither
+            event("back-pass", "Pass", x=60, y=50, endX=45, endY=50),
+            # Carry moving >5m upfield (6 * 1.05 = 6.3m) -> Progressive + Forward
+            event("opta-prog-carry", "Carry", x=40, y=50, endX=46, endY=50, prog_carry=6.3),
+            # Carry moving <=5m upfield (4 * 1.05 = 4.2m) -> Forward only
+            event("short-fwd-carry", "Carry", x=40, y=50, endX=44, endY=50, prog_carry=4.2),
+            # Backward carry -> neither
+            event("back-carry", "Carry", x=50, y=50, endX=44, endY=50),
+        ]
+        self.assert_selection(
+            rows,
+            {"progressive_only": True},
+            ["opta-prog-pass", "cut-in-pass", "opta-prog-carry"],
+        )
+        self.assert_selection(
+            rows,
+            {"forward_only": True},
+            ["opta-prog-pass", "short-fwd-pass", "def-third-pass", "fk-pass", "unsucc-pass",
+             "opta-prog-carry", "short-fwd-carry"],
+        )
+        self.assert_selection(
+            rows,
+            {"forward_only": True, "successful_only": True},
+            ["opta-prog-pass", "short-fwd-pass", "def-third-pass", "fk-pass",
+             "opta-prog-carry", "short-fwd-carry"],
+        )
+
+    def test_unified_ball_carry_rules(self):
+        from whoscored_scraper import insert_ball_carries
+        from scoresway_scraper import insert_scoresway_ball_carries
+
+        def row(minute, second, etype, team="Home", player="Ann", outcome="Successful",
+                x=40.0, y=50.0, endX=40.0, endY=50.0, **extra):
+            base = {
+                "period": "FirstHalf", "minute": minute, "second": second,
+                "type": etype, "outcomeType": outcome, "team": team,
+                "homeTeam": "Home", "awayTeam": "Away", "playerName": player,
+                "x": x, "y": y, "endX": endX, "endY": endY,
+            }
+            base.update(extra)
+            return base
+
+        # 1. Valid 8m carry (3s) -> inserted identically by both scrapers
+        valid_df = pd.DataFrame([
+            row(1, 0, "Pass", player="A", x=30, y=50, endX=40, endY=50),
+            row(1, 3, "Pass", player="B", x=48, y=50, endX=60, endY=50),
+        ])
+        ws_out = insert_ball_carries(valid_df)
+        sw_out = insert_scoresway_ball_carries(valid_df)
+        self.assertEqual(int((ws_out["type"] == "Carry").sum()), 1)
+        self.assertEqual(int((sw_out["type"] == "Carry").sum()), 1)
+
+        # 2. Sub-5m movement (3.5m) -> NOT a carry under Opta's 5m minimum
+        short_df = pd.DataFrame([
+            row(1, 0, "Pass", player="A", x=30, y=50, endX=40, endY=50),
+            row(1, 3, "Pass", player="B", x=43.3, y=50, endX=60, endY=50),
+        ])
+        self.assertEqual(int((insert_ball_carries(short_df)["type"] == "Carry").sum()), 0)
+
+        # 3. Duration > 15s -> NOT a carry
+        slow_df = pd.DataFrame([
+            row(1, 0, "Pass", player="A", x=30, y=50, endX=40, endY=50),
+            row(1, 20, "Pass", player="B", x=50, y=50, endX=60, endY=50),
+        ])
+        self.assertEqual(int((insert_ball_carries(slow_df)["type"] == "Carry").sum()), 0)
+
+        # 4. Unsuccessful pass -> does NOT start a carry
+        unsucc_df = pd.DataFrame([
+            row(1, 0, "Pass", player="A", outcome="Unsuccessful", x=30, y=50, endX=40, endY=50),
+            row(1, 3, "Pass", player="B", x=50, y=50, endX=60, endY=50),
+        ])
+        self.assertEqual(int((insert_ball_carries(unsucc_df)["type"] == "Carry").sum()), 0)
+
+        # 5. Foul between two same-team passes -> does NOT bridge across foul
+        foul_df = pd.DataFrame([
+            row(1, 0, "Pass", player="A", x=30, y=50, endX=40, endY=50),
+            row(1, 2, "Foul", player="B", x=45, y=50, endX=45, endY=50),
+            row(1, 5, "Pass", player="B", x=50, y=50, endX=60, endY=50),
+        ])
+        self.assertEqual(int((insert_ball_carries(foul_df)["type"] == "Carry").sum()), 0)
+
+        # 6. Successful TakeOn by same team between two passes -> bridges across dribble
+        takeon_df = pd.DataFrame([
+            row(1, 0, "Pass", player="A", x=30, y=50, endX=40, endY=50),
+            row(1, 2, "TakeOn", player="B", outcome="Successful", x=45, y=50, endX=45, endY=50),
+            row(1, 4, "Pass", player="B", x=50, y=50, endX=60, endY=50),
+        ])
+        self.assertEqual(int((insert_ball_carries(takeon_df)["type"] == "Carry").sum()), 1)
 
     def test_legacy_computed_qualifiers_are_backfilled_from_geometry(self):
         # These rows omit derived flags: exercise the actual old-CSV fallback,
@@ -392,6 +501,13 @@ def qualifier_case(flag, column, kind):
                     self.assert_selection(rows, options, ["yes"])
                 elif kind == "progressive":
                     rows = [event("pass", prog_pass=1), event("carry", "Carry", prog_carry="2"), event("no")]
+                    self.assert_selection(rows, options, ["pass", "carry"])
+                    for row in rows:
+                        row["is_cross"] = row["id"] == "pass"
+                    self.assert_selection(rows, {**options, "crosses_only": True}, ["pass"])
+                elif kind == "movement":
+                    rows = [event("pass", x=40, endX=55), event("carry", "Carry", x=40, endX=44),
+                            event("back", x=50, endX=40)]
                     self.assert_selection(rows, options, ["pass", "carry"])
                     for row in rows:
                         row["is_cross"] = row["id"] == "pass"

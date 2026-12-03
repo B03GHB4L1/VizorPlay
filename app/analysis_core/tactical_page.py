@@ -517,9 +517,9 @@ def _danger_mask(df):
 
 
 def _progression_mask(df):
+    from clipmaker_core import progressive_action_mask
     return (
-        _num(df, "prog_pass").gt(0) | _bool_series(df, "prog_pass")
-        | _num(df, "prog_carry").gt(0) | _bool_series(df, "prog_carry")
+        progressive_action_mask(df)
         | _bool_series(df, "is_final_third_entry_pass")
         | _bool_series(df, "is_final_third_entry_carry")
         | _bool_series(df, "is_box_entry_pass")

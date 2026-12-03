@@ -305,15 +305,8 @@ def _raw_outfield(ev):
             pd.to_numeric(ev["is_key_pass"], errors="coerce").fillna(0).astype(bool).sum()
         )
 
-    progressive = 0
-    if "prog_pass" in ev.columns:
-        progressive += int(
-            pd.to_numeric(ev["prog_pass"], errors="coerce").fillna(0).gt(0).sum()
-        )
-    if "prog_carry" in ev.columns:
-        progressive += int(
-            pd.to_numeric(ev["prog_carry"], errors="coerce").fillna(0).gt(0).sum()
-        )
+    from clipmaker_core import progressive_action_mask
+    progressive = int(progressive_action_mask(ev).sum())
 
     shooting = int(ev[ev["type"].isin(SHOT_TYPES)].shape[0])
 

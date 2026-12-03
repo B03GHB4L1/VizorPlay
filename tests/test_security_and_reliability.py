@@ -213,7 +213,9 @@ class MediumPriorityRegressionTests(unittest.TestCase):
              "x": 50.0, "y": 80.0, "endX": 70.0, "endY": 80.0},
         ])
         out = _apply_xt_and_progressive(df, str(Path(__file__).resolve().parents[1] / "app"), lambda _m: None)
-        self.assertAlmostEqual(float(out.loc[0, "prog_pass"]), float(out.loc[1, "prog_pass"]), places=4)
+        passes = out[out["type"] == "Pass"].reset_index(drop=True)
+        self.assertEqual(len(passes), 2)
+        self.assertAlmostEqual(float(passes.loc[0, "prog_pass"]), float(passes.loc[1, "prog_pass"]), places=4)
 
     def test_chart_tooltips_escape_html_and_empty_teams_do_not_crash(self):
         from app.analysis_core import build_up, comparison, pressing, shot_map

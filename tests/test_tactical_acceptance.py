@@ -257,9 +257,10 @@ class TacticalNumericalAcceptance(unittest.TestCase):
                          (0, 100, 0, 100))
 
     def test_progressive_distance_must_count_as_transition_progression(self):
-        # Regression: progressive distances are metres, with legacy booleans too.
+        # Regression: Opta progressive passes count as transition progression.
         frame = self.frame([event("loss", 60, "Dispossessed"),
-                            event("progressive", 62, team="Away", prog_pass=12)])
+                            event("progressive", 62, team="Away",
+                                  x=50, y=50, endX=70, endY=50, prog_pass=21)])
         self.assertEqual(self.lab.detect_defensive_transitions(frame, "Home").iloc[0].outcome,
                          "Progression conceded")
 
@@ -332,9 +333,9 @@ class ComparisonNumericalAcceptance(unittest.TestCase):
 
     def test_outfield_ledger_percentile_ties_and_keeper_normalization(self):
         frame = pd.DataFrame([
-            event("pass", 60, xT=.3, is_key_pass=True, prog_pass=12),
+            event("pass", 60, x=50, y=50, endX=70, endY=50, xT=.3, is_key_pass=True, prog_pass=21),
             event("bad-pass", 61, xT=-.1, outcomeType="Unsuccessful"),
-            event("carry", 62, "Carry", xT=.2, prog_carry=8),
+            event("carry", 62, "Carry", x=40, y=50, endX=48, endY=50, xT=.2, prog_carry=8.4),
             event("goal", 63, "Goal", xT=9), event("tackle", 64, "Tackle"),
             event("failed", 65, "Tackle", outcomeType="Unsuccessful"),
             event("dribble", 66, "TakeOn"), event("aerial", 67, "Aerial"),

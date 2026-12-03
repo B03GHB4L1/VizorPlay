@@ -306,6 +306,7 @@ FILTER_QUALIFIERS = [
     ("successful_only", "outcomeType", "Successful", "Outcome & movement", "Successful"),
     ("unsuccessful_only", "outcomeType", "Unsuccessful", "Outcome & movement", "Unsuccessful"),
     ("progressive_only", "__progressive__", "Progressive actions", "Outcome & movement", None),
+    ("forward_only", "__forward__", "Forward actions", "Outcome & movement", None),
     ("fast_break_only", "is_fast_break", "Fast break", "Outcome & movement", None),
     ("touch_in_box_only", "is_touch_in_box", "Touch in box", "Outcome & movement", None),
     ("key_passes_only", "is_key_pass", "Key passes", "Passing", None),
@@ -1544,13 +1545,11 @@ def qualifier_mask(frame: Any, column: str, expected: str | None) -> Any:
     import pandas as pd
 
     if column == "__progressive__":
-        progressive = pd.Series(False, index=frame.index)
-        for progressive_column in ("prog_pass", "prog_carry"):
-            if progressive_column in frame.columns:
-                progressive |= (
-                    pd.to_numeric(frame[progressive_column], errors="coerce").fillna(0).gt(0)
-                )
-        return progressive
+        from clipmaker_core import progressive_action_mask
+        return progressive_action_mask(frame)
+    if column == "__forward__":
+        from clipmaker_core import forward_action_mask
+        return forward_action_mask(frame)
     if column not in frame.columns:
         return pd.Series(False, index=frame.index)
     if expected is not None:

@@ -149,8 +149,8 @@ def _chains_view(frames, result, team, mode, controls, light_mode):
     df_all = frames.df_all
     min_chain = None
     if mode == "Progressive Chains":
-        if "prog_pass" not in df_all.columns and "prog_carry" not in df_all.columns:
-            result["empty"] = "No progressive action columns (prog_pass / prog_carry) found in the data."
+        if not any(c in df_all.columns for c in ("prog_pass", "prog_carry", "x", "endX")):
+            result["empty"] = "No progressive action or pitch coordinate columns found in the data."
             return result
         min_chain = int(controls.get("min_chain")) if str(controls.get("min_chain")) in MIN_CHAIN else 3
         result["filters"].append(select("min_chain", "Min actions per sequence", MIN_CHAIN, str(min_chain)))
