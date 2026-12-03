@@ -8,6 +8,9 @@ UpgradeBehavior: install
 InstallModes:
   - interactive
   - silent
+AppsAndFeaturesEntries:
+  - DisplayName: VizorPlay
+    Publisher: b4l1
 Installers:
   - Architecture: x64
     InstallerUrl: @INSTALLER_URL@
