@@ -238,6 +238,7 @@ class UpdaterWiringTests(unittest.TestCase):
         release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("TAURI_SIGNING_PRIVATE_KEY", release)
         self.assertEqual(release.count("secrets: inherit"), 2)
+        self.assertIn("release-artifacts/*.app.tar.gz", release)
 
     def test_ci_signs_and_tests_the_windows_update_and_release_publishes_the_feed(self):
         e2e = (ROOT / ".github/workflows/e2e.yml").read_text(encoding="utf-8")
