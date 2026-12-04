@@ -12,9 +12,19 @@ use tauri_plugin_updater::UpdaterExt;
 
 struct BackendProcess(Mutex<Option<(Child, u16)>>);
 
-/// The page asks for an update by navigating here (ui/update.js); the engine
-/// answers 204 for the same path, so nothing happens outside the desktop app.
+struct UpdateStatus {
+    state: String,
+    detail: String,
+    download_task: Option<tauri::async_runtime::JoinHandle<()>>,
+    cancellable: bool,
+}
+
+struct UpdateState(Mutex<UpdateStatus>);
+
+/// The page asks to start or cancel an update by navigating here (ui/update.js);
+/// the engine answers 204 for both paths, so nothing happens outside the desktop app.
 const INSTALL_UPDATE_PATH: &str = "/__vizorplay__/install-update";
+const CANCEL_UPDATE_PATH: &str = "/__vizorplay__/cancel-update";
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
@@ -213,12 +223,97 @@ fn report_update(window: &WebviewWindow, state: &str, detail: &str) {
     let _ = window.eval(&script);
 }
 
-/// Only the engine's own page, on its own port, can start an update.
+/// Only the engine's own page, on its own port, can start or cancel an update.
 fn is_install_request(url: &Url, port: u16) -> bool {
     url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")
         && url.port() == Some(port)
         && url.path() == INSTALL_UPDATE_PATH
+}
+
+fn is_cancel_request(url: &Url, port: u16) -> bool {
+    url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+        && url.port() == Some(port)
+        && url.path() == CANCEL_UPDATE_PATH
+}
+
+/// Human-readable download progress for the footer notice (e.g. "42% (38 / 90 MB)").
+fn format_download_progress(downloaded: u64, total: Option<u64>) -> String {
+    const MIB: f64 = 1_048_576.0;
+    if let Some(total) = total.filter(|&bytes| bytes > 0) {
+        let clamped = downloaded.min(total);
+        let pct = ((clamped as f64 / total as f64) * 100.0).round() as u64;
+        let done_mb = clamped as f64 / MIB;
+        let total_mb = total as f64 / MIB;
+        if total_mb < 10.0 {
+            format!("{pct}% ({done_mb:.1} / {total_mb:.1} MB)")
+        } else {
+            format!("{pct}% ({done_mb:.0} / {total_mb:.0} MB)")
+        }
+    } else if downloaded > 0 {
+        let done_mb = downloaded as f64 / MIB;
+        format!("{done_mb:.1} MB downloaded")
+    } else {
+        String::new()
+    }
+}
+
+fn set_update_status(app: &AppHandle, state: &str, detail: &str, cancellable: bool) {
+    if let Ok(mut guard) = app.state::<UpdateState>().0.lock() {
+        guard.state = state.to_string();
+        guard.detail = detail.to_string();
+        guard.cancellable = cancellable;
+        if !cancellable {
+            guard.download_task = None;
+        }
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        report_update(&window, state, detail);
+    }
+}
+
+fn report_download_progress(app: &AppHandle, detail: &str) {
+    let active = if let Ok(mut guard) = app.state::<UpdateState>().0.lock() {
+        if guard.cancellable && guard.state == "downloading" {
+            guard.detail = detail.to_string();
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if active {
+        if let Some(window) = app.get_webview_window("main") {
+            report_update(&window, "downloading", detail);
+        }
+    }
+}
+
+fn cancel_update(app: &AppHandle) {
+    let task = app
+        .state::<UpdateState>()
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut guard| {
+            if guard.cancellable {
+                guard.cancellable = false;
+                guard.state = "cancelled".to_string();
+                guard.detail = String::new();
+                guard.download_task.take()
+            } else {
+                None
+            }
+        });
+    if let Some(handle) = task {
+        handle.abort();
+        UPDATING.store(false, Ordering::SeqCst);
+        if let Some(window) = app.get_webview_window("main") {
+            report_update(&window, "cancelled", "");
+        }
+    }
 }
 
 /// Restrict desktop webview navigation to VizorPlay's own local engine port
@@ -254,10 +349,37 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "this is already the newest version".to_string())?;
     // download() verifies the signature before returning the installer.
-    let installer = update.download(|_, _| {}, || {}).await.map_err(|error| error.to_string())?;
-    if let Some(window) = app.get_webview_window("main") {
-        report_update(&window, "installing", "");
-    }
+    let mut downloaded: u64 = 0;
+    let mut last_report: Option<Instant> = None;
+    let mut last_percent: Option<u64> = None;
+    let app_progress = app.clone();
+    let installer = update
+        .download(
+            move |chunk_length, content_length| {
+                downloaded = downloaded.saturating_add(chunk_length as u64);
+                let percent = content_length
+                    .filter(|&total| total > 0)
+                    .map(|total| ((downloaded.min(total) as f64 / total as f64) * 100.0).round() as u64);
+                let elapsed_due = match last_report {
+                    None => true,
+                    Some(previous) => previous.elapsed() >= Duration::from_millis(250),
+                };
+                let finished = match content_length {
+                    Some(total) => downloaded >= total,
+                    None => false,
+                };
+                if elapsed_due || percent != last_percent || finished {
+                    last_report = Some(Instant::now());
+                    last_percent = percent;
+                    let detail = format_download_progress(downloaded, content_length);
+                    report_download_progress(&app_progress, &detail);
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    set_update_status(&app, "installing", "", false);
     install_downloaded(&app, &update, installer).await
 }
 
@@ -456,6 +578,12 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![allow_foreground, raise_folder_window, window_fullscreen])
         .manage(BackendProcess(Mutex::new(None)))
+        .manage(UpdateState(Mutex::new(UpdateStatus {
+            state: String::new(),
+            detail: String::new(),
+            download_task: None,
+            cancellable: false,
+        })))
         .setup(|app| {
             let port = available_port().map_err(std::io::Error::other)?;
             let data_override = std::env::var_os("VIZORPLAY_DATA_DIR").map(std::path::PathBuf::from);
@@ -534,6 +662,7 @@ pub fn run() {
                 .cloned()
                 .ok_or_else(|| std::io::Error::other("main window configuration is missing"))?;
             let updater_handle = app.handle().clone();
+            let page_load_handle = app.handle().clone();
             let window = WebviewWindowBuilder::from_config(app.handle(), &config)?
                 // Windows apps open filling the screen; Mac and Linux keep the configured size.
                 .maximized(cfg!(windows) || config.maximized)
@@ -541,26 +670,48 @@ pub fn run() {
                 .on_page_load(move |window, payload| {
                     if matches!(payload.event(), PageLoadEvent::Finished) && payload.url().port() == Some(port) {
                         reveal(&window);
+                        let active = page_load_handle
+                            .state::<UpdateState>()
+                            .0
+                            .lock()
+                            .ok()
+                            .and_then(|guard| {
+                                if matches!(guard.state.as_str(), "downloading" | "installing") {
+                                    Some((guard.state.clone(), guard.detail.clone()))
+                                } else {
+                                    None
+                                }
+                            });
+                        if let Some((state, detail)) = active {
+                            report_update(&window, &state, &detail);
+                        }
                     }
                 })
                 .on_navigation(move |url| {
+                    if is_cancel_request(url, port) {
+                        cancel_update(&updater_handle);
+                        return false;
+                    }
                     if !is_install_request(url, port) {
                         return is_allowed_navigation(url, port);
                     }
-                    // Homebrew and Mac disk images update outside the app.
+                    // Homebrew updates outside the app.
                     if cfg!(any(windows, target_os = "macos", target_os = "linux")) && !UPDATING.swap(true, Ordering::SeqCst) {
                         let app = updater_handle.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Some(window) = app.get_webview_window("main") {
-                                report_update(&window, "downloading", "");
-                            }
-                            if let Err(error) = install_update(app.clone()).await {
-                                UPDATING.store(false, Ordering::SeqCst);
-                                if let Some(window) = app.get_webview_window("main") {
-                                    report_update(&window, "error", &error);
+                        if let Ok(mut guard) = updater_handle.state::<UpdateState>().0.lock() {
+                            guard.state = "downloading".to_string();
+                            guard.detail = String::new();
+                            guard.cancellable = true;
+                            guard.download_task = Some(tauri::async_runtime::spawn(async move {
+                                if let Err(error) = install_update(app.clone()).await {
+                                    UPDATING.store(false, Ordering::SeqCst);
+                                    set_update_status(&app, "error", &error, false);
                                 }
-                            }
-                        });
+                            }));
+                        }
+                        if let Some(window) = updater_handle.get_webview_window("main") {
+                            report_update(&window, "downloading", "");
+                        }
                     }
                     false
                 })
@@ -621,7 +772,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_allowed_navigation, sha256_hex};
+    use super::{format_download_progress, is_allowed_navigation, is_cancel_request, sha256_hex};
     use tauri::Url;
 
     #[test]
@@ -645,5 +796,16 @@ mod tests {
         assert!(!is_allowed_navigation(&Url::parse("http://127.0.0.1:9999/").unwrap(), 8502));
         assert!(!is_allowed_navigation(&Url::parse("https://example.com/").unwrap(), 8502));
         assert!(!is_allowed_navigation(&Url::parse("file:///etc/passwd").unwrap(), 8502));
+        assert!(is_cancel_request(&Url::parse("http://127.0.0.1:8502/__vizorplay__/cancel-update").unwrap(), 8502));
+        assert!(!is_cancel_request(&Url::parse("http://127.0.0.1:9999/__vizorplay__/cancel-update").unwrap(), 8502));
+    }
+
+    #[test]
+    fn download_progress_formats_sizes_clearly() {
+        assert_eq!(format_download_progress(0, None), "");
+        assert_eq!(format_download_progress(5 * 1_048_576, None), "5.0 MB downloaded");
+        assert_eq!(format_download_progress(45 * 1_048_576, Some(90 * 1_048_576)), "50% (45 / 90 MB)");
+        assert_eq!(format_download_progress(2 * 1_048_576, Some(4 * 1_048_576)), "50% (2.0 / 4.0 MB)");
+        assert_eq!(format_download_progress(120 * 1_048_576, Some(90 * 1_048_576)), "100% (90 / 90 MB)");
     }
 }

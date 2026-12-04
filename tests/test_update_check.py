@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 import yaml
 
 from packaging import update_check
-from packaging.clipmaker_api_server import INSTALL_UPDATE_PATH, create_server
+from packaging.clipmaker_api_server import CANCEL_UPDATE_PATH, INSTALL_UPDATE_PATH, create_server
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -124,6 +124,25 @@ class FeedCheckTests(unittest.TestCase):
         self.assertEqual(status.get(), {"available": False})
         checker.assert_called_once_with(desktop=True)
 
+    def test_failed_check_retries_after_cooldown_and_caches_once_successful(self):
+        now = [100.0]
+        responses = iter([
+            {"available": False, "error": "Could not check for updates (timed out)."},
+            {"available": True, "latest": "1.1.0", "install": "in-app"},
+        ])
+        checker = Mock(side_effect=lambda **_: next(responses))
+        status = update_check.UpdateStatus(desktop=True, checker=checker, retry_after=60.0, clock=lambda: now[0])
+        self.assertIn("error", status.get())
+        now[0] += 10.0  # still inside cooldown: no retry yet
+        self.assertIn("error", status.get())
+        self.assertEqual(checker.call_count, 1)
+        now[0] += 55.0  # past cooldown: retries and succeeds
+        self.assertTrue(status.get()["available"])
+        self.assertEqual(checker.call_count, 2)
+        now[0] += 500.0  # successful check stays cached for the rest of the run
+        self.assertTrue(status.get()["available"])
+        self.assertEqual(checker.call_count, 2)
+
     def test_release_page_is_fixed(self):
         opener = Mock(return_value=True)
         self.assertTrue(update_check.open_release_page(opener))
@@ -151,8 +170,9 @@ class EngineRouteTests(unittest.TestCase):
         checker.assert_called_once()
 
     def test_install_path_is_a_no_op_outside_the_desktop_shell(self):
-        with urlopen(self.base + INSTALL_UPDATE_PATH, timeout=5) as response:
-            self.assertEqual(response.status, 204)  # browsers stay on the page
+        for path in (INSTALL_UPDATE_PATH, CANCEL_UPDATE_PATH):
+            with self.subTest(path=path), urlopen(self.base + path, timeout=5) as response:
+                self.assertEqual(response.status, 204)  # browsers stay on the page
 
     def test_open_release_route_opens_only_the_fixed_page(self):
         from unittest.mock import patch
@@ -201,9 +221,14 @@ class UpdaterWiringTests(unittest.TestCase):
         lib = (ROOT / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
         page = (ROOT / "ui/update.js").read_text(encoding="utf-8")
         self.assertIn(f'const INSTALL_UPDATE_PATH: &str = "{INSTALL_UPDATE_PATH}";', lib)
+        self.assertIn(f'const CANCEL_UPDATE_PATH: &str = "{CANCEL_UPDATE_PATH}";', lib)
         self.assertIn(f'const INSTALL_PATH = "{INSTALL_UPDATE_PATH}";', page)
+        self.assertIn(f'const CANCEL_PATH = "{CANCEL_UPDATE_PATH}";', page)
         self.assertIn("window.vizorplayUpdateStatus", lib)
         self.assertIn("window.vizorplayUpdateStatus =", page)
+        self.assertIn("format_download_progress", lib)
+        self.assertIn("cancel_update", lib)
+        self.assertIn("pendingStatus", page)
         for name in ("index.html", "filters.html", "analysis.html"):
             self.assertIn('src="update.js?v=', (ROOT / "ui" / name).read_text(encoding="utf-8"), name)
 

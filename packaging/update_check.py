@@ -14,6 +14,7 @@ import re
 import ssl
 import sys
 import threading
+import time
 import webbrowser
 from typing import Callable, Mapping
 from urllib.parse import urlparse
@@ -77,7 +78,7 @@ def trusted_context() -> ssl.SSLContext:
     return context
 
 
-def fetch_feed(url: str, timeout: float = 6.0) -> bytes:
+def fetch_feed(url: str, timeout: float = 15.0) -> bytes:
     request = Request(url, headers={"User-Agent": "VizorPlay update check", "Accept": "application/json"})
     with urlopen(request, timeout=timeout, context=trusted_context()) as response:  # noqa: S310 - https only, see feed_url
         data = response.read(MAX_FEED_BYTES + 1)
@@ -118,18 +119,34 @@ def check(env: Mapping[str, str] = os.environ, platform: str = sys.platform, des
 
 
 class UpdateStatus:
-    """One feed check per engine run, shared by every page that asks."""
+    """One successful feed check per engine run, shared by every page that asks.
 
-    def __init__(self, desktop: bool, checker: Callable[..., dict] = check):
+    If a check fails (offline or timed out on a slow connection), retry after a
+    short cooldown so the notice still appears once the connection recovers."""
+
+    RETRY_AFTER_ERROR_SECONDS = 60.0
+
+    def __init__(self, desktop: bool, checker: Callable[..., dict] = check,
+                 retry_after: float = RETRY_AFTER_ERROR_SECONDS,
+                 clock: Callable[[], float] = time.monotonic):
         self._desktop = desktop
         self._checker = checker
+        self._retry_after = retry_after
+        self._clock = clock
         self._lock = threading.Lock()
         self._status: dict | None = None
+        self._checked_at: float = 0.0
 
     def get(self) -> dict:
         with self._lock:
-            if self._status is None:
+            now = self._clock()
+            should_check = (
+                self._status is None
+                or ("error" in self._status and (now - self._checked_at) >= self._retry_after)
+            )
+            if should_check:
                 self._status = self._checker(desktop=self._desktop)
+                self._checked_at = now
             return dict(self._status)
 
 

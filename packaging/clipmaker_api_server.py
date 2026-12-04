@@ -67,9 +67,10 @@ from telestration.clips import CARD_ID, CLIP_ID, SESSION_ID, EditorClips
 from live.recorder import PART as LIVE_PART, SEGMENT_FILE as LIVE_FILE, LiveRecordings
 
 
-# Navigating here asks the Windows desktop shell to install the update
-# (src-tauri/src/lib.rs watches for it).
+# Navigating here asks the desktop shell to install or cancel an update
+# (src-tauri/src/lib.rs watches for them).
 INSTALL_UPDATE_PATH = "/__vizorplay__/install-update"
+CANCEL_UPDATE_PATH = "/__vizorplay__/cancel-update"
 
 
 PERFORMANCE_LOG = 40
@@ -2722,9 +2723,9 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if path == "/api/update":
             self.send_json(HTTPStatus.OK, {"update": self.server.update_status.get()})  # type: ignore[attr-defined]
             return
-        if path == INSTALL_UPDATE_PATH:
-            # The desktop shell intercepts this navigation and installs the
-            # update. Anywhere else, No Content keeps the page where it is.
+        if path in (INSTALL_UPDATE_PATH, CANCEL_UPDATE_PATH):
+            # The desktop shell intercepts these navigations to install or
+            # cancel an update. Anywhere else, No Content keeps the page where it is.
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Content-Length", "0")
             self.end_headers()
