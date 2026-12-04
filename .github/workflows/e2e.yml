@@ -74,7 +74,7 @@ jobs:
         run: |
           mkdir -p build/e2e
           set -o pipefail
-          python -m unittest discover -s tests -v 2>&1 | tee build/e2e/unit.log
+          python -m pytest tests -n auto --dist loadfile -v 2>&1 | tee build/e2e/unit.log
           node --test tests/projects.test.mjs 2>&1 | tee build/e2e/autosave.log
       - name: Source media and real cancellation
         run: |

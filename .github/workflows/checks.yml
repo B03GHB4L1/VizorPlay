@@ -10,11 +10,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.ref }}
-  cancel-in-progress: true
+  group: checks-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   application:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +32,7 @@ jobs:
         with:
           node-version: 22
       - run: python -m compileall -q app packaging tests
-      - run: python -m unittest discover -s tests -v
+      - run: python -m pytest tests -n auto --dist loadfile -v
         env:
           VIZORPLAY_REQUIRE_BROWSER_TEST: '1'  # the scraper fallback must be tested with the runner's browser
       - name: Check all UI JavaScript syntax and run Node unit tests
@@ -69,6 +70,7 @@ jobs:
   mac-safari-playback:
     # Every video format through the engine into Safari (same WebKit as the Mac app's player):
     # each must play, seek, decode picture and decode sound. tests/macos_safari_playback.py
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -88,6 +90,7 @@ jobs:
           if-no-files-found: ignore
 
   packaged-backend:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     strategy:
       fail-fast: false
       matrix:
@@ -106,6 +109,7 @@ jobs:
         run: python packaging/smoke_test.py --server "dist/vizorplay-engine/vizorplay-engine${{ runner.os == 'Windows' && '.exe' || '' }}"
 
   tauri:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -113,7 +117,7 @@ jobs:
       - name: Install Linux desktop build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - uses: actions/setup-node@v4
         with:
           node-version: 22
