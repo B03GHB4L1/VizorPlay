@@ -351,6 +351,31 @@ class SessionTests(unittest.TestCase):
         with patch.object(playback, "keyframes", side_effect=AssertionError("re-read")):
             self.assertEqual(again.keyframes(video, info), first)
 
+    def test_mkv_cues_reader_matches_ffmpeg_scan_without_scanning_full_file(self):
+        video = self.make("cues.mkv", *picture(), *tone(), "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                          "-preset", "ultrafast", "-bf", "2", "-g", "25", "-c:a", "ac3")
+        info, tier = self.manager.plan(video)
+        self.assertEqual(tier, "remux")
+        from_cues = playback.mkv_keyframes(video, info)
+        from_ffmpeg = playback.keyframes(find_ffmpeg(), video, info["video"]["index"])
+        self.assertIsNotNone(from_cues)
+        self.assertEqual(len(from_cues), len(from_ffmpeg))
+        for cue_t, ff_t in zip(from_cues, from_ffmpeg):
+            self.assertAlmostEqual(cue_t, ff_t, delta=0.02)
+        # Playback.keyframes() uses the fast Cues reader directly without running FFmpeg's full-file scan.
+        fresh = playback.Playback(self.root / "cues-cache", find_ffmpeg, "darwin")
+        with patch.object(playback, "keyframes", side_effect=AssertionError("should not run full FFmpeg scan")):
+            self.assertEqual(fresh.keyframes(video, info), from_cues)
+
+    def test_mkv_cues_reader_falls_back_gracefully_for_non_mkv_or_corrupt_files(self):
+        ts = self.make("nocues.ts", *picture(), *tone(), "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                       "-preset", "ultrafast", "-g", "25", "-c:a", "aac")
+        info, _ = self.manager.plan(ts)
+        self.assertIsNone(playback.mkv_keyframes(ts, info))
+        bad = self.root / "corrupt.mkv"
+        bad.write_bytes(b"not-an-ebml-file")
+        self.assertIsNone(playback.mkv_keyframes(bad, {"format": "matroska,webm", "duration": 10.0}))
+
     def test_playlist_is_a_complete_vod_list(self):
         video = self.make("list.mkv", *picture(), *tone(), "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset",
                           "ultrafast", "-g", "25", "-c:a", "aac")

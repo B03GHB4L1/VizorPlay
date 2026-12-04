@@ -268,6 +268,52 @@ class PrepareApiTests(unittest.TestCase):
             self.request("/api/files/prepare", {"match_id": project["id"]})
         self.assertEqual(self.server.playback.sessions, {}, "the HLS session still had the file open")
 
+    def test_repackage_mkv_and_ts_to_mac_ready_mp4_keeps_original_and_plays_directly(self):
+        from app import playback
+        ffmpeg_exe = find_ffmpeg()
+        mkv = self.root / "match.mkv"
+        subprocess.run([ffmpeg_exe, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=4",
+                        "-f", "lavfi", "-i", "sine=f=440:duration=4", "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                        "-preset", "ultrafast", "-c:a", "ac3", str(mkv)], check=True)
+        ts = self.root / "broadcast.ts"
+        subprocess.run([ffmpeg_exe, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=4",
+                        "-f", "lavfi", "-i", "sine=f=440:duration=4", "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                        "-preset", "ultrafast", "-c:a", "aac", str(ts)], check=True)
+
+        # Direct unit check on TS (ADTS -> ASC conversion) and non-clobbering naming
+        ts_out = video_layout.repackage(ts, ffmpeg_exe)
+        ts_mp4 = Path(ts_out["path"])
+        self.assertTrue(ts.is_file())
+        self.assertTrue(ts_mp4.is_file())
+        self.assertTrue(video_layout.layout(ts_mp4)["index_first"])
+        self.assertEqual(playback.choose_tier(playback.probe(ffmpeg_exe, ts_mp4), ".mp4"), "direct")
+        second_ts = Path(video_layout.repackage(ts, ffmpeg_exe)["path"])
+        self.assertNotEqual(second_ts, ts_mp4)
+        self.assertIn("(Mac)", second_ts.name)
+
+        # Full API flow for MKV on Mac: can_repackage -> repackage job -> project switches to direct MP4
+        self.server.playback.platform = "darwin"
+        self.server.approved_videos.add(mkv.resolve())
+        project = self.request("/api/projects", {})["project"]
+        self.request(f"/api/projects/{project['id']}", {"video_path": str(mkv), "video_name": mkv.name})
+        opened = self.request("/api/files/reopen", {"match_id": project["id"]})["file"]
+        self.assertEqual(opened["playback"], "hls")
+        self.assertTrue(opened["can_repackage"])
+
+        job = self.request("/api/files/prepare", {"match_id": project["id"], "mode": "repackage"})["job"]
+        deadline = time.monotonic() + 60
+        while job["status"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.1)
+            job = self.request(f"/api/files/prepare/{job['id']}")["job"]
+        self.assertEqual(job["status"], "done", job["error"])
+        self.assertTrue(mkv.is_file(), "original MKV must never be deleted")
+        self.assertTrue(Path(job["output_path"]).is_file())
+
+        reopened = self.request("/api/files/reopen", {"match_id": project["id"]})["file"]
+        self.assertEqual(reopened["playback"], "direct")
+        self.assertFalse(reopened["can_repackage"])
+        self.assertTrue(Path(reopened["path"]).samefile(Path(job["output_path"])))
+
 
 if __name__ == "__main__":
     unittest.main()

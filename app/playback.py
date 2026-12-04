@@ -227,6 +227,210 @@ def probe(ffmpeg: str, path: Path) -> dict:
     return parse_probe(result.stderr)
 
 
+def _ebml_vint(data: bytes, pos: int, keep_marker: bool = False) -> tuple[int | None, int]:
+    """Read an EBML variable-length integer at `pos`; returns (value_or_None_if_unknown, next_pos)."""
+    if pos >= len(data):
+        return None, pos
+    first = data[pos]
+    if first == 0:
+        return None, pos
+    length = 1
+    mask = 0x80
+    while not (first & mask):
+        mask >>= 1
+        length += 1
+        if length > 8 or pos + length > len(data):
+            return None, pos
+    value = first if keep_marker else (first & ~mask)
+    for byte in data[pos + 1:pos + length]:
+        value = (value << 8) | byte
+    if not keep_marker and value == (1 << (7 * length)) - 1:
+        return None, pos + length  # unknown/indeterminate EBML size
+    return value, pos + length
+
+
+def _ebml_read_header(handle, limit: int) -> tuple[int | None, int | None, int]:
+    """Read one EBML (element_id, payload_size_or_None, payload_offset) from `handle`."""
+    pos = handle.tell()
+    if pos >= limit:
+        return None, None, pos
+    raw = handle.read(min(16, limit - pos))
+    if not raw:
+        return None, None, pos
+    elem_id, next_off = _ebml_vint(raw, 0, keep_marker=True)
+    if elem_id is None:
+        return None, None, pos
+    size, payload_off = _ebml_vint(raw, next_off, keep_marker=False)
+    if payload_off == next_off:
+        return None, None, pos
+    handle.seek(pos + payload_off)
+    return elem_id, size, pos + payload_off
+
+
+def _ebml_children(data: bytes):
+    """Yield (element_id, payload_bytes) for every direct child inside `data`."""
+    pos, end = 0, len(data)
+    while pos < end:
+        elem_id, next_pos = _ebml_vint(data, pos, keep_marker=True)
+        if elem_id is None:
+            return
+        size, payload_start = _ebml_vint(data, next_pos, keep_marker=False)
+        if payload_start == next_pos or size is None or payload_start + size > end:
+            return
+        yield elem_id, data[payload_start:payload_start + size]
+        pos = payload_start + size
+
+
+def _ebml_uint(data: bytes) -> int:
+    return int.from_bytes(data, "big") if data else 0
+
+
+def mkv_keyframes(path: Path, info: dict) -> list[float] | None:
+    """Read keyframe timestamps from a Matroska/MKV file's built-in Cues table in milliseconds.
+
+    Returns None whenever the file is not Matroska, has no Cues table, or the Cues look
+    incomplete so the caller falls back to the full FFmpeg packet scan."""
+    if "matroska" not in (info.get("format") or "").lower():
+        return None
+    MAX_CUES_BYTES = 16 * 1024 * 1024
+    try:
+        file_size = path.stat().st_size
+        with path.open("rb") as handle:
+            if handle.read(4) != b"\x1a\x45\xdf\xa3":
+                return None
+            handle.seek(0)
+            ebml_id, ebml_size, ebml_body = _ebml_read_header(handle, file_size)
+            if ebml_id != 0x1A45DFA3 or ebml_size is None:
+                return None
+            handle.seek(ebml_body + ebml_size)
+            seg_id, seg_size, seg_start = _ebml_read_header(handle, file_size)
+            if seg_id != 0x18538067:
+                return None
+            seg_end = min(file_size, seg_start + seg_size) if seg_size is not None else file_size
+
+            seek_targets: dict[int, list[int]] = {}
+            timestamp_scale = 1_000_000  # Matroska default: 1 ms per tick
+            video_track_num: int | None = None
+            cues_offset: int | None = None
+
+            def parse_seek_head(payload: bytes) -> None:
+                for child_id, child in _ebml_children(payload):
+                    if child_id != 0x4DBB:  # Seek
+                        continue
+                    target_id = target_pos = None
+                    for field_id, field in _ebml_children(child):
+                        if field_id == 0x53AB:  # SeekID
+                            target_id = _ebml_uint(field)
+                        elif field_id == 0x53AC:  # SeekPosition
+                            target_pos = _ebml_uint(field)
+                    if target_id is not None and target_pos is not None:
+                        seek_targets.setdefault(target_id, []).append(seg_start + target_pos)
+
+            def parse_info(payload: bytes) -> None:
+                nonlocal timestamp_scale
+                for child_id, child in _ebml_children(payload):
+                    if child_id == 0x2AD7B1 and child:  # TimestampScale
+                        timestamp_scale = _ebml_uint(child)
+
+            def parse_tracks(payload: bytes) -> None:
+                nonlocal video_track_num
+                for child_id, child in _ebml_children(payload):
+                    if child_id != 0xAE:  # TrackEntry
+                        continue
+                    track_num = track_type = None
+                    for field_id, field in _ebml_children(child):
+                        if field_id == 0xD7:  # TrackNumber
+                            track_num = _ebml_uint(field)
+                        elif field_id == 0x83:  # TrackType (1 = video)
+                            track_type = _ebml_uint(field)
+                    if track_type == 1 and track_num is not None and video_track_num is None:
+                        video_track_num = track_num
+
+            def read_element_at(offset: int, expected_id: int, max_bytes: int) -> bytes | None:
+                if not (seg_start <= offset < seg_end):
+                    return None
+                handle.seek(offset)
+                elem_id, elem_size, _ = _ebml_read_header(handle, seg_end)
+                if elem_id != expected_id or elem_size is None or elem_size > max_bytes:
+                    return None
+                data = handle.read(elem_size)
+                return data if len(data) == elem_size else None
+
+            # Walk top-level header elements before the first Cluster.
+            for _ in range(256):
+                elem_pos = handle.tell()
+                elem_id, elem_size, payload_pos = _ebml_read_header(handle, seg_end)
+                if elem_id is None or elem_id == 0x1F43B675:  # Cluster
+                    break
+                if elem_size is None:
+                    break
+                if elem_id == 0x114D9B74 and elem_size <= 256 * 1024:  # SeekHead
+                    parse_seek_head(handle.read(elem_size))
+                elif elem_id == 0x1549A966 and elem_size <= 256 * 1024:  # Info
+                    parse_info(handle.read(elem_size))
+                elif elem_id == 0x1654AE6B and elem_size <= 1024 * 1024:  # Tracks
+                    parse_tracks(handle.read(elem_size))
+                elif elem_id == 0x1C53BB6B:  # Cues
+                    cues_offset = elem_pos
+                handle.seek(payload_pos + elem_size)
+
+            # Follow a secondary SeekHead (often at the end of the file) if Cues wasn't listed in the first.
+            if cues_offset is None and 0x1C53BB6B not in seek_targets:
+                for secondary in list(seek_targets.get(0x114D9B74, []))[:2]:
+                    data = read_element_at(secondary, 0x114D9B74, 256 * 1024)
+                    if data:
+                        parse_seek_head(data)
+
+            if 0x1549A966 in seek_targets and timestamp_scale == 1_000_000:
+                data = read_element_at(seek_targets[0x1549A966][0], 0x1549A966, 256 * 1024)
+                if data:
+                    parse_info(data)
+            if video_track_num is None and 0x1654AE6B in seek_targets:
+                data = read_element_at(seek_targets[0x1654AE6B][0], 0x1654AE6B, 1024 * 1024)
+                if data:
+                    parse_tracks(data)
+            if cues_offset is None and 0x1C53BB6B in seek_targets:
+                cues_offset = seek_targets[0x1C53BB6B][0]
+            if cues_offset is None:
+                return None
+
+            cues_data = read_element_at(cues_offset, 0x1C53BB6B, MAX_CUES_BYTES)
+            if not cues_data:
+                return None
+
+            found: set[float] = set()
+            for child_id, child in _ebml_children(cues_data):
+                if child_id != 0xBB:  # CuePoint
+                    continue
+                cue_time = None
+                tracks: list[int] = []
+                for field_id, field in _ebml_children(child):
+                    if field_id == 0xB3:  # CueTime
+                        cue_time = _ebml_uint(field)
+                    elif field_id == 0xB7:  # CueTrackPositions
+                        for pos_id, pos_val in _ebml_children(field):
+                            if pos_id == 0xF7:  # CueTrack
+                                tracks.append(_ebml_uint(pos_val))
+                if cue_time is None:
+                    continue
+                if video_track_num is not None and tracks and video_track_num not in tracks:
+                    continue
+                found.add(round(cue_time * timestamp_scale / 1_000_000_000.0, 6))
+    except OSError:
+        return None
+
+    frames = sorted(found)
+    if not frames:
+        return None
+    duration = info.get("duration") or 0.0
+    if duration > LONGEST_GOP and len(frames) < 2:
+        return None
+    # Sparse or incomplete Cues table: fall back to the full FFmpeg keyframe scan.
+    if longest_gap(frames, info) > LONGEST_GOP:
+        return None
+    return frames
+
+
 def keyframes(ffmpeg: str, path: Path, stream: int) -> list[float]:
     """Source timestamps (seconds) of every keyframe of `stream`. Reads packets only, no decoding."""
     command = [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-copyts", "-i", str(path),
@@ -807,7 +1011,9 @@ class Playback:
             try:
                 frames = self._load_index(key, signature)
                 if frames is None:
-                    frames = keyframes(self.find_ffmpeg(), path, info["video"]["index"])
+                    frames = mkv_keyframes(path, info)
+                    if frames is None:
+                        frames = keyframes(self.find_ffmpeg(), path, info["video"]["index"])
                     self._save_index(key, signature, frames)
                 with self.lock:
                     self.frames[key] = (signature, frames)

@@ -2591,6 +2591,12 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         """A match video for the player. Formats the player cannot open play as HLS (app/playback.py): on a Mac by
         WebKit's known limits, on Windows and Linux by what the player reported it decodes."""
         url = self.server.playback.url(token, selected)  # type: ignore[attr-defined]
+        can_repackage = False
+        if url.startswith("/api/hls/"):
+            try:
+                can_repackage = self.server.playback.plan(selected)[1] == "remux"  # type: ignore[attr-defined]
+            except (OSError, subprocess.SubprocessError, ValueError):
+                can_repackage = False
         return {
             "name": selected.name,
             "path": str(selected),
@@ -2600,6 +2606,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             # The player lacks a codec this video needs and cannot be given a converted copy: what to install.
             "problem": self.server.playback.problem(selected) if url.startswith("/api/media/") else "",  # type: ignore[attr-defined]
             "needs_preparing": video_needs_preparing(selected),
+            "can_repackage": can_repackage,
         }
 
     def _send_head_status(self, status: HTTPStatus) -> None:
@@ -3158,14 +3165,46 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 match = self.store.get(str(body.get("match_id") or "").strip())
                 if match is None:
                     raise ValueError("That saved match is no longer available.")
-                period = {"1H": 1, "2H": 2, "ET1": 3, "ET2": 4, "PEN": 5}.get(str(body.get("period") or "1H"), 1)
+                period_key = str(body.get("period") or "1H")
+                period = {"1H": 1, "2H": 2, "ET1": 3, "ET2": 4, "PEN": 5}.get(period_key, 1)
                 saved_path = str(video_for_period(match, period) or "").strip()
                 if not saved_path or not Path(saved_path).is_file():
                     raise ValueError("No video is chosen for this match yet. Choose it on Intake.")
-                if not video_needs_preparing(Path(saved_path)):
-                    raise ValueError("This video already loads quickly.")
-                self.server.playback.forget(Path(saved_path))  # type: ignore[attr-defined]
-                job = self.server.preparations.start(Path(saved_path).resolve())  # type: ignore[attr-defined]
+                mode = str(body.get("mode") or "prepare").strip().lower()
+                if mode not in ("prepare", "repackage"):
+                    raise ValueError("Unknown preparation mode.")
+                source_path = Path(saved_path).resolve()
+                on_done = None
+                if mode == "prepare":
+                    if not video_needs_preparing(source_path):
+                        raise ValueError("This video already loads quickly.")
+                else:
+                    try:
+                        _, tier = self.server.playback.plan(source_path)  # type: ignore[attr-defined]
+                    except (OSError, subprocess.SubprocessError, ValueError) as error:
+                        raise ValueError(f"Could not read {source_path.name}: {error}") from error
+                    if tier != "remux":
+                        raise ValueError("This video cannot be repackaged into MP4 without re-encoding.")
+                    match_id = match["id"]
+                    server = self.server
+                    store = self.store
+
+                    def on_done(result: dict[str, Any]) -> None:
+                        new_path = Path(result["path"]).resolve()
+                        with server._approval_lock:  # type: ignore[attr-defined]
+                            server.approved_videos.add(new_path)  # type: ignore[attr-defined]
+                        latest = store.get(match_id)
+                        if latest is None:
+                            return
+                        if period_key == "1H":
+                            store.upsert({**latest, "video_path": str(new_path), "video_name": new_path.name})
+                        else:
+                            period_videos = dict(latest.get("period_videos") or {})
+                            period_videos[period_key] = str(new_path)
+                            store.upsert({**latest, "period_videos": period_videos})
+
+                self.server.playback.forget(source_path)  # type: ignore[attr-defined]
+                job = self.server.preparations.start(source_path, mode=mode, on_done=on_done)  # type: ignore[attr-defined]
                 self.send_json(HTTPStatus.OK, {"job": job})
                 return
             if path.startswith("/api/files/prepare/") and path.endswith("/cancel"):

@@ -559,7 +559,7 @@ let videoUrl;
 // Where to put the playhead once a reloaded period video is ready.
 let pendingSeek = null;
 
-const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow, playback, problem }, save = true) => {
+const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow, can_repackage: repackage, playback, problem }, save = true) => {
   if (videoUrl?.startsWith("blob:")) URL.revokeObjectURL(videoUrl);
   videoUrl = url;
   matchVideo.src = videoUrl;
@@ -573,7 +573,7 @@ const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow, playb
   previewName.textContent = name;
   previewName.title = name;
   setPlayerEnabled(true);
-  showPrepareNote(Boolean(slow));
+  showPrepareNote(slow ? "prepare" : repackage ? "repackage" : "");
   if (save) {
     activeMatch.video_name = name;
     activeMatch.video_path = path || "";
@@ -594,12 +594,17 @@ const prepareBar = prepareNote.querySelector("[data-prepare-progress]");
 const prepareStart = prepareNote.querySelector("[data-prepare-start]");
 const prepareStop = prepareNote.querySelector("[data-prepare-stop]");
 const prepareIntro = prepareText.textContent;
-let preparing = null; // { job, match }
+const prepareStartLabel = prepareStart.textContent;
+const repackageIntro = "This format plays by converting on the fly. You can save a Mac-ready MP4 copy beside it in a few seconds for instant loading and scrubbing. Picture stays untouched and your original file is kept.";
+let prepareMode = ""; // "" | "prepare" | "repackage"
+let preparing = null; // { job, match, mode }
 
-function showPrepareNote(show) {
+function showPrepareNote(mode) {
   if (preparing) return; // the running job owns the note until it ends
-  prepareNote.hidden = !show;
-  prepareText.textContent = prepareIntro;
+  prepareMode = mode === true ? "prepare" : (mode || "");
+  prepareNote.hidden = !prepareMode;
+  prepareText.textContent = prepareMode === "repackage" ? repackageIntro : prepareIntro;
+  prepareStart.textContent = prepareMode === "repackage" ? "Save Mac-ready MP4" : prepareStartLabel;
   prepareBar.hidden = true;
   prepareStart.hidden = false;
   prepareStart.disabled = false;
@@ -615,17 +620,18 @@ const reopenMainVideo = async (matchId, seconds) => {
 
 prepareStart.addEventListener("click", async () => {
   const matchId = activeMatch.id;
+  const mode = prepareMode || "prepare";
   if (!matchId || preparing) return;
   const seconds = matchVideo.currentTime || 0;
   prepareStart.disabled = true;
   try {
     await flushProject();
-    // Let go of the file: the engine replaces it when done.
+    // Let go of the file while preparing or repackaging.
     matchVideo.pause();
     matchVideo.removeAttribute("src");
     matchVideo.load();
-    const { job } = await apiRequest("/api/files/prepare", { method: "POST", body: JSON.stringify({ match_id: matchId }) });
-    preparing = { job, match: matchId };
+    const { job } = await apiRequest("/api/files/prepare", { method: "POST", body: JSON.stringify({ match_id: matchId, mode }) });
+    preparing = { job, match: matchId, mode };
     prepareStart.hidden = true;
     prepareStop.hidden = false;
     prepareStop.disabled = false;
@@ -634,13 +640,24 @@ prepareStart.addEventListener("click", async () => {
     while (current.status === "running") {
       const shown = Math.round((current.progress || 0) * 100);
       prepareBar.value = shown;
-      prepareText.textContent = `Preparing ${current.name} for fast loading: ${shown}%. You can keep working; the player comes back when it is done.`;
+      prepareText.textContent = mode === "repackage"
+        ? `Saving Mac-ready MP4 for ${current.name}: ${shown}%. Your original file stays untouched.`
+        : `Preparing ${current.name} for fast loading: ${shown}%. You can keep working; the player comes back when it is done.`;
       await new Promise((resolve) => setTimeout(resolve, 700));
       current = (await apiRequest(`/api/files/prepare/${current.id}`)).job;
     }
     preparing = null;
-    if (current.status === "done") showToast("Video prepared: it now opens straight away.");
-    else showToast(current.error || "Preparing stopped. The video is unchanged.");
+    if (current.status === "done") {
+      if (mode === "repackage" && current.output_path) {
+        activeMatch.video_path = current.output_path;
+        activeMatch.video_name = current.output_name || activeMatch.video_name;
+        showToast(`Saved ${current.output_name || "Mac-ready MP4"}: it now opens straight away.`);
+      } else {
+        showToast("Video prepared: it now opens straight away.");
+      }
+    } else {
+      showToast(current.error || "Preparing stopped. The video is unchanged.");
+    }
     if (activeMatch.id === matchId) await reopenMainVideo(matchId, seconds);
   } catch (error) {
     preparing = null;

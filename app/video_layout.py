@@ -182,6 +182,98 @@ def prepare(path: str | os.PathLike, ffmpeg: str, progress: Callable[[float], No
         target.unlink(missing_ok=True)
 
 
+def repackage_target(path: Path) -> Path:
+    """A new .mp4 path beside `path` that never overwrites `path` or any existing file."""
+    candidate = path.with_suffix(".mp4")
+    if candidate != path and not candidate.exists():
+        return candidate
+    stem = path.stem
+    candidate = path.with_name(f"{stem} (Mac).mp4")
+    number = 2
+    while candidate == path or candidate.exists():
+        candidate = path.with_name(f"{stem} (Mac {number}).mp4")
+        number += 1
+    return candidate
+
+
+def repackage(path: str | os.PathLike, ffmpeg: str, progress: Callable[[float], None] | None = None,
+              cancel: threading.Event | None = None) -> dict:
+    """Losslessly wrap a remuxable video (MKV, TS, AVI, AC-3 MP4...) into a Mac-ready MP4 beside it.
+
+    The picture stream is copied untouched (-c:v copy) and the original file is never modified or deleted."""
+    import playback
+
+    path = Path(path)
+    info = playback.probe(ffmpeg, path)
+    video, audio = info.get("video"), info.get("audio")
+    duration = info.get("duration")
+    if not video or not playback.picture_copies(video) or not duration:
+        raise ValueError(f"{path.name} cannot be repackaged without re-encoding.")
+    free = _free_space(path.parent)
+    if free is not None and free < path.stat().st_size + 256 * 1024 * 1024:
+        needed = path.stat().st_size / 1073741824
+        raise ValueError(f"Not enough free space next to {path.name}: saving a Mac-ready MP4 needs about {needed:.1f} GB.")
+
+    destination = repackage_target(path)
+    target = part_path(destination)
+    target.unlink(missing_ok=True)
+    command = [ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(path),
+               "-map", f"0:{video['index']}"]
+    if audio:
+        command += ["-map", f"0:{audio['index']}"]
+    command += ["-c:v", "copy"]
+    if video.get("codec") == "hevc":
+        command += ["-tag:v", "hvc1"]
+    if audio:
+        if audio.get("codec") in playback.COPY_AUDIO and audio.get("layout") in ("mono", "stereo"):
+            if info.get("format") == "mpegts":
+                command += ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"]
+            else:
+                command += ["-c:a", "copy"]
+        else:
+            command += ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+    command += ["-sn", "-dn", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", "-f", "mp4", str(target)]
+
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    try:
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, encoding="utf-8", errors="replace", creationflags=flags)
+    except OSError as error:
+        raise ValueError(f"FFmpeg could not start: {error}") from error
+    errors: list[str] = []
+    reader = threading.Thread(target=lambda: errors.extend(process.stderr), daemon=True)
+    reader.start()
+    try:
+        for line in process.stdout:
+            if cancel is not None and cancel.is_set():
+                process.terminate()
+                break
+            key, _, value = line.strip().partition("=")
+            if key == "out_time_us" and value.isdigit() and progress is not None:
+                progress(min(0.95, int(value) / 1_000_000 / duration * 0.95))
+        process.wait()
+        reader.join(timeout=5)
+        if cancel is not None and cancel.is_set():
+            raise PrepareCancelled("Saving Mac-ready MP4 was stopped. Your original video is unchanged.")
+        if process.returncode != 0:
+            detail = "".join(errors).strip().splitlines()[-1:] or [f"exit code {process.returncode}"]
+            raise ValueError(f"FFmpeg could not repackage {path.name}: {detail[0]}")
+        after = summary(target)
+        expected_tracks = 1 + (1 if audio else 0)
+        if after["tracks"] < 1 or after["tracks"] != expected_tracks or abs((after["duration"] or 0) - duration) > 2.0:
+            raise ValueError(f"The Mac-ready MP4 copy of {path.name} did not match the original, so it was discarded.")
+        os.replace(target, destination)
+        if progress is not None:
+            progress(1.0)
+        return {"path": str(destination), "name": destination.name, "duration": after["duration"],
+                "tracks": after["tracks"], "size": destination.stat().st_size}
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        target.unlink(missing_ok=True)
+
+
 def _replace(source: Path, destination: Path, attempts: int) -> None:
     """os.replace, retried while a reader (the player's last request) still has the original open on Windows."""
     for attempt in range(attempts):
@@ -213,40 +305,52 @@ class Preparations:
         self._workers: list[threading.Thread] = []
         self._lock = threading.Lock()
 
-    def start(self, path: Path) -> dict:
+    def start(self, path: Path, mode: str = "prepare", on_done: Callable[[dict], None] | None = None) -> dict:
         import uuid
         path = Path(path)
+        if mode not in ("prepare", "repackage"):
+            raise ValueError(f"Unknown preparation mode: {mode}")
         with self._lock:
             for job in self._jobs.values():
                 if job["path"] == str(path) and job["status"] == "running":
                     return dict(job)
             ffmpeg = self._find_ffmpeg()
             job_id = uuid.uuid4().hex
-            job = {"id": job_id, "path": str(path), "name": path.name, "status": "running", "progress": 0.0,
-                   "error": "", "started": time.time()}
+            job = {"id": job_id, "path": str(path), "name": path.name, "mode": mode, "status": "running",
+                   "progress": 0.0, "error": "", "output_path": "", "output_name": "", "started": time.time()}
             self._jobs[job_id] = job
             self._cancels[job_id] = threading.Event()
-        worker = threading.Thread(target=self._run, args=(job_id, path, ffmpeg), name=f"prepare-{job_id[:8]}",
-                                  daemon=True)
+        worker = threading.Thread(target=self._run, args=(job_id, path, ffmpeg, mode, on_done),
+                                  name=f"prepare-{job_id[:8]}", daemon=True)
         with self._lock:
             self._workers = [t for t in self._workers if t.is_alive()]
             self._workers.append(worker)
         worker.start()
         return dict(job)
 
-    def _run(self, job_id: str, path: Path, ffmpeg: str) -> None:
+    def _run(self, job_id: str, path: Path, ffmpeg: str, mode: str, on_done: Callable[[dict], None] | None) -> None:
         def progress(value: float) -> None:
             with self._lock:
                 self._jobs[job_id]["progress"] = round(value, 3)
+        output_path = ""
+        output_name = ""
         try:
-            prepare(path, ffmpeg, progress, self._cancels[job_id])
+            if mode == "repackage":
+                result = repackage(path, ffmpeg, progress, self._cancels[job_id])
+                output_path, output_name = result["path"], result["name"]
+                if on_done is not None:
+                    on_done(result)
+            else:
+                result = prepare(path, ffmpeg, progress, self._cancels[job_id])
+                if on_done is not None:
+                    on_done(result)
             status, error = "done", ""
         except PrepareCancelled as stopped:
             status, error = "cancelled", str(stopped)
         except Exception as failure:
             status, error = "failed", str(failure) or failure.__class__.__name__
         with self._lock:
-            self._jobs[job_id].update(status=status, error=error)
+            self._jobs[job_id].update(status=status, error=error, output_path=output_path, output_name=output_name)
 
     def get(self, job_id: str) -> dict | None:
         with self._lock:
