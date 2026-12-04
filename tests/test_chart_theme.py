@@ -71,6 +71,15 @@ class ThemeTests(unittest.TestCase):
         # Text on a solid lime fill stays dark.
         self.assertRegex(sheet, r'\.export-bar \.export-button \{[^}]*color: #171817')
 
+    def test_intake_alignment_player_stays_dark_in_dark_theme(self):
+        # The intake kick-off player (.preview-shell) is a dark cinema panel in both themes;
+        # ui/theme.css overrides the auto-generated light inversion so lime labels stay legible.
+        sheet = (UI / "theme.css").read_text(encoding="utf-8")
+        self.assertRegex(sheet, r':root\[data-theme="dark"\] \.preview-shell \{[^}]*background:\s*#161914')
+        self.assertRegex(sheet, r':root\[data-theme="dark"\] \.period-selector button\.is-active \{[^}]*background:\s*#c8f135[^}]*color:\s*#171817')
+        self.assertRegex(sheet, r':root\[data-theme="dark"\] \.marker-controls \.set-kickoff \{[^}]*background:\s*#222620[^}]*color:\s*#c8f135')
+        self.assertRegex(sheet, r':root\[data-theme="dark"\] \.timeline-label strong \{[^}]*color:\s*#c8f135')
+
     def test_dark_charts_use_the_graphite_palette(self):
         sources = [COMPONENT, ROOT / "app/analysis_core/comparison_helpers.py", ROOT / "app/analysis_core/tactical_page.py"]
         for path in sources:

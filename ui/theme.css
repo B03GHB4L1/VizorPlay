@@ -60,3 +60,60 @@
 /* Notes over the video are dark with light words in both themes; the generated dark rules would flip the words dark. */
 :root[data-theme="dark"] :is(.viewer-message, .play-status) { background: #11130fe6; color: #f4f4f0; }
 :root[data-theme="dark"] .play-status small { color: #c9cbc4; }
+/* Intake alignment player is a dark cinema panel in both themes; the generated dark sheet inverted it to light grey
+   while leaving lime text/borders, making the active period button, timestamp, and Set kick-off button unreadable. */
+:root[data-theme="dark"] .period-selector button.is-active {
+  border-color: #c8f135;
+  background: #c8f135;
+  color: #171817;
+}
+:root[data-theme="dark"] .preview-shell {
+  background: #161914;
+  color: #fff;
+  border: 1px solid var(--cm-rule);
+}
+:root[data-theme="dark"] .preview-top { color: #aeb2aa; }
+:root[data-theme="dark"] .match-frame { background: #1a2a1e; }
+:root[data-theme="dark"] .match-video { background: #050605; }
+:root[data-theme="dark"] .preview-shell .crowd {
+  background: repeating-linear-gradient(95deg, #262d29 0 4px, #39413a 5px 7px);
+}
+:root[data-theme="dark"] .preview-shell .pitch {
+  border-color: rgba(255, 255, 255, 0.65);
+  background: repeating-linear-gradient(90deg, #466f3c 0 12.5%, #3e6637 12.5% 25%);
+}
+:root[data-theme="dark"] .preview-shell :is(.halfway, .centre-circle, .box) {
+  border-color: rgba(255, 255, 255, 0.6);
+}
+:root[data-theme="dark"] .preview-shell .frame-score {
+  background: rgba(10, 12, 9, 0.8);
+  color: #fff;
+}
+:root[data-theme="dark"] .preview-shell .frame-score time { color: #afb3aa; }
+:root[data-theme="dark"] .filmstrip i {
+  background: linear-gradient(155deg, #273329 0 45%, #486840 46% 58%, #2e3830 59%);
+}
+:root[data-theme="dark"] .timeline-label { color: #9aa095; }
+:root[data-theme="dark"] .timeline-label strong { color: #c8f135; }
+:root[data-theme="dark"] :is(.player-controls button, .player-controls select, .marker-controls button) {
+  border-color: #353a32;
+  background: #222620;
+  color: #e8eae4;
+}
+:root[data-theme="dark"] :is(.player-controls .player-toggle, .player-controls [aria-pressed="true"], .marker-controls [aria-pressed="true"]) {
+  border-color: #c8f135;
+  background: #c8f135;
+  color: #11130f;
+}
+:root[data-theme="dark"] :is(.speed-control, .zoom-group > span) { color: #9aa095; }
+:root[data-theme="dark"] .marker-controls .set-kickoff {
+  border-color: #c8f135;
+  background: #222620;
+  color: #c8f135;
+}
+:root[data-theme="dark"] .timeline-marker { color: #11130f; }
+:root[data-theme="dark"] :is(.timeline-marker::before, .timeline-marker span) { background: #f4f4f0; }
+:root[data-theme="dark"] :is(.timeline-marker.is-active::before, .timeline-marker.is-active span) { background: #ffb547; }
+:root[data-theme="dark"] .preview-actions { border-top-color: #2c3029; }
+:root[data-theme="dark"] .preview-actions .text-button { color: #aeb2aa; }
+:root[data-theme="dark"] .preview-actions .text-button:hover { color: #fff; }
