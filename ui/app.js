@@ -472,17 +472,12 @@ document
   .querySelectorAll(".drawer-link")
   .forEach((link) => link.addEventListener("click", () => setDrawer(false)));
 
-// Brief welcome screen on first open in this session; returning to Intake lifts immediately.
-const WIPE_HOLD_MS = 220;
+// The VizorPlay screen stays up a moment after the page loads, then peels away
+// (styles.css .page-wipe). The engine connects straight away underneath it.
+const WIPE_HOLD_MS = 1200;
 window.addEventListener("load", () => {
   connectApi();
-  let seen = false;
-  try { seen = sessionStorage.getItem("vizorplay_welcomed") === "1"; sessionStorage.setItem("vizorplay_welcomed", "1"); } catch {}
-  if (seen) {
-    body.classList.add("is-loaded");
-  } else {
-    setTimeout(() => requestAnimationFrame(() => body.classList.add("is-loaded")), WIPE_HOLD_MS);
-  }
+  setTimeout(() => requestAnimationFrame(() => body.classList.add("is-loaded")), WIPE_HOLD_MS);
 });
 
 document

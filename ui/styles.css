@@ -43,8 +43,8 @@ button {
   font-size: 12px;
   font-weight: 700;
   text-transform: uppercase;
-  animation: page-wipe-name 0.25s ease-out backwards;
-  transition: opacity 0.18s ease-out, transform 0.22s cubic-bezier(0.23, 1, 0.32, 1);
+  animation: page-wipe-name 0.6s ease-out backwards;
+  transition: opacity 0.25s ease-out, transform 0.3s cubic-bezier(0.23, 1, 0.32, 1);
 }
 @keyframes page-wipe-name {
   from { opacity: 0; transform: translateY(6px); }
