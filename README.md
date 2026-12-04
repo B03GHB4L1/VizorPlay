@@ -62,14 +62,14 @@ Pick your computer below. A [user manual (PDF)](https://b03ghb4l1.github.io/Vizo
 
 | Your computer | Download this file | Needs |
 |---|---|---|
-| Windows 10 or 11 (64-bit) | `VizorPlay_1.0.5_x64-setup.exe` | - |
-| Mac with an Apple chip (M1, M2, M3, M4) | `VizorPlay_1.0.5_aarch64.dmg` | macOS 14 (Sonoma) or newer |
-| Mac with an Intel chip | `VizorPlay_1.0.5_x64.dmg` | macOS 12 (Monterey) or newer |
-| Ubuntu 22.04 or newer, Debian, Linux Mint (64-bit) | `VizorPlay_1.0.5_amd64.deb` | - |
+| Windows 10 or 11 (64-bit) | `VizorPlay_1.0.6_x64-setup.exe` | - |
+| Mac with an Apple chip (M1, M2, M3, M4) | `VizorPlay_1.0.6_aarch64.dmg` | macOS 14 (Sonoma) or newer |
+| Mac with an Intel chip | `VizorPlay_1.0.6_x64.dmg` | macOS 12 (Monterey) or newer |
+| Ubuntu 22.04 or newer, Debian, Linux Mint (64-bit) | `VizorPlay_1.0.6_amd64.deb` | - |
 
 ### Windows 10 and 11
 
-1. Download `VizorPlay_1.0.5_x64-setup.exe` from the [Releases](../../releases) page.
+1. Download `VizorPlay_1.0.6_x64-setup.exe` from the [Releases](../../releases) page.
 2. Close VizorPlay if it is open, then open the file you downloaded. It
    installs for your own account, so you don't need an administrator password.
 3. If Windows says "Windows protected your PC", click **More info**, then
@@ -153,12 +153,12 @@ installer you can verify.) When it finishes, follow the Homebrew steps above
 
 ### Linux (Ubuntu 22.04 or newer, Debian, Linux Mint)
 
-1. Download `VizorPlay_1.0.5_amd64.deb` from the [Releases](../../releases) page.
+1. Download `VizorPlay_1.0.6_amd64.deb` from the [Releases](../../releases) page.
 2. Close VizorPlay if it is open. Then double-click the file to install it, or
    open a terminal in your Downloads folder and type:
 
    ```sh
-   sudo apt install ./VizorPlay_1.0.5_amd64.deb
+   sudo apt install ./VizorPlay_1.0.6_amd64.deb
    ```
 
 3. Open **VizorPlay** from your apps menu.
@@ -199,6 +199,14 @@ When a new version comes out, a message appears at the bottom of the app.
 ---
 
 ## Version history
+
+### VizorPlay 1.0.6
+
+- New: large MKV matches open in milliseconds on Mac using their built-in table of contents, plus an optional one-click **Save Mac-ready MP4** button on Intake for MKV and TS files (lossless, keeps the original)
+- New: in-app updater shows live download progress (% and MB), lets you Cancel while downloading, stays visible across screens, and retries after brief offline hiccups
+- New: Progressive, Forward, and Carry rules aligned with Opta definitions; Build-Up Possession Chains split cleanly at halftime
+- New: Code screen gains the same loading indicator and automatic freeze recovery as Intake, Filter, and Annotate
+- Fixed: Filter qualifier wipeouts (unified Match any/all across all 88 qualifiers, Successful + Unsuccessful together, live zone/xT scope counts, reversed minute ranges), Annotate Move player chopping off heads at thin necks/collars, Intake dark-mode player readability, and Mac in-app updater archives
 
 ### VizorPlay 1.0.5
 

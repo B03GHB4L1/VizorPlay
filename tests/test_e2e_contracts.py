@@ -268,12 +268,12 @@ class AutomationContracts(unittest.TestCase):
     def test_homebrew_upgrade_checks_linked_keg_even_if_old_version_is_retained(self):
         from tests.homebrew_upgrade import assert_active_version
         launcher = Mock()
-        launcher.resolve.return_value = Path("Cellar/vizorplay/1.0.5/bin/vizorplay")
-        with patch("tests.homebrew_upgrade.brew_version", return_value=["0.9.0", "1.0.5"]):
-            assert_active_version(launcher, "1.0.5")
+        launcher.resolve.return_value = Path("Cellar/vizorplay/1.0.6/bin/vizorplay")
+        with patch("tests.homebrew_upgrade.brew_version", return_value=["0.9.0", "1.0.6"]):
+            assert_active_version(launcher, "1.0.6")
             launcher.resolve.return_value = Path("Cellar/vizorplay/0.9.0/bin/vizorplay")
             with self.assertRaises(AssertionError):
-                assert_active_version(launcher, "1.0.5")
+                assert_active_version(launcher, "1.0.6")
 
     def test_homebrew_upgrade_uses_stable_launcher_not_predecessor_cellar_path(self):
         from tests.homebrew_upgrade import launcher_command
@@ -427,11 +427,11 @@ class AutomationContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "vizorplay.rb"
             command = [sys.executable, str(ROOT / "packaging/render_homebrew_formula.py"),
-                       "--version", "1.0.5", "--sha256", "a" * 64, "--output", str(target)]
+                       "--version", "1.0.6", "--sha256", "a" * 64, "--output", str(target)]
             subprocess.run([*command, "--source-url", "file:///tmp/vizorplay.tar.gz"], check=True, capture_output=True)
             source = target.read_text()
             self.assertIn('url "file:///tmp/vizorplay.tar.gz"', source)
-            self.assertIn('version "1.0.5"', source)
+            self.assertIn('version "1.0.6"', source)
             self.assertIn('homepage "https://github.com/B03GHB4L1/VizorPlay"', source)
             rejected = subprocess.run([*command, "--source-url", 'file:///tmp/a"; system("bad")'], capture_output=True)
             self.assertNotEqual(rejected.returncode, 0)
@@ -486,7 +486,7 @@ class AutomationContracts(unittest.TestCase):
             self.assertIn("workflow_call", on.get("on", on.get(True)))
         self.assertNotIn("build", release["jobs"], "Never rebuild installers after acceptance")
         self.assertEqual(release["jobs"]["publish"]["needs"], "candidate")
-        self.assertEqual(release["jobs"]["publish"]["if"], "github.ref == 'refs/tags/v1.0.5'")
+        self.assertEqual(release["jobs"]["publish"]["if"], "github.ref == 'refs/tags/v1.0.6'")
         # Homebrew users only get a release once its formula is in the tap repository.
         tap = release["jobs"]["homebrew-tap"]
         self.assertEqual(tap["needs"], "publish")
@@ -494,8 +494,8 @@ class AutomationContracts(unittest.TestCase):
         self.assertIn("B03GHB4L1/homebrew-vizorplay", tap_text)
         self.assertIn("secrets.HOMEBREW_TAP_TOKEN", tap_text)
         self.assertIn("release-artifacts/vizorplay.rb Formula/vizorplay.rb", tap_text)
-        self.assertEqual(json.dumps(release["jobs"]["candidate"]).count("VizorPlay-1.0.5-candidate"), 1)
-        self.assertIn("VizorPlay-1.0.5-candidate", tap_text)
+        self.assertEqual(json.dumps(release["jobs"]["candidate"]).count("VizorPlay-1.0.6-candidate"), 1)
+        self.assertIn("VizorPlay-1.0.6-candidate", tap_text)
         self.assertIn("tested-package-*", json.dumps(release["jobs"]["candidate"]))
         self.assertIn("--upgrade-from 0.9.0", source)
         self.assertIn("tests/homebrew_upgrade.py", source)
@@ -504,8 +504,8 @@ class AutomationContracts(unittest.TestCase):
         from tests.native_smoke import installed_version
         with patch("tests.native_smoke.sys.platform", "linux"), \
              patch("tests.native_smoke.subprocess.run") as run:
-            run.side_effect = [Mock(stdout="vizorplay\n"), Mock(stdout="1.0.5")]
-            self.assertEqual(installed_version(Path("/usr/bin/clipmaker"), Path("/tmp/app.deb")), "1.0.5")
+            run.side_effect = [Mock(stdout="vizorplay\n"), Mock(stdout="1.0.6")]
+            self.assertEqual(installed_version(Path("/usr/bin/clipmaker"), Path("/tmp/app.deb")), "1.0.6")
             self.assertEqual(run.call_args.args[0], ["dpkg-query", "--show", "--showformat=${Version}", "vizorplay"])
 
     def test_installed_windows_version_accepts_quoted_nsis_install_location(self):
