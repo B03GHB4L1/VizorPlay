@@ -23,8 +23,7 @@ textarea {
 button {
   color: inherit;
 }
-/* The VizorPlay screen: the name fades in, holds, lifts away, then the screen
-   peels up from the bottom with a soft curved edge. */
+/* The VizorPlay screen: quick compositor-only lift on first open. */
 .page-wipe {
   position: fixed;
   inset: 0;
@@ -33,20 +32,19 @@ button {
   place-items: center;
   background: #11130f;
   color: #f4f4f0;
-  border-radius: 0;
   transition:
-    transform 0.95s cubic-bezier(0.76, 0, 0.24, 1) 0.18s,
-    border-radius 0.95s cubic-bezier(0.76, 0, 0.24, 1) 0.18s,
-    visibility 0s linear 1.2s;
+    transform 0.35s cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 0.25s ease-out,
+    visibility 0s linear 0.36s;
   pointer-events: none;
-  will-change: transform;
+  will-change: transform, opacity;
 }
 .page-wipe span {
   font-size: 12px;
   font-weight: 700;
   text-transform: uppercase;
-  animation: page-wipe-name 0.6s ease-out backwards;
-  transition: opacity 0.3s ease, transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+  animation: page-wipe-name 0.25s ease-out backwards;
+  transition: opacity 0.18s ease-out, transform 0.22s cubic-bezier(0.23, 1, 0.32, 1);
 }
 @keyframes page-wipe-name {
   from { opacity: 0; transform: translateY(6px); }
@@ -54,12 +52,12 @@ button {
 }
 .is-loaded .page-wipe {
   transform: translateY(-100%);
-  border-radius: 0 0 50% 50% / 0 0 14vh 14vh;
+  opacity: 0;
   visibility: hidden;
 }
 .is-loaded .page-wipe span {
   opacity: 0;
-  transform: translateY(-10px);
+  transform: translateY(-8px);
 }
 .topbar {
   position: fixed;
@@ -162,7 +160,7 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: transform 0.4s cubic-bezier(0, 0, 0, 1);
+  transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .button-label-hover {
   position: absolute;
@@ -170,11 +168,13 @@ button {
   transform: translateY(110%);
   color: #c8f135;
 }
-.primary-button:hover .button-label:first-child {
-  transform: translateY(-120%);
-}
-.primary-button:hover .button-label-hover {
-  transform: translateY(0);
+@media (hover: hover) and (pointer: fine) {
+  .primary-button:hover .button-label:first-child {
+    transform: translateY(-120%);
+  }
+  .primary-button:hover .button-label-hover {
+    transform: translateY(0);
+  }
 }
 .primary-button:disabled {
   cursor: wait;
@@ -188,8 +188,8 @@ button {
   opacity: 0;
   visibility: hidden;
   transition:
-    opacity 0.4s cubic-bezier(0.835, 0.12, 0.225, 0.77),
-    visibility 0.4s;
+    opacity 180ms ease-out,
+    visibility 0s linear 180ms;
 }
 .nav-drawer {
   position: fixed;
@@ -200,18 +200,20 @@ button {
   padding: 24px 22px 18px;
   background: #fff;
   border-radius: 8px;
-  transform: translateY(-18px);
+  transform-origin: top left;
+  transform: translateY(-8px) scale(0.97);
   opacity: 0;
   visibility: hidden;
   transition:
-    transform 0.4s cubic-bezier(0.2, 0.715, 0.205, 0.99),
-    opacity 0.26s,
-    visibility 0.4s;
+    transform 220ms cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 180ms ease-out,
+    visibility 0s linear 220ms;
 }
 .drawer-open .drawer-overlay,
 .drawer-open .nav-drawer {
   opacity: 1;
   visibility: visible;
+  transition-delay: 0s;
 }
 .drawer-open .nav-drawer {
   transform: none;
@@ -717,14 +719,17 @@ input:focus {
 }
 .teams {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
+  gap: 8px;
   margin: 28px 0;
 }
 .teams > div:not(.score) {
   display: flex;
   flex-direction: column;
   align-items: center;
+  min-width: 0;
+  text-align: center;
   gap: 9px;
 }
 .team-badge {
@@ -1563,7 +1568,7 @@ input:focus {
 }
 .recent-row {
   display: grid;
-  grid-template-columns: 38px 1fr auto 24px;
+  grid-template-columns: 38px minmax(0, 1fr) auto 24px;
   gap: 12px;
   align-items: center;
   width: 100%;
@@ -1574,15 +1579,12 @@ input:focus {
   background: transparent;
   text-align: left;
   cursor: pointer;
-  transition:
-    padding 0.35s cubic-bezier(0.2, 0.715, 0.205, 0.99),
-    background 0.2s;
+  transition: background-color 150ms ease-out;
 }
 .recent-row:last-child {
   border-bottom: 1px solid #ced0c8;
 }
 .recent-row:hover {
-  padding-left: 16px;
   background: #fff;
 }
 .recent-index {
@@ -1591,15 +1593,18 @@ input:focus {
     SFMono-Regular,
     Consolas,
     monospace;
+  font-variant-numeric: tabular-nums;
   color: #666966;
 }
 .recent-row > span:nth-child(2) {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 6px;
 }
 .recent-row strong {
   font-size: 15px;
+  overflow-wrap: anywhere;
 }
 .recent-row small {
   color: #81847c;
@@ -1608,6 +1613,7 @@ input:focus {
     SFMono-Regular,
     Consolas,
     monospace;
+  overflow-wrap: anywhere;
 }
 .recent-state {
   color: #4f6906;
@@ -1616,6 +1622,8 @@ input:focus {
     SFMono-Regular,
     Consolas,
     monospace;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .recent-state.done {
   color: #666966;
@@ -1623,10 +1631,12 @@ input:focus {
 .recent-row i {
   font-style: normal;
   font-size: 18px;
-  transition: transform 0.3s;
+  transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.recent-row:hover i {
-  transform: translate(3px, -3px);
+@media (hover: hover) and (pointer: fine) {
+  .recent-row:hover i {
+    transform: translate(3px, -3px);
+  }
 }
 .event-dialog {
   width: min(1120px, calc(100vw - 40px));
@@ -1710,10 +1720,12 @@ input:focus {
   color: #fff;
   box-shadow: 0 16px 45px rgba(0, 0, 0, 0.2);
   font-size: 12px;
-  transform: translateY(20px);
+  transform: translateY(14px);
   opacity: 0;
   pointer-events: none;
-  transition: 0.35s cubic-bezier(0.2, 0.715, 0.205, 0.99);
+  transition:
+    transform 250ms cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 200ms ease-out;
 }
 .toast.is-visible {
   transform: none;
@@ -1735,19 +1747,17 @@ input:focus {
     Consolas,
     monospace;
   pointer-events: none;
-  transform: translate(-50%, -50%) scale(0);
-  transition: transform 0.2s cubic-bezier(0.2, 0.715, 0.205, 0.99);
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.88);
+  transition:
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 140ms ease-out;
 }
 .scrub-cursor.is-visible {
+  opacity: 1;
   transform: translate(-50%, -50%) scale(1);
 }
-.reveal {
-  opacity: 0;
-  transform: translateY(30px);
-  transition:
-    transform 0.6s cubic-bezier(0, 0, 0, 1),
-    opacity 0.4s linear;
-}
+.reveal,
 .reveal.is-visible {
   opacity: 1;
   transform: none;
