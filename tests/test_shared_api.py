@@ -557,6 +557,28 @@ class SharedApiTests(unittest.TestCase):
             self.request("/api/files/convert", method="POST", payload={"url": "/api/media/" + "0" * 32})
         self.assertEqual(refused.exception.code, 400)
 
+    def test_head_media_returns_headers_without_body(self):
+        video_path = Path(self.temporary.name) / "head-check.mp4"
+        video_path.write_bytes(b"0123456789")
+        saved = self.server.match_store.upsert({"home_team": "Home", "away_team": "Away",
+                                                "video_name": video_path.name, "video_path": str(video_path)})
+        _, opened = self.request("/api/files/reopen", method="POST", payload={"match_id": saved["id"]})
+        url = f"{self.base_url}{opened['file']['url']}"
+        with urlopen(Request(url, method="HEAD"), timeout=10) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers.get("Accept-Ranges"), "bytes")
+            self.assertEqual(response.headers.get("Content-Length"), "10")
+            self.assertEqual(response.read(), b"")
+        with urlopen(Request(url, method="HEAD", headers={"Range": "bytes=0-3"}), timeout=10) as response:
+            self.assertEqual(response.status, 206)
+            self.assertEqual(response.headers.get("Content-Range"), "bytes 0-3/10")
+            self.assertEqual(response.headers.get("Content-Length"), "4")
+            self.assertEqual(response.read(), b"")
+        with self.assertRaises(HTTPError) as missing:
+            urlopen(Request(f"{self.base_url}/api/media/{'0' * 32}", method="HEAD"), timeout=10)
+        self.assertEqual(missing.exception.code, 404)
+        self.assertEqual(missing.exception.read(), b"")
+
 
 class ServerStartTests(unittest.TestCase):
     def test_starting_never_looks_up_the_computers_network_name(self):

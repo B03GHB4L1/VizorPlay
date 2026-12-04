@@ -2602,16 +2602,27 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             "needs_preparing": video_needs_preparing(selected),
         }
 
-    def send_hls(self, path: str) -> None:
+    def _send_head_status(self, status: HTTPStatus) -> None:
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def send_hls(self, path: str, head_only: bool = False) -> None:
         """/api/hls/<token>/<index.m3u8|init.mp4|sN.m4s|sN.ts>: only the pieces of a video the user chose."""
         match = re.fullmatch(r"/api/hls/([0-9a-f]{32})/(index\.m3u8|init\.mp4|s(\d{1,6})\.(m4s|ts))", path)
         media_path = self.media_files.get(match.group(1)) if match else None
         if media_path is None or not media_path.is_file():
-            self.send_json(HTTPStatus.NOT_FOUND, {"error": "Video is no longer available"})
+            if head_only:
+                self._send_head_status(HTTPStatus.NOT_FOUND)
+            else:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Video is no longer available"})
             return
         if self.server.preparations.busy(media_path):  # type: ignore[attr-defined]
             # FFmpeg reading it now would hold the file open while the prepared copy replaces it.
-            self.send_json(HTTPStatus.CONFLICT, {"error": "This video is being prepared for fast loading."})
+            if head_only:
+                self._send_head_status(HTTPStatus.CONFLICT)
+            else:
+                self.send_json(HTTPStatus.CONFLICT, {"error": "This video is being prepared for fast loading."})
             return
         name = match.group(2)
         try:
@@ -2626,32 +2637,49 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 data = session.segment(int(match.group(3)))
                 kind = "video/mp4" if session.extension == "m4s" else "video/mp2t"
         except LookupError as error:
-            self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
+            if head_only:
+                self._send_head_status(HTTPStatus.NOT_FOUND)
+            else:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
             return
         except TimeoutError as error:
-            self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(error)})
+            if head_only:
+                self._send_head_status(HTTPStatus.SERVICE_UNAVAILABLE)
+            else:
+                self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(error)})
             return
         except (RuntimeError, ValueError, OSError) as error:
-            self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(error)})
+            if head_only:
+                self._send_head_status(HTTPStatus.INTERNAL_SERVER_ERROR)
+            else:
+                self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(error)})
             return
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
+        if head_only:
+            return
         try:
             self.wfile.write(data)
         except ConnectionError:
             self.close_connection = True
 
-    def send_media(self, token: str) -> None:
+    def send_media(self, token: str, head_only: bool = False) -> None:
         media_path = self.media_files.get(token)
         if media_path is None or not media_path.is_file():
-            self.send_json(HTTPStatus.NOT_FOUND, {"error": "Video is no longer available"})
+            if head_only:
+                self._send_head_status(HTTPStatus.NOT_FOUND)
+            else:
+                self.send_json(HTTPStatus.NOT_FOUND, {"error": "Video is no longer available"})
             return
         if self.server.preparations.busy(media_path):  # type: ignore[attr-defined]
             # Reading it now would hold the file open and stop the prepared copy replacing it (Windows).
-            self.send_json(HTTPStatus.CONFLICT, {"error": "This video is being prepared for fast loading."})
+            if head_only:
+                self._send_head_status(HTTPStatus.CONFLICT)
+            else:
+                self.send_json(HTTPStatus.CONFLICT, {"error": "This video is being prepared for fast loading."})
             return
         size = media_path.stat().st_size
         start = 0
@@ -2685,6 +2713,8 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if status == HTTPStatus.PARTIAL_CONTENT:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
+        if head_only:
+            return
         with media_path.open("rb") as media:
             media.seek(start)
             remaining = length
@@ -2697,6 +2727,25 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     break
                 remaining -= len(chunk)
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        try:
+            self.validate_local_request()
+            path = urlparse(self.path).path
+            if path.startswith("/api/media/"):
+                self.send_media(path.rsplit("/", 1)[-1], head_only=True)
+                return
+            if path.startswith("/api/hls/"):
+                self.send_hls(path, head_only=True)
+                return
+            if path.startswith("/api/"):
+                self._send_head_status(HTTPStatus.NOT_FOUND)
+                return
+            super().do_HEAD()
+        except (ValueError, json.JSONDecodeError):
+            self._send_head_status(HTTPStatus.BAD_REQUEST)
+        except OSError:
+            self._send_head_status(HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def do_GET(self) -> None:  # noqa: N802
         try:

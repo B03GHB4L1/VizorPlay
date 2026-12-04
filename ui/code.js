@@ -10,6 +10,7 @@ import { pitchPoint, placed } from "./code/pitch.js";
 import { LINK_LIMITS, linkSummary, linkTargets, pruneLinks, setStart, toggleLink } from "./code/links.js";
 import { History, linkedChanges, nudged, parseSquad, squadText, startingTags, toggleInterval, toggledTags } from "./code/edits.js";
 import { showSaved, showSaveError } from "./save-clip.js";
+import { watchStalls, showProgress } from "./playback-guard.js";
 import { LivePlayer, RECORDING_STATES, liveSummary, markerText, nextKickoff } from "./code/live.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -565,12 +566,50 @@ const jumpTo = (event, edge = "t") => {
 };
 
 const loadSource = async (key) => {
+  await window.vizorCodecsReady;
   const { file } = await projectRequest("/api/files/reopen", { match_id: project.id, period: key });
+  if (file.problem) showError(file.problem);
   src = key;
   sourceSelect.value = key;
   video.src = file.url;
   await new Promise((resolve) => video.addEventListener("loadedmetadata", resolve, { once: true }));
 };
+
+// A file the player was given directly but froze or stalled on: the engine converts it (HLS) from now on.
+const progress = showProgress(video, video.parentElement, () => !liveMode);
+watchStalls(video, async (url) => {
+  if (liveMode) return;
+  const at = video.currentTime;
+  const wasPlaying = !video.paused;
+  progress.say("Converting this video", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
+  try {
+    const { file, changed } = await projectRequest("/api/files/convert", { url });
+    if (!changed) { // already in the safest form: nothing more to try, so keep waiting for it
+      progress.clear();
+      status.textContent = "Still preparing video…";
+      return;
+    }
+    if (file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
+    video.src = file.url;
+    await new Promise((resolve, reject) => {
+      const cleanup = () => {
+        video.removeEventListener("loadedmetadata", onLoad);
+        video.removeEventListener("error", onError);
+      };
+      const onLoad = () => { cleanup(); resolve(); };
+      const onError = () => { cleanup(); reject(new Error("Could not load the converted video.")); };
+      video.addEventListener("loadedmetadata", onLoad, { once: true });
+      video.addEventListener("error", onError, { once: true });
+    });
+    if (Number.isFinite(at) && at > 0) video.currentTime = Math.min(video.duration || at, at);
+    if (wasPlaying) video.play().catch(() => {});
+    status.textContent = "Converted for smooth playback";
+    progress.clear();
+  } catch (error) {
+    progress.clear();
+    showError(error.message);
+  }
+});
 
 const showTime = () => {
   const where = place(project, src, video.currentTime);

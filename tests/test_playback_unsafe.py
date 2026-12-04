@@ -58,7 +58,7 @@ class UnsafeVideoTests(unittest.TestCase):
 
     def test_the_page_watches_both_players_and_converts_through_the_engine(self):
         ui = Path(__file__).resolve().parents[1] / "ui"
-        for name in ("app.js", "filters.js", "annotate.js"):
+        for name in ("app.js", "code.js", "filters.js", "annotate.js"):
             text = (ui / name).read_text(encoding="utf-8")
             self.assertIn('from "./playback-guard.js"', text, name)
             self.assertIn("/api/files/convert", text, name)
