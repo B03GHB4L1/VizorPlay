@@ -399,8 +399,14 @@ class FilterAcceptance(unittest.TestCase):
                 with self.subTest(logic=logic, flag=flag):
                     self.assert_selection(rows, {flag: True, "crosses_only": True,
                         "qualifier_logic": logic}, expected)
+            # Selecting both Successful and Unsuccessful keeps events with either outcome
+            # instead of wiping out every clip to zero.
             self.assert_selection(rows, {"successful_only": True,
-                "unsuccessful_only": True, "qualifier_logic": logic}, [])
+                "unsuccessful_only": True, "qualifier_logic": logic}, ["successful", "unsuccessful"])
+
+    def test_reversed_minute_range_swaps_instead_of_wiping_clips(self):
+        rows = [event("early", minute=10), event("mid", minute=50), event("late", minute=80)]
+        self.assert_selection(rows, {"minute_min": 60, "minute_max": 45}, ["mid"])
 
     def test_cross_family_any_all_preserves_explicit_unqualified_actions(self):
         rows = [event("cross", is_cross=True), event("plain-pass"),
@@ -457,7 +463,9 @@ class FilterAcceptance(unittest.TestCase):
                    "key_passes_only": True, "progressive_only": True, "xt_min": .2,
                    "top_n": 1, "minute_min": 10, "minute_max": 30,
                    "pitch_zone_filter": "Centre", "depth_zone_filter": "Middle Third"}
-        for logic, expected in (("any", ["key", "shot"]), ("all", ["both", "shot"])):
+        # Under Match any, `not-progressive` still matches crosses_only (xT=9 wins top_n=1).
+        # Under Match all, only `both` satisfies crosses + key pass + progressive.
+        for logic, expected in (("any", ["not-progressive", "shot"]), ("all", ["both", "shot"])):
             with self.subTest(logic=logic):
                 self.assert_selection(rows, {**options, "qualifier_logic": logic}, expected)
 
@@ -500,18 +508,19 @@ def qualifier_case(flag, column, kind):
                             event("null", outcomeType=None)]
                     self.assert_selection(rows, options, ["yes"])
                 elif kind == "progressive":
-                    rows = [event("pass", prog_pass=1), event("carry", "Carry", prog_carry="2"), event("no")]
+                    rows = [event("pass", prog_pass=1), event("carry", "Carry", prog_carry="2"),
+                            event("non-prog-cross", is_cross=True), event("no")]
                     self.assert_selection(rows, options, ["pass", "carry"])
-                    for row in rows:
-                        row["is_cross"] = row["id"] == "pass"
-                    self.assert_selection(rows, {**options, "crosses_only": True}, ["pass"])
+                    rows[0]["is_cross"] = True
+                    expected = ["pass", "carry", "non-prog-cross"] if logic == "any" else ["pass", "carry"]
+                    self.assert_selection(rows, {**options, "crosses_only": True}, expected)
                 elif kind == "movement":
                     rows = [event("pass", x=40, endX=55), event("carry", "Carry", x=40, endX=44),
-                            event("back", x=50, endX=40)]
+                            event("back-cross", x=50, endX=40, is_cross=True), event("back", x=50, endX=40)]
                     self.assert_selection(rows, options, ["pass", "carry"])
-                    for row in rows:
-                        row["is_cross"] = row["id"] == "pass"
-                    self.assert_selection(rows, {**options, "crosses_only": True}, ["pass"])
+                    rows[0]["is_cross"] = True
+                    expected = ["pass", "carry", "back-cross"] if logic == "any" else ["pass", "carry"]
+                    self.assert_selection(rows, {**options, "crosses_only": True}, expected)
                 else:
                     scope = SCOPES[kind]
                     event_types = sorted(scope) if scope else ["Pass", "Goal", "Tackle"]
@@ -546,14 +555,16 @@ def qualifier_case(flag, column, kind):
                                     event("unsuccessful", event_types[0], outcomeType="Unsuccessful", **{column: True})]
                             self.assert_selection(rows, {**options, "successful_only": True}, ["yes"])
                     else:
-                        # Historical global flags remain AND constraints under either mode.
+                        # Unscoped flags obey Match any (OR) vs Match all (AND).
                         peer_flag, peer_column = ("touch_in_box_only", "is_touch_in_box") if flag == "fast_break_only" else ("fast_break_only", "is_fast_break")
                         rows = [event("first", **{column: True}), event("second", **{peer_column: True}),
                                 event("both", **{column: True, peer_column: True}), event("neither")]
-                        self.assert_selection(rows, {**options, peer_flag: True}, ["both"])
+                        self.assert_selection(rows, {**options, peer_flag: True},
+                            ["first", "second", "both"] if logic == "any" else ["both"])
                         rows = [event("cross", is_cross=True, **{column: True}),
                                 event("plain", **{column: True}), event("wrong-context", is_cross=True)]
-                        self.assert_selection(rows, {**options, "crosses_only": True}, ["cross"])
+                        self.assert_selection(rows, {**options, "crosses_only": True},
+                            ["cross", "plain", "wrong-context"] if logic == "any" else ["cross"])
     test.__doc__ = f"[parity] {flag}: {column}, {kind}; ANY/ALL, positives, negatives and composition."
     return test
 

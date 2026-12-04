@@ -231,8 +231,13 @@ const renderQualifiers = () => {
 
 const HALF_PERIODS = { "1st half only": 1, "2nd half only": 2 };
 
-// Count what is left in the chosen scope (team, period, players): events per
-// action type, and per qualifier within the scope and any chosen action types.
+const COMBINED_PITCH_ZONES = {
+  "Entire Left Side": ["Left Wing", "Left Half Space"],
+  "Entire Right Side": ["Right Wing", "Right Half Space"],
+};
+
+// Count what is left in the chosen scope (team, period, players, pitch area, xT):
+// events per action type, and per qualifier within the scope and any chosen action types.
 // Returns null when the engine sent no event index (older engine).
 const scopeCounts = (index = filterMetadata?.events) => {
   if (!index || !Array.isArray(index.type)) return null;
@@ -247,6 +252,21 @@ const scopeCounts = (index = filterMetadata?.events) => {
   const chosenTypes = new Set(
     selectedValues('input[name="action"]').map((type) => actionTypes.indexOf(type)),
   );
+  const pitchZone = field("pitch-zone")?.value || "";
+  let allowedPitch = null;
+  if (pitchZone && Array.isArray(index.pitch_zones) && Array.isArray(index.pitch_zone)) {
+    const names = COMBINED_PITCH_ZONES[pitchZone] || [pitchZone];
+    allowedPitch = new Set(names.map((name) => index.pitch_zones.indexOf(name)).filter((pos) => pos >= 0));
+  }
+  const depthZone = field("depth-zone")?.value || "";
+  const depthPos =
+    depthZone && Array.isArray(index.depth_zones) && Array.isArray(index.depth_zone)
+      ? index.depth_zones.indexOf(depthZone)
+      : null;
+  const xtMin = Number(field("xt-min")?.value || 0);
+  const filterXt = xtMin > 0 && Array.isArray(index.xt);
+  const xtTypes = new Set(["Pass", "Carry"].map((name) => actionTypes.indexOf(name)).filter((pos) => pos >= 0));
+
   const inScope = new Uint8Array(index.type.length);
   const types = new Map();
   const scope = matchScope();
@@ -256,7 +276,17 @@ const scopeCounts = (index = filterMetadata?.events) => {
     if (teamPosition !== null && index.team[row] !== teamPosition) continue;
     if (players.size && !players.has(index.player[row])) continue;
     if (period && index.period[row] !== period) continue;
+    if (allowedPitch !== null && !allowedPitch.has(index.pitch_zone[row])) continue;
+    if (depthPos !== null && index.depth_zone[row] !== depthPos) continue;
     const type = index.type[row];
+    if (filterXt) {
+      const xtValue = Number(index.xt[row] || 0);
+      if (chosenTypes.size) {
+        if (xtTypes.has(type) && xtValue < xtMin) continue;
+      } else if (xtValue < xtMin) {
+        continue;
+      }
+    }
     if (type >= 0) types.set(actionTypes[type], (types.get(actionTypes[type]) || 0) + 1);
     if (!chosenTypes.size || chosenTypes.has(type)) inScope[row] = 1;
   }
@@ -308,12 +338,22 @@ const refreshScopeCounts = () => {
   const stale = [...form.querySelectorAll('input[name="action"]:checked, input[name="qualifier"]:checked')]
     .filter((input) => input.closest("label").classList.contains("is-empty"))
     .map((input) => input.closest("label").querySelector("span")?.textContent || input.value);
+  const checkedFlags = new Set(selectedValues('input[name="qualifier"]'));
+  const warnings = [];
+  if (stale.length) {
+    warnings.push(
+      `No events left for ${stale.join(", ")} with the current scope. Untick ${stale.length === 1 ? "it" : "them"} or widen the scope.`,
+    );
+  }
+  if (checkedFlags.has("progressive_only") && checkedFlags.has("unsuccessful_only") && !checkedFlags.has("successful_only")) {
+    warnings.push(
+      "Progressive actions are completed (Successful) only, so combining them with Unsuccessful alone matches no passes or carries.",
+    );
+  }
   const note = document.querySelector("[data-scope-stale]");
   if (note) {
-    note.hidden = !stale.length;
-    note.textContent = stale.length
-      ? `No events left for ${stale.join(", ")} with these players, team or half. Untick ${stale.length === 1 ? "it" : "them"} or widen the scope.`
-      : "";
+    note.hidden = !warnings.length;
+    note.textContent = warnings.join(" ");
   }
 };
 

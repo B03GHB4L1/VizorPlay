@@ -1591,6 +1591,32 @@ def event_index(
         periods = [0] * len(frame)
 
     match_positions = positions("_match_id", match_ids or [])
+
+    import pandas as pd
+    from clipmaker_core import _effective_pitch_zone_series
+
+    if len(frame):
+        eff_pitch = _effective_pitch_zone_series(frame)
+        pitch_values = [str(v).strip() if v == v and v is not None else "" for v in eff_pitch.tolist()]
+    else:
+        pitch_values = []
+    pitch_zones = sorted({v for v in pitch_values if v})
+    pitch_lookup = {v: i for i, v in enumerate(pitch_zones)}
+    pitch_pos = [pitch_lookup.get(v, -1) for v in pitch_values]
+
+    if "depth_zone" in frame.columns:
+        depth_values = [str(v).strip() if v == v and v is not None else "" for v in frame["depth_zone"].tolist()]
+    else:
+        depth_values = [""] * len(frame)
+    depth_zones = sorted({v for v in depth_values if v})
+    depth_lookup = {v: i for i, v in enumerate(depth_zones)}
+    depth_pos = [depth_lookup.get(v, -1) for v in depth_values]
+
+    xt_values: list[float] | None = None
+    if "xT" in frame.columns:
+        xt_series = pd.to_numeric(frame["xT"], errors="coerce").fillna(0.0)
+        xt_values = [round(float(v), 4) for v in xt_series.tolist()]
+
     return {
         "matches": match_ids or [],
         "match": match_positions,
@@ -1600,6 +1626,11 @@ def event_index(
         "player": positions("playerName", players),
         "type": positions("type", action_types),
         "period": periods,
+        "pitch_zones": pitch_zones,
+        "pitch_zone": pitch_pos,
+        "depth_zones": depth_zones,
+        "depth_zone": depth_pos,
+        "xt": xt_values,
         "qualifiers": qualifier_rows,
     }
 

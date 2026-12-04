@@ -812,42 +812,6 @@ def apply_filters(df, config, log=None):
             if log and len(df) == 0 and before > 0:
                 log(f"  [WARN] filter_types={selected} matched 0/{before} events. Available types: {available[:15]}")
 
-    if config.get("progressive_only"):
-        if any(c in df.columns for c in ("prog_pass", "prog_carry", "x", "endX")):
-            progressive_mask = progressive_action_mask(df)
-            selected_types = set(config.get("filter_types") or [])
-            progressive_types = {"Pass", "Carry"}
-
-            if selected_types:
-                # In mixed reels, progressive-only should narrow only selected
-                # event types that can carry progressive values.
-                type_series = df["type"].astype(str) if "type" in df.columns else pd.Series("", index=df.index)
-                non_progressive_selected_mask = ~type_series.isin(progressive_types)
-                filtered = df[progressive_mask | non_progressive_selected_mask]
-            else:
-                filtered = df[progressive_mask]
-
-            if log and len(filtered) == 0 and len(df) > 0:
-                log("  [WARN] progressive_only matched 0 events")
-            df = filtered
-
-    if config.get("forward_only"):
-        if {"x", "endX"} <= set(df.columns):
-            fwd_mask = forward_action_mask(df)
-            selected_types = set(config.get("filter_types") or [])
-            movement_types = {"Pass", "Carry"}
-
-            if selected_types:
-                type_series = df["type"].astype(str) if "type" in df.columns else pd.Series("", index=df.index)
-                non_movement_selected_mask = ~type_series.isin(movement_types)
-                filtered = df[fwd_mask | non_movement_selected_mask]
-            else:
-                filtered = df[fwd_mask]
-
-            if log and len(filtered) == 0 and len(df) > 0:
-                log("  [WARN] forward_only matched 0 events")
-            df = filtered
-
     # Dedicated OR logic: all shots + key passes only (used by Attacking Chaos preset)
     if config.get("shots_and_key_passes_only") and "type" in df.columns and "is_key_pass" in df.columns:
         _shot_type_set = {"SavedShot", "MissedShot", "MissedShots", "Goal", "ShotOnPost", "BlockedShot", "AttemptSaved", "Attempt"}
@@ -855,150 +819,153 @@ def apply_filters(df, config, log=None):
         _kp_mask   = (df["type"] == "Pass") & df["is_key_pass"].astype(str).str.lower().isin(["true", "1", "yes"])
         df = df[_shot_mask | _kp_mask]
 
-    def _apply_qualifier(df, col, label=""):
-        before = len(df)
-        result = df[df[col].fillna(False).astype(bool)]
-        if log and len(result) == 0 and before > 0:
-            log(f"  [WARN] Qualifier '{label or col}' matched 0/{before} events — column has no True values in filtered data")
-        return result
+    qualifier_logic = str(config.get("qualifier_logic", "any") or "any").strip().lower()
+    if qualifier_logic not in {"any", "all"}:
+        qualifier_logic = "any"
 
-    shot_types = SHOT_TYPES
     scoped_qualifiers = SCOPED_QUALIFIERS
     scoped_flag_names = {flag for flag, _col, _label, _scope in scoped_qualifiers}
-    active_scoped = [
-        (flag, col, label, set(scope_types))
-        for flag, col, label, scope_types in scoped_qualifiers
-        if config.get(flag) and not (flag == "key_passes_only" and config.get("shots_and_key_passes_only")) and col in df.columns
+    unscoped_qualifiers = [
+        ("crosses_only",             "is_cross",                "Crosses"),
+        ("long_balls_only",          "is_long_ball",            "Long balls"),
+        ("switches_only",            "is_switch_of_play",       "Switches of play"),
+        ("diagonals_only",           "is_diagonal_long_ball",   "Diagonals"),
+        ("through_balls_only",       "is_through_ball",         "Through balls"),
+        ("corners_only",             "is_corner",               "Corners"),
+        ("freekicks_only",           "is_freekick",             "Freekicks"),
+        ("headers_only",             "is_header",               "Headers"),
+        ("big_chances_only",         "is_big_chance_shot",      "Big chances"),
+        ("headed_shots_only",        "is_header",               "Headed shots"),
+        ("big_chances_created_only", "is_big_chance",           "Big chances created"),
+        ("own_goals_only",           "is_own_goal",             "Own goal"),
+        ("gk_saves_only",            "is_gk_save",              "GK save"),
+        ("penalties_only",           "is_penalty",              "Penalties"),
+        ("volleys_only",             "is_volley",               "Volleys"),
+        ("chipped_only",             "is_chipped",              "Chipped shots"),
+        ("direct_from_corner_only",  "is_direct_from_corner",   "Direct from corner"),
+        ("left_foot_only",           "is_left_foot",            "Left foot"),
+        ("right_foot_only",          "is_right_foot",           "Right foot"),
+        ("fast_break_only",          "is_fast_break",           "Fast break"),
+        ("touch_in_box_only",        "is_touch_in_box",         "Touch in box"),
+        ("assist_throughball_only",  "is_assist_throughball",   "Assist (through ball)"),
+        ("assist_cross_only",        "is_assist_cross",         "Assist (cross)"),
+        ("assist_corner_only",       "is_assist_corner",        "Assist (corner)"),
+        ("assist_freekick_only",     "is_assist_freekick",      "Assist (free kick)"),
+        ("intentional_assists_only", "is_intentional_assist",   "Intentional assists"),
+        ("yellow_cards_only",        "is_yellow_card",          "Yellow card"),
+        ("red_cards_only",           "is_red_card",             "Red card"),
+        ("second_yellow_only",       "is_second_yellow",        "Second yellow"),
+        ("nutmegs_only",             "is_nutmeg",               "Nutmeg"),
+        ("success_in_box_only",      "is_success_in_box",       "Success in box"),
+        ("box_entry_pass_only",          "is_box_entry_pass",          "Box entry (pass)"),
+        ("deep_completion_only",         "is_deep_completion",         "Deep completion"),
+        ("box_entry_carry_only",         "is_box_entry_carry",         "Box entry (carry)"),
+        ("final_third_entry_pass_only",  "is_final_third_entry_pass",  "Final third entry (pass)"),
+        ("final_third_entry_carry_only", "is_final_third_entry_carry", "Final third entry (carry)"),
+        ("throw_ins_only",               "is_throw_in",               "Throw ins"),
+        ("goal_kicks_only",              "is_goal_kick",              "Goal kicks"),
+        ("keeper_throws_only",           "is_keeper_throw",           "Keeper throws"),
+        ("gk_hoofs_only",                "is_gk_hoof",                "GK hoofs"),
+        ("pull_backs_only",              "is_pull_back",              "Pull backs"),
+        ("lay_offs_only",                "is_lay_off",                "Lay offs"),
+        ("flick_ons_only",               "is_flick_on",               "Flick ons"),
+        ("launches_only",                "is_launch",                 "Launches"),
+        ("assists_only",                 "is_assist",                 "Assists"),
+        ("attacking_passes_only",        "is_attacking_pass",         "Attacking passes"),
+        ("scrambles_only",               "is_scramble",               "Scrambles"),
+        ("corner_situations_only",       "is_corner_situation",       "Corner situations"),
+        ("shot_strong_only",             "is_shot_strong",            "Strong shots"),
+        ("shot_weak_only",               "is_shot_weak",              "Weak shots"),
+        ("individual_play_only",         "is_individual_play",        "Individual play"),
+        ("follows_dribble_only",         "is_follows_dribble",        "Follows dribble"),
+        ("one_on_one_only",              "is_1on1",                   "One on one"),
+        ("deflected_only",               "is_deflected",              "Deflected"),
+        ("woodwork_only",                "is_hit_woodwork",           "Woodwork"),
+        ("back_heel_only",               "is_back_heel",              "Back heel"),
+        ("last_line_only",               "is_last_line",              "Last line"),
+        ("forced_out_only",              "is_forced_out",             "Forced out"),
+        ("blocked_cross_only",           "is_blocked_cross",          "Blocked cross"),
+        ("errors_to_shot_only",          "is_error_led_to_shot",      "Error → shot"),
+        ("errors_to_goal_only",          "is_error_led_to_goal",      "Error → goal"),
+        ("disallowed_goals_only",        "is_goal_disallowed",        "Disallowed goals"),
     ]
-    for flag, col, label, _scope_types in scoped_qualifiers:
-        if config.get(flag) and col not in df.columns and log:
+
+    # Collect every active qualifier rule into one unified list so ALL qualifiers
+    # (scoped, movement, and unscoped) obey qualifier_logic ("any" vs "all").
+    active_rules = []
+    if config.get("progressive_only"):
+        if any(c in df.columns for c in ("prog_pass", "prog_carry", "x", "endX")):
+            active_rules.append(("Progressive actions", progressive_action_mask(df), {"Pass", "Carry"}))
+    if config.get("forward_only"):
+        if {"x", "endX"} <= set(df.columns):
+            active_rules.append(("Forward actions", forward_action_mask(df), {"Pass", "Carry"}))
+
+    for flag, col, label, scope_types in scoped_qualifiers:
+        if not config.get(flag) or (flag == "key_passes_only" and config.get("shots_and_key_passes_only")):
+            continue
+        if col in df.columns:
+            active_rules.append((label, df[col].fillna(False).astype(bool), set(scope_types)))
+        elif log:
             log(f"  [WARN] Qualifier '{label}' is active but column '{col}' not found in data — filter skipped")
 
-    if active_scoped and "type" in df.columns:
-        before_scoped = len(df)
-        type_series = df["type"].astype(str)
+    for flag, col, label in unscoped_qualifiers:
+        if flag in scoped_flag_names or not config.get(flag):
+            continue
+        if col in df.columns:
+            active_rules.append((label, df[col].fillna(False).astype(bool), None))
+        elif log:
+            log(f"  [WARN] Qualifier '{label}' is active but column '{col}' not found in data — filter skipped")
+
+    if active_rules:
+        before_q = len(df)
+        has_type = "type" in df.columns
+        type_series = df["type"].astype(str) if has_type else pd.Series("", index=df.index)
         selected_types = set(config.get("filter_types") or [])
-        qualifier_logic = str(config.get("qualifier_logic", "any") or "any").strip().lower()
-        if qualifier_logic not in {"any", "all"}:
-            qualifier_logic = "any"
-        scoped_mask = pd.Series(qualifier_logic == "all", index=df.index)
+        combined_mask = pd.Series(qualifier_logic == "all", index=df.index, dtype=bool)
         active_scope_types = set()
-        for _flag, col, _label, scope_types in active_scoped:
-            active_scope_types.update(scope_types)
-            scope_mask = type_series.isin(scope_types)
-            col_mask = df[col].fillna(False).astype(bool)
-            if qualifier_logic == "any":
-                scoped_mask |= scope_mask & col_mask
+        has_unscoped = False
+
+        for _label, rule_mask, scope_types in active_rules:
+            if scope_types is None or not has_type:
+                has_unscoped = True
+                if qualifier_logic == "any":
+                    combined_mask |= rule_mask
+                else:
+                    combined_mask &= rule_mask
             else:
-                # Each event must satisfy every rule applicable to its type,
-                # including overlapping scopes such as Goal and all shots.
-                scoped_mask &= ~scope_mask | col_mask
+                active_scope_types.update(scope_types)
+                scope_mask = type_series.isin(scope_types)
+                if qualifier_logic == "any":
+                    combined_mask |= scope_mask & rule_mask
+                else:
+                    combined_mask &= ~scope_mask | rule_mask
 
-        if selected_types:
-            # In mixed selections, scoped qualifiers only narrow their own
-            # action family. Example: [Pass] Key passes should not remove
-            # TakeOns selected alongside Passes.
-            scoped_mask |= ~type_series.isin(active_scope_types)
-        else:
-            scoped_mask &= type_series.isin(active_scope_types)
+        if has_type and not has_unscoped and active_scope_types:
+            if selected_types:
+                # In mixed selections, scoped qualifiers only narrow their own
+                # action family (e.g. Key passes should not remove Tackles).
+                combined_mask |= ~type_series.isin(active_scope_types)
+            else:
+                combined_mask &= type_series.isin(active_scope_types)
 
-        if log and scoped_mask.sum() == 0 and before_scoped > 0:
-            labels = [label for _flag, _col, label, _scope in active_scoped]
-            log(f"  [WARN] Scoped qualifiers matched 0/{before_scoped} events: {', '.join(labels)}")
-        df = df[scoped_mask]
+        if log and combined_mask.sum() == 0 and before_q > 0:
+            labels = [label for label, _mask, _scope in active_rules]
+            log(f"  [WARN] Qualifiers matched 0/{before_q} events: {', '.join(labels)}")
+        df = df[combined_mask]
 
-    # Special case: if both corners_only and freekicks_only are set, use OR logic
-    if config.get("corners_only") and config.get("freekicks_only") and not active_scoped:
-        if "is_corner" in df.columns and "is_freekick" in df.columns:
-            mask_corner = df["is_corner"].astype(str).str.lower().isin(["true", "1", "yes"])
-            mask_freekick = df["is_freekick"].astype(str).str.lower().isin(["true", "1", "yes"])
-            df = df[mask_corner | mask_freekick]
-            if log and len(df) == 0:
-                log("  [WARN] Qualifiers 'Corners/Freekicks' (OR) matched 0 events")
-    else:
-        for flag, col, label in [
-            ("crosses_only",             "is_cross",                "Crosses"),
-            ("long_balls_only",          "is_long_ball",            "Long balls"),
-            ("switches_only",            "is_switch_of_play",       "Switches of play"),
-            ("diagonals_only",           "is_diagonal_long_ball",   "Diagonals"),
-            ("through_balls_only",       "is_through_ball",         "Through balls"),
-            ("corners_only",             "is_corner",               "Corners"),
-            ("freekicks_only",           "is_freekick",             "Freekicks"),
-            ("headers_only",             "is_header",               "Headers"),
-            ("big_chances_only",         "is_big_chance_shot",      "Big chances"),
-            ("headed_shots_only",        "is_header",               "Headed shots"),
-            ("big_chances_created_only", "is_big_chance",           "Big chances created"),
-            ("own_goals_only",           "is_own_goal",             "Own goal"),
-            ("gk_saves_only",            "is_gk_save",              "GK save"),
-            ("penalties_only",           "is_penalty",              "Penalties"),
-            ("volleys_only",             "is_volley",               "Volleys"),
-            ("chipped_only",             "is_chipped",              "Chipped shots"),
-            ("direct_from_corner_only",  "is_direct_from_corner",   "Direct from corner"),
-            ("left_foot_only",           "is_left_foot",            "Left foot"),
-            ("right_foot_only",          "is_right_foot",           "Right foot"),
-            ("fast_break_only",          "is_fast_break",           "Fast break"),
-            ("touch_in_box_only",        "is_touch_in_box",         "Touch in box"),
-            ("assist_throughball_only",  "is_assist_throughball",   "Assist (through ball)"),
-            ("assist_cross_only",        "is_assist_cross",         "Assist (cross)"),
-            ("assist_corner_only",       "is_assist_corner",        "Assist (corner)"),
-            ("assist_freekick_only",     "is_assist_freekick",      "Assist (free kick)"),
-            ("intentional_assists_only", "is_intentional_assist",   "Intentional assists"),
-            ("yellow_cards_only",        "is_yellow_card",          "Yellow card"),
-            ("red_cards_only",           "is_red_card",             "Red card"),
-            ("second_yellow_only",       "is_second_yellow",        "Second yellow"),
-            ("nutmegs_only",             "is_nutmeg",               "Nutmeg"),
-            ("success_in_box_only",      "is_success_in_box",       "Success in box"),
-            ("box_entry_pass_only",          "is_box_entry_pass",          "Box entry (pass)"),
-            ("deep_completion_only",         "is_deep_completion",         "Deep completion"),
-            ("box_entry_carry_only",         "is_box_entry_carry",         "Box entry (carry)"),
-            ("final_third_entry_pass_only",  "is_final_third_entry_pass",  "Final third entry (pass)"),
-            ("final_third_entry_carry_only", "is_final_third_entry_carry", "Final third entry (carry)"),
-            ("throw_ins_only",               "is_throw_in",               "Throw ins"),
-            ("goal_kicks_only",              "is_goal_kick",              "Goal kicks"),
-            ("keeper_throws_only",           "is_keeper_throw",           "Keeper throws"),
-            ("gk_hoofs_only",                "is_gk_hoof",                "GK hoofs"),
-            ("pull_backs_only",              "is_pull_back",              "Pull backs"),
-            ("lay_offs_only",                "is_lay_off",                "Lay offs"),
-            ("flick_ons_only",               "is_flick_on",               "Flick ons"),
-            ("launches_only",                "is_launch",                 "Launches"),
-            ("assists_only",                 "is_assist",                 "Assists"),
-            ("attacking_passes_only",        "is_attacking_pass",         "Attacking passes"),
-            ("scrambles_only",               "is_scramble",               "Scrambles"),
-            ("corner_situations_only",       "is_corner_situation",       "Corner situations"),
-            ("shot_strong_only",             "is_shot_strong",            "Strong shots"),
-            ("shot_weak_only",               "is_shot_weak",              "Weak shots"),
-            ("individual_play_only",         "is_individual_play",        "Individual play"),
-            ("follows_dribble_only",         "is_follows_dribble",        "Follows dribble"),
-            ("one_on_one_only",              "is_1on1",                   "One on one"),
-            ("deflected_only",               "is_deflected",              "Deflected"),
-            ("woodwork_only",                "is_hit_woodwork",           "Woodwork"),
-            ("back_heel_only",               "is_back_heel",              "Back heel"),
-            ("last_line_only",               "is_last_line",              "Last line"),
-            ("forced_out_only",              "is_forced_out",             "Forced out"),
-            ("blocked_cross_only",           "is_blocked_cross",          "Blocked cross"),
-            ("errors_to_shot_only",          "is_error_led_to_shot",      "Error → shot"),
-            ("errors_to_goal_only",          "is_error_led_to_goal",      "Error → goal"),
-            ("disallowed_goals_only",        "is_goal_disallowed",        "Disallowed goals"),
-        ]:
-            if config.get(flag):
-                if flag in scoped_flag_names:
-                    continue
-                if col in df.columns:
-                    before = len(df)
-                    df = _apply_qualifier(df, col, label=label)
-                elif log:
-                    log(f"  [WARN] Qualifier '{label}' is active but column '{col}' not found in data — filter skipped")
-
-    if config.get("successful_only") and "outcomeType" in df.columns:
+    want_successful = bool(config.get("successful_only"))
+    want_unsuccessful = bool(config.get("unsuccessful_only"))
+    if (want_successful or want_unsuccessful) and "outcomeType" in df.columns:
         before = len(df)
-        df = df[df["outcomeType"] == "Successful"]
+        allowed_outcomes = set()
+        if want_successful:
+            allowed_outcomes.add("Successful")
+        if want_unsuccessful:
+            allowed_outcomes.add("Unsuccessful")
+        df = df[df["outcomeType"].isin(allowed_outcomes)]
         if log and len(df) == 0 and before > 0:
-            log("  [WARN] Qualifier 'Successful' matched 0 events")
-    if config.get("unsuccessful_only") and "outcomeType" in df.columns:
-        before = len(df)
-        df = df[df["outcomeType"] == "Unsuccessful"]
-        if log and len(df) == 0 and before > 0:
-            log("  [WARN] Qualifier 'Unsuccessful' matched 0 events")
+            label = " / ".join(sorted(allowed_outcomes))
+            log(f"  [WARN] Qualifier '{label}' matched 0 events")
 
 
     if config.get("xt_min") is not None and "xT" in df.columns:
@@ -1013,10 +980,16 @@ def apply_filters(df, config, log=None):
             else:
                 df = df[xt_values >= xt_min]
 
-    if config.get("minute_min") is not None and "minute" in df.columns:
-        df = df[pd.to_numeric(df["minute"], errors="coerce").fillna(0) >= config["minute_min"]]
-    if config.get("minute_max") is not None and "minute" in df.columns:
-        df = df[pd.to_numeric(df["minute"], errors="coerce").fillna(0) <= config["minute_max"]]
+    minute_min = config.get("minute_min")
+    minute_max = config.get("minute_max")
+    if minute_min is not None and minute_max is not None and minute_min > minute_max:
+        minute_min, minute_max = minute_max, minute_min
+        if log:
+            log(f"  [WARN] Reversed minute range ({config.get('minute_min')}–{config.get('minute_max')}) swapped to {minute_min}–{minute_max}")
+    if minute_min is not None and "minute" in df.columns:
+        df = df[pd.to_numeric(df["minute"], errors="coerce").fillna(0) >= minute_min]
+    if minute_max is not None and "minute" in df.columns:
+        df = df[pd.to_numeric(df["minute"], errors="coerce").fillna(0) <= minute_max]
 
     if config.get("top_n") and "xT" in df.columns:
         n = config["top_n"]

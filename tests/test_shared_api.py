@@ -291,6 +291,11 @@ class SharedApiTests(unittest.TestCase):
         self.assertEqual(events["team"], [0, -1, 0])
         self.assertEqual(events["type"], [0, -1, 1])
         self.assertEqual(events["period"], [1, 2, 0])
+        self.assertEqual(events["pitch_zones"], [])
+        self.assertEqual(events["pitch_zone"], [-1, -1, -1])
+        self.assertEqual(events["depth_zones"], [])
+        self.assertEqual(events["depth_zone"], [-1, -1, -1])
+        self.assertIsNone(events["xt"])
         self.assertEqual(events["qualifiers"]["unsuccessful_only"], [1])
 
     def test_config_applies_team_players_and_extended_qualifiers(self):
