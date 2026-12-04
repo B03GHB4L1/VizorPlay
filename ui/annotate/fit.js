@@ -189,8 +189,113 @@ export const playerBlob = (image, rect, edges = {}, why = {}, hues = null, cuts 
   }
   const grown = morph(piece, width, height, found.radius + 1, true);
   const member = new Uint8Array(width * height);
-  for (let i = 0; i < member.length; i += 1) member[i] = grown[i] && found.closed[i] ? 1 : 0;
-  return { box: found.box, member, hue: found.hue };
+  let [mx0, my0, mx1, my1] = [width, height, -1, -1];
+  for (let i = 0; i < member.length; i += 1) {
+    if (grown[i] && found.closed[i]) {
+      member[i] = 1;
+      const x = i % width;
+      const y = (i - x) / width;
+      if (x < mx0) mx0 = x;
+      if (x > mx1) mx1 = x;
+      if (y < my0) my0 = y;
+      if (y > my1) my1 = y;
+    }
+  }
+  if (mx1 >= 0) {
+    // Morphological opening can sever a thin neck (2-4 px), or a dark collar/shadow can leave the head
+    // slightly detached above the shoulders. Re-attach head pixels in `found.closed` strictly within the
+    // player's shoulder column above the torso (never crossing analyst dividers or leaking into the stands).
+    const mw = mx1 - mx0 + 1;
+    const mh = my1 - my0 + 1;
+    const boxH = rect[3] - rect[1];
+    const colX0 = Math.max(0, mx0 - 2);
+    const colX1 = Math.min(width - 1, mx1 + 2);
+    const headTopLimit = Math.max(0, Math.floor(rect[1] - boxH * 0.25));
+    const neckFloor = Math.min(height - 1, my0 + Math.max(4, Math.round(mh * 0.2)));
+
+    // Pass 1: flood-fill upward through `found.closed` from any member pixels at the top of the torso.
+    const seen = new Uint8Array(width * height);
+    const headStack = [];
+    const candidate = [];
+    let hitsTop = false;
+    for (let y = my0; y <= neckFloor; y += 1) {
+      for (let x = colX0; x <= colX1; x += 1) {
+        const idx = y * width + x;
+        if (member[idx]) { seen[idx] = 1; headStack.push(idx); }
+      }
+    }
+    while (headStack.length) {
+      const idx = headStack.pop();
+      const x = idx % width;
+      const y = (idx - x) / width;
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < colX0 || nx > colX1 || ny < headTopLimit || ny > neckFloor) continue;
+          const next = ny * width + nx;
+          if (!found.closed[next] || seen[next]) continue;
+          seen[next] = 1;
+          if (ny === 0 && !edges.top) hitsTop = true;
+          if (!member[next]) candidate.push(next);
+          headStack.push(next);
+        }
+      }
+    }
+    if (!hitsTop) {
+      for (const idx of candidate) {
+        member[idx] = 1;
+        const y = Math.floor(idx / width);
+        if (y < my0) my0 = y;
+      }
+    }
+
+    // Pass 2: if a small head blob is still detached by a few pixels directly above the shoulders, re-attach it.
+    const maxGap = Math.max(6, Math.round(mh * 0.14));
+    const maxHeadW = Math.max(mw * 0.9, 12);
+    const maxHeadH = Math.max(mh * 0.45, 16);
+    const remaining = new Uint8Array(width * height);
+    for (let y = headTopLimit; y <= neckFloor; y += 1) {
+      for (let x = colX0; x <= colX1; x += 1) {
+        const idx = y * width + x;
+        if (found.closed[idx] && !member[idx]) remaining[idx] = 1;
+      }
+    }
+    for (const part of pieces(remaining, width, height, [colX0, headTopLimit, colX1, neckFloor])) {
+      const pw = part.x1 - part.x0 + 1;
+      const ph = part.y1 - part.y0 + 1;
+      const pcx = (part.x0 + part.x1) / 2;
+      if (part.area < 4 || pw > maxHeadW || ph > maxHeadH) continue;
+      if (part.y0 <= 0 && !edges.top) continue;
+      if (pcx < mx0 || pcx > mx1) continue;
+      if (part.y1 < my0 - maxGap || part.y1 > neckFloor) continue;
+      const q = [part.seed];
+      const visited = new Uint8Array(width * height);
+      visited[part.seed] = 1;
+      while (q.length) {
+        const idx = q.pop();
+        member[idx] = 1;
+        const x = idx % width;
+        const y = (idx - x) / width;
+        if (y < my0) my0 = y;
+        for (let dy = -1; dy <= 1; dy += 1) {
+          for (let dx = -1; dx <= 1; dx += 1) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx < colX0 || nx > colX1 || ny < headTopLimit || ny > neckFloor) continue;
+            const next = ny * width + nx;
+            if (remaining[next] && !visited[next]) { visited[next] = 1; q.push(next); }
+          }
+        }
+      }
+    }
+  }
+  const box = [...found.box];
+  if (mx1 >= 0 && my0 < box[1]) {
+    const pad = Math.max(1, Math.round((my1 - my0 + 1) * 0.03));
+    box[1] = Math.max(0, my0 - pad);
+  }
+  return { box, member, hue: found.hue };
 };
 
 /** The hue halfway between `a` and `b`, the short way round. */

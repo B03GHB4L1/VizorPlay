@@ -47,6 +47,37 @@ test("a lone player on grass is cut out whole, within a few pixels of their body
   assert.ok(Math.abs(cut.feet[0] - (px0 + px1) / 2) <= 3, `feet at ${cut.feet}`);
 });
 
+test("a tall player with a thin neck keeps their entire head in the cut-out", () => {
+  // Real broadcast players (>= 50 px tall) trigger morphological opening (radius 1-2), which
+  // erodes a 2 px neck and previously chopped the head off right above the shoulders.
+  const image = picture(160, 160);
+  image.rect(74, 30, 10, 11, [225, 180, 150]); // head (y 30..40)
+  image.rect(78, 41, 2, 4, [215, 170, 140]);   // 2 px thin neck (y 41..44)
+  image.rect(68, 45, 22, 24, [30, 50, 170]);   // shirt (y 45..68)
+  image.rect(70, 69, 18, 12, [20, 20, 30]);    // shorts (y 69..80)
+  image.rect(72, 81, 5, 16, [240, 240, 240]);  // left sock (y 81..96)
+  image.rect(81, 81, 5, 16, [240, 240, 240]);  // right sock (y 81..96)
+  const cut = cutOut(image, [60, 24, 98, 102]);
+  assert.ok(!cut.reason, cut.reason);
+  assert.ok(cut.box[1] <= 30, `box top ${cut.box[1]} reaches the top of the head (30)`);
+  assert.equal(opaque(cut, 79, 32), 255, "top of head is solid");
+  assert.equal(opaque(cut, 79, 36), 255, "middle of head is solid");
+  assert.equal(opaque(cut, 79, 55), 255, "shirt is solid");
+});
+
+test("a player whose head is slightly detached by a collar/shadow gap keeps their head", () => {
+  const image = picture(160, 160);
+  image.rect(74, 30, 10, 10, [225, 180, 150]); // head (y 30..39), 4 px gap above shirt
+  image.rect(68, 44, 22, 24, [30, 50, 170]);   // shirt (y 44..67)
+  image.rect(70, 68, 18, 12, [20, 20, 30]);    // shorts
+  image.rect(72, 80, 5, 16, [240, 240, 240]);  // left sock
+  image.rect(81, 80, 5, 16, [240, 240, 240]);  // right sock
+  const cut = cutOut(image, [60, 24, 98, 102]);
+  assert.ok(!cut.reason, cut.reason);
+  assert.ok(cut.box[1] <= 30, `box top ${cut.box[1]} reaches the detached head (30)`);
+  assert.equal(opaque(cut, 79, 34), 255, "detached head is re-attached");
+});
+
 test("the patch over the old spot is grass: no player-coloured pixels are left", () => {
   const image = picture(120, 120);
   player(image, 50, 40);
