@@ -496,8 +496,7 @@ button.drawer-link { display: block; padding: 12px 0; text-align: left; backgrou
 @keyframes play-status-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .play-status-spinner { animation: none; border-top-color: #ffffff40; border-right-color: #c8f135; } }
 
-/* Layout stability, tabular digits, worst-case overflow guards, and tactile press feedback. */
-html { scrollbar-gutter: stable; }
+/* Tabular digits, worst-case overflow guards, and tactile press feedback. */
 .time-readout input,
 .timeline-label,
 .preview-top,
