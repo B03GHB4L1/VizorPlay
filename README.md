@@ -6,6 +6,10 @@
 
 <p align="center">Turn a football match video into clips of the moments you care about.</p>
 
+<p align="center">
+  <a href="https://github.com/B03GHB4L1/VizorPlay/releases"><img src="https://img.shields.io/github/downloads/B03GHB4L1/VizorPlay/total?label=Total%20downloads&color=1C9938&style=flat-square" alt="Total downloads"></a>
+</p>
+
 <p align="center">Made by <a href="https://x.com/B03GHB4L1">@B03GHB4L1</a></p>
 
 ---
