@@ -3,5 +3,19 @@
   "identifier": "default",
   "description": "Default ClipMaker desktop capability",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "allow-window-fullscreen",
+    "allow-mpv-init",
+    "allow-mpv-set-bounds",
+    "allow-mpv-load",
+    "allow-mpv-seek",
+    "allow-mpv-step",
+    "allow-mpv-set-pause",
+    "allow-mpv-set-speed",
+    "allow-mpv-status",
+    "allow-mpv-pick-file",
+    "allow-mpv-grab-frame"
+  ]
 }

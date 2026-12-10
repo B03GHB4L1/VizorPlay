@@ -1,0 +1,82 @@
+name: PoC libmpv Build
+
+on:
+  push:
+    branches:
+      - poc/libmpv
+  workflow_dispatch:
+
+concurrency:
+  group: poc-libmpv-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-poc:
+    name: Windows libmpv PoC
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Ensure placeholder backend resource folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "src-tauri/resources/backend" | Out-Null
+          Set-Content -Path "src-tauri/resources/backend/.keep" -Value "poc"
+
+      - name: Build Tauri PoC executable (VIZORPLAY_MPV_POC=1)
+        shell: pwsh
+        working-directory: src-tauri
+        env:
+          VIZORPLAY_MPV_POC: "1"
+        run: |
+          cargo build --release --features tauri/custom-protocol
+
+      - name: Download libmpv-2.dll (PoC test build)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $asset = gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest --jq '[.assets[] | select(.name | test("^mpv-dev-x86_64-[0-9]"))][0].browser_download_url'
+          if (-not $asset) { throw "Could not find mpv-dev-x86_64 asset" }
+          Write-Host "Downloading $asset"
+          Invoke-WebRequest -Uri $asset -OutFile "mpv-dev.7z"
+          7z x mpv-dev.7z -ompv-dev -y | Out-Null
+          $dll = Get-ChildItem -Path mpv-dev -Filter "libmpv-2.dll" -Recurse | Select-Object -First 1
+          if (-not $dll) { throw "libmpv-2.dll not found in archive" }
+          New-Item -ItemType Directory -Force -Path "dist-poc" | Out-Null
+          Copy-Item "src-tauri/target/release/vizorplay.exe" "dist-poc/VizorPlay-libmpv-PoC.exe"
+          Copy-Item $dll.FullName "dist-poc/libmpv-2.dll"
+          $exeMB = [math]::Round((Get-Item "dist-poc/VizorPlay-libmpv-PoC.exe").Length / 1MB, 1)
+          $dllMB = [math]::Round((Get-Item "dist-poc/libmpv-2.dll").Length / 1MB, 1)
+          @"
+          VizorPlay libmpv Proof of Concept (Windows)
+          ===========================================
+          1. Extract BOTH files from this zip into the same folder.
+          2. Double-click VizorPlay-libmpv-PoC.exe.
+          3. Click "Open Match Video" and test MKV, TS, HEVC MP4, etc.
+          4. Click "Run 20-Jump Stress Test" and "Grab Current Frame".
+          5. Resize the window, toggle "Hide Panel", and toggle "Fullscreen" to check alignment.
+
+          Measured sizes:
+          - VizorPlay-libmpv-PoC.exe: ${exeMB} MB
+          - libmpv-2.dll:             ${dllMB} MB
+
+          Note: This PoC uses a prebuilt test DLL (not for redistribution).
+          Any real VizorPlay release will build libmpv with -Dgpl=false (LGPL).
+          "@ | Set-Content -Path "dist-poc/README.txt" -Encoding UTF8
+          Write-Host "Packaged dist-poc: exe=${exeMB}MB, libmpv-2.dll=${dllMB}MB"
+
+      - name: Upload Windows PoC zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: VizorPlay-libmpv-PoC-windows
+          path: dist-poc/
+          retention-days: 14

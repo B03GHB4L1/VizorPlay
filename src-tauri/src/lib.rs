@@ -1,3 +1,5 @@
+mod mpv_poc;
+
 use std::net::{TcpListener, TcpStream};
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
@@ -576,7 +578,23 @@ const ENGINE_LAUNCHER: Option<&str> = option_env!("VIZORPLAY_ENGINE_LAUNCHER");
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![allow_foreground, raise_folder_window, window_fullscreen])
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            allow_foreground,
+            raise_folder_window,
+            window_fullscreen,
+            mpv_poc::mpv_init,
+            mpv_poc::mpv_set_bounds,
+            mpv_poc::mpv_load,
+            mpv_poc::mpv_seek,
+            mpv_poc::mpv_step,
+            mpv_poc::mpv_set_pause,
+            mpv_poc::mpv_set_speed,
+            mpv_poc::mpv_status,
+            mpv_poc::mpv_pick_file,
+            mpv_poc::mpv_grab_frame,
+        ])
+        .manage(mpv_poc::MpvState::new())
         .manage(BackendProcess(Mutex::new(None)))
         .manage(UpdateState(Mutex::new(UpdateStatus {
             state: String::new(),
@@ -585,6 +603,25 @@ pub fn run() {
             cancellable: false,
         })))
         .setup(|app| {
+            if option_env!("VIZORPLAY_MPV_POC").is_some() {
+                let mut config = app
+                    .config()
+                    .app
+                    .windows
+                    .iter()
+                    .find(|window| window.label == "main")
+                    .cloned()
+                    .ok_or_else(|| std::io::Error::other("main window configuration is missing"))?;
+                config.title = "VizorPlay — libmpv PoC".to_string();
+                config.url = tauri::WebviewUrl::App("mpv-poc.html".into());
+                config.transparent = true;
+                let window = WebviewWindowBuilder::from_config(app.handle(), &config)?
+                    .transparent(true)
+                    .visible(true)
+                    .build()?;
+                let _ = window.set_focus();
+                return Ok(());
+            }
             let port = available_port().map_err(std::io::Error::other)?;
             let data_override = std::env::var_os("VIZORPLAY_DATA_DIR").map(std::path::PathBuf::from);
             let (mut command, startup_limit) = match ENGINE_LAUNCHER {
@@ -765,6 +802,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
+            app_handle.state::<mpv_poc::MpvState>().shutdown();
             stop_backend(app_handle);
         }
     });
