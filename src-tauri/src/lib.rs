@@ -585,6 +585,7 @@ pub fn run() {
             window_fullscreen,
             mpv_poc::mpv_init,
             mpv_poc::mpv_set_bounds,
+            mpv_poc::mpv_set_overlay_visible,
             mpv_poc::mpv_load,
             mpv_poc::mpv_seek,
             mpv_poc::mpv_step,
@@ -618,6 +619,34 @@ pub fn run() {
                 let window = WebviewWindowBuilder::from_config(app.handle(), &config)?
                     .visible(true)
                     .build()?;
+                let _overlay = WebviewWindowBuilder::new(
+                    app.handle(),
+                    "overlay",
+                    tauri::WebviewUrl::App("mpv-overlay.html".into()),
+                )
+                .title("VizorPlay Annotate Overlay")
+                .decorations(false)
+                .transparent(true)
+                .shadow(false)
+                .skip_taskbar(true)
+                .resizable(false)
+                .visible(false)
+                .inner_size(640.0, 360.0)
+                .build()?;
+                let move_handle = app.handle().clone();
+                window.on_window_event(move |event| {
+                    match event {
+                        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                            move_handle.state::<mpv_poc::MpvState>().sync_overlay_now();
+                        }
+                        tauri::WindowEvent::Destroyed => {
+                            if let Some(ov) = move_handle.get_webview_window("overlay") {
+                                let _ = ov.close();
+                            }
+                        }
+                        _ => {}
+                    }
+                });
                 let _ = window.set_focus();
                 return Ok(());
             }

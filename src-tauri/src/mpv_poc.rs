@@ -12,7 +12,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
-use tauri::WebviewWindow;
+use tauri::{Manager, WebviewWindow};
 
 // Subset of libmpv C ABI constants (mpv/client.h, API v2).
 const MPV_FORMAT_STRING: c_int = 1;
@@ -184,7 +184,17 @@ mod win_host {
     const HWND_TOP: Hwnd = 0 as Hwnd;
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
+    const SWP_NOZORDER: u32 = 0x0004;
     const BLACK_BRUSH: i32 = 4;
+    const GWLP_HWNDPARENT: i32 = -8;
+    const SW_HIDE: i32 = 0;
+    const SW_SHOWNOACTIVATE: i32 = 4;
+
+    #[repr(C)]
+    pub struct Point {
+        pub x: i32,
+        pub y: i32,
+    }
 
     #[repr(C)]
     struct WndClassW {
@@ -228,6 +238,10 @@ mod win_host {
             flags: u32,
         ) -> i32;
         fn DestroyWindow(hwnd: Hwnd) -> i32;
+        fn ClientToScreen(hwnd: Hwnd, pt: *mut Point) -> i32;
+        fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, new_long: isize) -> isize;
+        fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+        fn IsIconic(hwnd: Hwnd) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -309,6 +323,33 @@ mod win_host {
             }
         }
     }
+
+    pub fn set_owner(overlay: Hwnd, owner: Hwnd) {
+        unsafe {
+            SetWindowLongPtrW(overlay, GWLP_HWNDPARENT, owner as isize);
+        }
+    }
+
+    pub fn sync_overlay(owner: Hwnd, overlay: Hwnd, x: i32, y: i32, w: i32, h: i32, visible: bool) {
+        unsafe {
+            if !visible || IsIconic(owner) != 0 || w <= 1 || h <= 1 {
+                ShowWindow(overlay, SW_HIDE);
+                return;
+            }
+            let mut pt = Point { x, y };
+            ClientToScreen(owner, &mut pt);
+            SetWindowPos(
+                overlay,
+                HWND_TOP,
+                pt.x,
+                pt.y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS,
+            );
+            ShowWindow(overlay, SW_SHOWNOACTIVATE);
+        }
+    }
 }
 
 struct SeekTiming {
@@ -322,7 +363,13 @@ struct MpvInstance {
     ctx: *mut c_void,
     loaded_dll: String,
     #[cfg(windows)]
+    parent_hwnd: win_host::Hwnd,
+    #[cfg(windows)]
     child_hwnd: win_host::Hwnd,
+    #[cfg(windows)]
+    overlay_hwnd: Option<win_host::Hwnd>,
+    bounds: (i32, i32, i32, i32),
+    overlay_visible: bool,
     timing: Arc<Mutex<SeekTiming>>,
 }
 
@@ -443,6 +490,18 @@ impl MpvState {
             }
         }
     }
+
+    pub fn sync_overlay_now(&self) {
+        #[cfg(windows)]
+        if let Ok(guard) = self.0.lock() {
+            if let Some(inst) = guard.as_ref() {
+                if let Some(ov) = inst.overlay_hwnd {
+                    let (x, y, w, h) = inst.bounds;
+                    win_host::sync_overlay(inst.parent_hwnd, ov, x, y, w, h, inst.overlay_visible);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -500,11 +559,25 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
             seek_count: 0,
         }));
 
+        let overlay_hwnd = window
+            .app_handle()
+            .get_webview_window("overlay")
+            .and_then(|ov| ov.hwnd().ok())
+            .map(|h| {
+                let ptr = h.0 as win_host::Hwnd;
+                win_host::set_owner(ptr, parent_hwnd);
+                ptr
+            });
+
         let inst = MpvInstance {
             api: api.clone(),
             ctx,
             loaded_dll: loaded_dll.clone(),
+            parent_hwnd,
             child_hwnd,
+            overlay_hwnd,
+            bounds: (0, 0, 1, 1),
+            overlay_visible: false,
             timing: timing.clone(),
         };
 
@@ -590,24 +663,41 @@ pub fn mpv_set_bounds(
     dpr: f64,
     state: tauri::State<'_, MpvState>,
 ) -> Result<(), String> {
-    let guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
-    let Some(inst) = guard.as_ref() else {
+    let mut guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
+    let Some(inst) = guard.as_mut() else {
         return Ok(());
     };
     #[cfg(windows)]
     {
         let scale = if dpr.is_finite() && dpr > 0.0 { dpr } else { 1.0 };
-        win_host::set_bounds(
-            inst.child_hwnd,
-            (x * scale).round() as i32,
-            (y * scale).round() as i32,
-            (width * scale).round() as i32,
-            (height * scale).round() as i32,
-        );
+        let px = (x * scale).round() as i32;
+        let py = (y * scale).round() as i32;
+        let pw = (width * scale).round() as i32;
+        let ph = (height * scale).round() as i32;
+        inst.bounds = (px, py, pw, ph);
+        win_host::set_bounds(inst.child_hwnd, px, py, pw, ph);
+        if let Some(ov) = inst.overlay_hwnd {
+            win_host::sync_overlay(inst.parent_hwnd, ov, px, py, pw, ph, inst.overlay_visible);
+        }
     }
     #[cfg(not(windows))]
     {
         let _ = (inst, x, y, width, height, dpr);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn mpv_set_overlay_visible(visible: bool, state: tauri::State<'_, MpvState>) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
+    let Some(inst) = guard.as_mut() else {
+        return Ok(());
+    };
+    inst.overlay_visible = visible;
+    #[cfg(windows)]
+    if let Some(ov) = inst.overlay_hwnd {
+        let (x, y, w, h) = inst.bounds;
+        win_host::sync_overlay(inst.parent_hwnd, ov, x, y, w, h, visible);
     }
     Ok(())
 }

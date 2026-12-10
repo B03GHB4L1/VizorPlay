@@ -9,6 +9,7 @@ fn main() {
             "window_fullscreen",
             "mpv_init",
             "mpv_set_bounds",
+            "mpv_set_overlay_visible",
             "mpv_load",
             "mpv_seek",
             "mpv_step",

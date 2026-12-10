@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>VizorPlay Annotate Overlay</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      user-select: none;
+    }
+    svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .draggable {
+      cursor: grab;
+    }
+    .draggable:active {
+      cursor: grabbing;
+    }
+  </style>
+</head>
+<body>
+  <svg id="canvas" viewBox="0 0 1000 562" preserveAspectRatio="none">
+    <defs>
+      <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#c8f135" />
+      </marker>
+    </defs>
+
+    <!-- Status pill in top-left -->
+    <rect x="18" y="16" width="375" height="32" rx="6" fill="rgba(13,15,12,0.78)" stroke="#c8f135" stroke-width="1.5" />
+    <text x="32" y="37" fill="#c8f135" font-size="14" font-family="Segoe UI, sans-serif" font-weight="700">
+      Annotate Overlay Live · Drag the ring or arrow tip
+    </text>
+
+    <!-- Passing lane arrow -->
+    <line id="pass-line" x1="500" y1="281" x2="260" y2="380" stroke="#c8f135" stroke-width="4" stroke-dasharray="12 8" marker-end="url(#arrow)" />
+
+    <!-- Draggable player ring -->
+    <g id="ring-group" class="draggable">
+      <ellipse id="ring-outer" cx="500" cy="281" rx="68" ry="30" fill="rgba(200,241,53,0.16)" stroke="#c8f135" stroke-width="3.5" />
+      <circle id="ring-dot" cx="500" cy="281" r="6" fill="#c8f135" />
+    </g>
+
+    <!-- Draggable arrow target handle -->
+    <circle id="tip-handle" class="draggable" cx="260" cy="380" r="14" fill="rgba(28,153,56,0.35)" stroke="#c8f135" stroke-width="2.5" />
+  </svg>
+
+  <script>
+    const svg = document.getElementById("canvas");
+    const ringOuter = document.getElementById("ring-outer");
+    const ringDot = document.getElementById("ring-dot");
+    const ringGroup = document.getElementById("ring-group");
+    const passLine = document.getElementById("pass-line");
+    const tipHandle = document.getElementById("tip-handle");
+
+    let ring = { x: 500, y: 281 };
+    let tip = { x: 260, y: 380 };
+    let drag = null;
+
+    const toSvg = (e) => {
+      const r = svg.getBoundingClientRect();
+      return {
+        x: Math.max(20, Math.min(980, ((e.clientX - r.left) / r.width) * 1000)),
+        y: Math.max(20, Math.min(542, ((e.clientY - r.top) / r.height) * 562)),
+      };
+    };
+
+    const render = () => {
+      ringOuter.setAttribute("cx", ring.x);
+      ringOuter.setAttribute("cy", ring.y);
+      ringDot.setAttribute("cx", ring.x);
+      ringDot.setAttribute("cy", ring.y);
+      passLine.setAttribute("x1", ring.x);
+      passLine.setAttribute("y1", ring.y);
+      passLine.setAttribute("x2", tip.x);
+      passLine.setAttribute("y2", tip.y);
+      tipHandle.setAttribute("cx", tip.x);
+      tipHandle.setAttribute("cy", tip.y);
+    };
+
+    ringGroup.addEventListener("pointerdown", (e) => {
+      drag = "ring";
+      ringGroup.setPointerCapture(e.pointerId);
+    });
+    tipHandle.addEventListener("pointerdown", (e) => {
+      drag = "tip";
+      tipHandle.setPointerCapture(e.pointerId);
+    });
+    window.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const pt = toSvg(e);
+      if (drag === "ring") ring = pt;
+      else tip = pt;
+      render();
+    });
+    window.addEventListener("pointerup", () => { drag = null; });
+  </script>
+</body>
+</html>

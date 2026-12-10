@@ -177,9 +177,17 @@ scrubber.addEventListener("change", async () => {
   await seekTo(Number(scrubber.value));
 });
 
-btnOverlay.addEventListener("click", () => {
-  overlaySvg.hidden = !overlaySvg.hidden;
-  btnOverlay.classList.toggle("active", !overlaySvg.hidden);
+let overlayOn = false;
+btnOverlay.addEventListener("click", async () => {
+  overlayOn = !overlayOn;
+  btnOverlay.classList.toggle("active", overlayOn);
+  try {
+    await invoke("mpv_set_overlay_visible", { visible: overlayOn });
+    syncBounds();
+    log(`Annotate overlay ${overlayOn ? "ON (drag the green ring on top of the video)" : "OFF"}`);
+  } catch (e) {
+    log(`Overlay error: ${e}`);
+  }
 });
 
 btnSidebar.addEventListener("click", () => {
