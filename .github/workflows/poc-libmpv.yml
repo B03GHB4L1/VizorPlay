@@ -141,8 +141,21 @@ jobs:
           chmod u+w "$APP/Contents/Frameworks/libmpv.2.dylib"
           install_name_tool -id "@loader_path/libmpv.2.dylib" "$APP/Contents/Frameworks/libmpv.2.dylib"
           dylibbundler -b -of -x "$APP/Contents/Frameworks/libmpv.2.dylib" -d "$APP/Contents/Frameworks" -p "@loader_path"
-          # dylibbundler rewrites /usr/lib/swift to @loader_path; restore /usr/lib/swift so Swift system libs resolve.
-          install_name_tool -add_rpath "/usr/lib/swift" "$APP/Contents/Frameworks/libmpv.2.dylib" || true
+          # dylibbundler turns both Xcode swift and /usr/lib/swift into duplicate @loader_path/ LC_RPATH entries,
+          # which modern macOS dyld rejects. Deduplicate LC_RPATHs across every bundled dylib and restore /usr/lib/swift.
+          python3 - "$APP/Contents/Frameworks" << 'PY'
+          import glob, os, re, subprocess, sys
+          for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.dylib"))):
+              out = subprocess.check_output(["otool", "-l", path], text=True)
+              rpaths = re.findall(r"cmd LC_RPATH\n\s+cmdsize \d+\n\s+path (.*?) \(offset", out)
+              seen = set()
+              for rp in rpaths:
+                  if rp in seen:
+                      subprocess.run(["install_name_tool", "-delete_rpath", rp, path], check=True)
+                  else:
+                      seen.add(rp)
+          PY
+          install_name_tool -add_rpath "/usr/lib/swift" "$APP/Contents/Frameworks/libmpv.2.dylib" 2>/dev/null || true
           # Re-sign every modified dylib on Apple Silicon (install_name_tool invalidates ad-hoc signatures).
           for f in "$APP"/Contents/Frameworks/*.dylib; do
             codesign --force --sign - "$f"
