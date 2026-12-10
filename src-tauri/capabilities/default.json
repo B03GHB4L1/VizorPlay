@@ -10,6 +10,7 @@
     "allow-mpv-init",
     "allow-mpv-set-bounds",
     "allow-mpv-set-overlay-visible",
+    "allow-mpv-forward-key",
     "allow-mpv-load",
     "allow-mpv-seek",
     "allow-mpv-step",

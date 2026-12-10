@@ -260,13 +260,32 @@ btnStress.addEventListener("click", async () => {
   }
 });
 
+const handleShortcut = (code, key) => {
+  if (!loaded) return false;
+  if (code === "Space") { btnPlay.click(); return true; }
+  if (code === "ArrowLeft") { seekTo(currentTime - 5); return true; }
+  if (code === "ArrowRight") { seekTo(currentTime + 5); return true; }
+  if (key === ",") { btnStepBack.click(); return true; }
+  if (key === ".") { btnStepFwd.click(); return true; }
+  return false;
+};
+
+// Keep Space / arrows from re-triggering focused buttons or scrolling the page.
 window.addEventListener("keydown", (e) => {
-  if (!loaded) return;
-  if (e.code === "Space") { e.preventDefault(); btnPlay.click(); }
-  else if (e.code === "ArrowLeft") { e.preventDefault(); seekTo(currentTime - 5); }
-  else if (e.code === "ArrowRight") { e.preventDefault(); seekTo(currentTime + 5); }
-  else if (e.key === ",") { e.preventDefault(); btnStepBack.click(); }
-  else if (e.key === ".") { e.preventDefault(); btnStepFwd.click(); }
+  const tag = (e.target?.tagName || "").toUpperCase();
+  if (tag === "INPUT" && e.target.type !== "range" && e.target.type !== "checkbox") return;
+  if (tag === "TEXTAREA") return;
+  if (handleShortcut(e.code, e.key)) {
+    e.preventDefault();
+    if (document.activeElement && document.activeElement !== document.body) {
+      document.activeElement.blur();
+    }
+  }
+}, true);
+
+window.__TAURI__?.event?.listen("poc-key", (event) => {
+  const { code, key } = event.payload || {};
+  handleShortcut(code, key);
 });
 
 init();

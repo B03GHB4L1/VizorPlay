@@ -586,6 +586,7 @@ pub fn run() {
             mpv_poc::mpv_init,
             mpv_poc::mpv_set_bounds,
             mpv_poc::mpv_set_overlay_visible,
+            mpv_poc::mpv_forward_key,
             mpv_poc::mpv_load,
             mpv_poc::mpv_seek,
             mpv_poc::mpv_step,

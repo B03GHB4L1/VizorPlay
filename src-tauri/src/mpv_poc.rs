@@ -671,6 +671,13 @@ pub fn mpv_set_bounds(
 }
 
 #[tauri::command]
+pub fn mpv_forward_key(app: tauri::AppHandle, code: String, key: String) -> Result<(), String> {
+    use tauri::Emitter;
+    app.emit_to("main", "poc-key", serde_json::json!({ "code": code, "key": key }))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn mpv_set_overlay_visible(visible: bool, state: tauri::State<'_, MpvState>) -> Result<String, String> {
     let mut guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
     let Some(inst) = guard.as_mut() else {

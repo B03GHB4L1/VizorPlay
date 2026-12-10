@@ -10,6 +10,7 @@ fn main() {
             "mpv_init",
             "mpv_set_bounds",
             "mpv_set_overlay_visible",
+            "mpv_forward_key",
             "mpv_load",
             "mpv_seek",
             "mpv_step",
