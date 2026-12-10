@@ -210,6 +210,7 @@ btnGrab.addEventListener("click", async () => {
   try {
     const res = await invoke("mpv_grab_frame");
     framePreview.src = res.data_url;
+    framePreview.hidden = false;
     grabMsEl.textContent = `${Math.round(res.elapsed_ms)} ms (${Math.round(res.bytes / 1024)} KB)`;
     log(`Grabbed frame in ${res.elapsed_ms.toFixed(1)} ms (${Math.round(res.bytes / 1024)} KB)`);
   } catch (e) {

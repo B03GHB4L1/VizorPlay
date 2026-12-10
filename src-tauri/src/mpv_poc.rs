@@ -338,6 +338,7 @@ struct SeekTiming {
 }
 
 struct MpvInstance {
+    app: tauri::AppHandle,
     api: Arc<MpvApi>,
     ctx: *mut c_void,
     loaded_dll: String,
@@ -345,7 +346,6 @@ struct MpvInstance {
     parent_hwnd: win_host::Hwnd,
     #[cfg(windows)]
     child_hwnd: win_host::Hwnd,
-    overlay_win: Option<WebviewWindow>,
     bounds: (i32, i32, i32, i32),
     overlay_visible: bool,
     timing: Arc<Mutex<SeekTiming>>,
@@ -450,7 +450,7 @@ impl MpvInstance {
     }
     fn sync_overlay(&self) -> String {
         #[cfg(windows)]
-        if let Some(ov) = self.overlay_win.as_ref() {
+        if let Some(ov) = self.app.get_webview_window("overlay") {
             let (x, y, w, h) = self.bounds;
             if !self.overlay_visible || win_host::is_minimized(self.parent_hwnd) || w <= 1 || h <= 1 {
                 let _ = ov.hide();
@@ -554,15 +554,13 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
             seek_count: 0,
         }));
 
-        let overlay_win = window.app_handle().get_webview_window("overlay");
-
         let inst = MpvInstance {
+            app: window.app_handle().clone(),
             api: api.clone(),
             ctx,
             loaded_dll: loaded_dll.clone(),
             parent_hwnd,
             child_hwnd,
-            overlay_win,
             bounds: (0, 0, 1, 1),
             overlay_visible: false,
             timing: timing.clone(),
