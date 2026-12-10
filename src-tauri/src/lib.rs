@@ -625,6 +625,7 @@ pub fn run() {
                     tauri::WebviewUrl::App("mpv-overlay.html".into()),
                 )
                 .title("VizorPlay Annotate Overlay")
+                .parent(&window)?
                 .decorations(false)
                 .transparent(true)
                 .shadow(false)
