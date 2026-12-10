@@ -551,7 +551,19 @@ class SharedApiTests(unittest.TestCase):
                                       payload={"url": f"http://127.0.0.1:8613{opened['file']['url']}"})
         self.assertEqual(status, 200)
         self.assertTrue(Path(result["file"]["path"]).samefile(video_path))
-        self.assertTrue(self.server.playback.is_unsafe(video_path))
+        if self.server.playback.platform.startswith("win"):
+            self.assertFalse(self.server.playback.is_unsafe(video_path))
+            self.assertTrue(result["changed"])
+            self.assertEqual(result["action"], "reload")
+            self.assertEqual(result["file"]["playback"], "direct")
+            # Asking again immediately is throttled so a broken file cannot reload in a loop.
+            _, second = self.request("/api/files/convert", method="POST",
+                                     payload={"url": f"http://127.0.0.1:8613{result['file']['url']}"})
+            self.assertFalse(second["changed"])
+            self.assertEqual(second["action"], "wait")
+        else:
+            self.assertTrue(self.server.playback.is_unsafe(video_path))
+            self.assertEqual(result["action"], "convert")
         self.assertIn("changed", result)
         with self.assertRaises(HTTPError) as refused:
             self.request("/api/files/convert", method="POST", payload={"url": "/api/media/" + "0" * 32})

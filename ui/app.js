@@ -763,22 +763,27 @@ matchVideo.addEventListener("loadedmetadata", () => {
   pendingSeek = null;
   syncPlaybackUi();
 });
-// A file the player was given directly but froze or stalled on: the engine converts it (HLS) from now on.
+// A file that froze or stalled in the player: on Windows the engine reloads the original at the same spot;
+// on Mac/Linux it converts it (HLS) from now on.
 const progress = showProgress(matchVideo, matchFrame);
 watchStalls(matchVideo, async (url) => {
   const at = matchVideo.currentTime;
-  progress.say("Converting this video", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
+  progress.say("Refreshing playback", "The video stalled in the player, so VizorPlay is recovering it.");
   try {
-    const { file, changed } = await apiRequest("/api/files/convert", { method: "POST", body: JSON.stringify({ url }) });
-    if (!changed) { // already in the safest form: nothing more to try, so keep waiting for it
+    const { file, changed, action } = await apiRequest("/api/files/convert", { method: "POST", body: JSON.stringify({ url }) });
+    if (!changed) { // already in the safest form or recently reloaded: keep waiting
       progress.clear();
-      showToast("This video is slow to respond. It is already being converted, so give it a moment.");
+      showToast(file.playback === "hls"
+        ? "This video is slow to respond. It is already being converted, so give it a moment."
+        : "This video is slow to respond. Give it a moment or seek again.");
       return;
     }
-    if (file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
+    if (action !== "reload" && file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
     pendingSeek = at;
     showSelectedVideo(file, false);
-    showToast("This video froze in the player, so it is now converted in a safer way.");
+    showToast(action === "reload"
+      ? "The player stalled, so the video was reloaded at the same spot."
+      : "This video froze in the player, so it is now converted in a safer way.");
     progress.clear();
   } catch (error) { progress.clear(); showToast(error.message); }
 });

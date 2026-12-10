@@ -3213,16 +3213,22 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                                {"job": job} if job else {"error": "Unknown preparation"})
                 return
             if path == "/api/files/convert":
-                # The player froze or stalled on a video: from now on it plays in the safest form (HLS pieces of a
-                # converted picture). Answers {changed: false} when it already was, so the page keeps waiting.
+                # The player froze or stalled on a video: on macOS/Linux it switches to the safest form (HLS pieces of a
+                # converted picture); on Windows it reloads the original at the same spot without blacklisting it.
                 found = re.fullmatch(r"/api/(?:media|hls)/([0-9a-f]{32})(?:/.*)?", urlparse(str(body.get("url") or "")).path)  # the player reports its absolute address
                 selected = self.media_files.get(found.group(1)) if found else None
                 if selected is None or not selected.is_file():
                     raise ValueError("That video is no longer available. Open it again.")
-                changed = self.server.playback.escalate(selected)  # type: ignore[attr-defined]
+                playback = self.server.playback  # type: ignore[attr-defined]
+                if playback.platform.startswith("win"):
+                    changed = playback.should_reload(selected)
+                    action = "reload" if changed else "wait"
+                else:
+                    changed = playback.escalate(selected)
+                    action = "convert" if changed else "wait"
                 token = uuid.uuid4().hex
                 self.media_files[token] = selected
-                self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected), "changed": changed})
+                self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected), "changed": changed, "action": action})
                 return
             if path == "/api/files/reopen":
                 match = self.store.get(str(body.get("match_id") or "").strip())

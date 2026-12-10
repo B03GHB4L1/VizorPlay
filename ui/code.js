@@ -575,21 +575,22 @@ const loadSource = async (key) => {
   await new Promise((resolve) => video.addEventListener("loadedmetadata", resolve, { once: true }));
 };
 
-// A file the player was given directly but froze or stalled on: the engine converts it (HLS) from now on.
+// A file that froze or stalled in the player: on Windows the engine reloads the original at the same spot;
+// on Mac/Linux it converts it (HLS) from now on.
 const progress = showProgress(video, video.parentElement, () => !liveMode);
 watchStalls(video, async (url) => {
   if (liveMode) return;
   const at = video.currentTime;
   const wasPlaying = !video.paused;
-  progress.say("Converting this video", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
+  progress.say("Refreshing playback", "The video stalled in the player, so VizorPlay is recovering it.");
   try {
-    const { file, changed } = await projectRequest("/api/files/convert", { url });
-    if (!changed) { // already in the safest form: nothing more to try, so keep waiting for it
+    const { file, changed, action } = await projectRequest("/api/files/convert", { url });
+    if (!changed) { // already in the safest form or recently reloaded: keep waiting
       progress.clear();
-      status.textContent = "Still preparing video…";
+      status.textContent = file.playback === "hls" ? "Still preparing video…" : "Video is slow to respond…";
       return;
     }
-    if (file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
+    if (action !== "reload" && file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
     video.src = file.url;
     await new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -597,13 +598,13 @@ watchStalls(video, async (url) => {
         video.removeEventListener("error", onError);
       };
       const onLoad = () => { cleanup(); resolve(); };
-      const onError = () => { cleanup(); reject(new Error("Could not load the converted video.")); };
+      const onError = () => { cleanup(); reject(new Error(action === "reload" ? "Could not reload the video." : "Could not load the converted video.")); };
       video.addEventListener("loadedmetadata", onLoad, { once: true });
       video.addEventListener("error", onError, { once: true });
     });
     if (Number.isFinite(at) && at > 0) video.currentTime = Math.min(video.duration || at, at);
     if (wasPlaying) video.play().catch(() => {});
-    status.textContent = "Converted for smooth playback";
+    status.textContent = action === "reload" ? "Reloaded video at the same spot" : "Converted for smooth playback";
     progress.clear();
   } catch (error) {
     progress.clear();
