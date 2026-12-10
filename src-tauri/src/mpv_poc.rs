@@ -46,6 +46,49 @@ type FnMpvWaitEvent = unsafe extern "C" fn(*mut c_void, c_double) -> *mut MpvEve
 type FnMpvFree = unsafe extern "C" fn(*mut c_void);
 type FnMpvErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
 
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct VizorMpvRenderFns {
+    create: *const c_void,
+    set_update_callback: *const c_void,
+    render: *const c_void,
+    free_ctx: *const c_void,
+}
+
+#[cfg(target_os = "macos")]
+mod mac_host {
+    use super::VizorMpvRenderFns;
+    use std::ffi::c_void;
+
+    extern "C" {
+        pub fn vizor_macos_create_mpv_view(
+            ns_window: *mut c_void,
+            mpv_ctx: *mut c_void,
+            fns: *const VizorMpvRenderFns,
+        ) -> *mut c_void;
+        pub fn vizor_macos_set_bounds(
+            ns_window: *mut c_void,
+            ns_view: *mut c_void,
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+        );
+        pub fn vizor_macos_client_to_screen(
+            ns_window: *mut c_void,
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+            out_x: *mut f64,
+            out_y: *mut f64,
+        );
+        pub fn vizor_macos_is_minimized(ns_window: *mut c_void) -> i32;
+        pub fn vizor_macos_destroy_mpv_view(ns_view: *mut c_void);
+    }
+}
+
 struct MpvApi {
     _lib: Library,
     mpv_create: FnMpvCreate,
@@ -60,6 +103,8 @@ struct MpvApi {
     mpv_wait_event: FnMpvWaitEvent,
     mpv_free: FnMpvFree,
     mpv_error_string: FnMpvErrorString,
+    #[cfg(target_os = "macos")]
+    render_fns: VizorMpvRenderFns,
 }
 
 unsafe impl Send for MpvApi {}
@@ -96,6 +141,13 @@ impl MpvApi {
                         let mpv_wait_event: FnMpvWaitEvent = std::mem::transmute(get(b"mpv_wait_event\0")?);
                         let mpv_free: FnMpvFree = std::mem::transmute(get(b"mpv_free\0")?);
                         let mpv_error_string: FnMpvErrorString = std::mem::transmute(get(b"mpv_error_string\0")?);
+                        #[cfg(target_os = "macos")]
+                        let render_fns = VizorMpvRenderFns {
+                            create: get(b"mpv_render_context_create\0")?,
+                            set_update_callback: get(b"mpv_render_context_set_update_callback\0")?,
+                            render: get(b"mpv_render_context_render\0")?,
+                            free_ctx: get(b"mpv_render_context_free\0")?,
+                        };
                         MpvApi {
                             _lib: lib,
                             mpv_create,
@@ -110,6 +162,8 @@ impl MpvApi {
                             mpv_wait_event,
                             mpv_free,
                             mpv_error_string,
+                            #[cfg(target_os = "macos")]
+                            render_fns,
                         }
                     };
                     return Ok((Arc::new(api), candidate.to_string_lossy().to_string()));
@@ -346,7 +400,12 @@ struct MpvInstance {
     parent_hwnd: win_host::Hwnd,
     #[cfg(windows)]
     child_hwnd: win_host::Hwnd,
+    #[cfg(target_os = "macos")]
+    ns_window: *mut c_void,
+    #[cfg(target_os = "macos")]
+    ns_view: *mut c_void,
     bounds: (i32, i32, i32, i32),
+    bounds_logical: (f64, f64, f64, f64),
     overlay_visible: bool,
     timing: Arc<Mutex<SeekTiming>>,
 }
@@ -467,6 +526,28 @@ impl MpvInstance {
                 sh_res.is_ok()
             );
         }
+        #[cfg(target_os = "macos")]
+        if let Some(ov) = self.app.get_webview_window("overlay") {
+            let (x, y, w, h) = self.bounds_logical;
+            let mini = unsafe { mac_host::vizor_macos_is_minimized(self.ns_window) != 0 };
+            if !self.overlay_visible || mini || w <= 1.0 || h <= 1.0 {
+                let _ = ov.hide();
+                return format!("hidden (visible={}, bounds={w:.0}x{h:.0})", self.overlay_visible);
+            }
+            let (mut sx, mut sy) = (0.0, 0.0);
+            unsafe {
+                mac_host::vizor_macos_client_to_screen(self.ns_window, x, y, w, h, &mut sx, &mut sy);
+            }
+            let p_res = ov.set_position(tauri::LogicalPosition::new(sx, sy));
+            let s_res = ov.set_size(tauri::LogicalSize::new(w, h));
+            let sh_res = ov.show();
+            return format!(
+                "shown at ({sx:.0},{sy:.0}) {w:.0}x{h:.0} [pos={:?}, size={:?}, show={:?}]",
+                p_res.is_ok(),
+                s_res.is_ok(),
+                sh_res.is_ok()
+            );
+        }
         "no overlay window".to_string()
     }
 }
@@ -481,6 +562,10 @@ impl MpvState {
     pub fn shutdown(&self) {
         if let Ok(mut guard) = self.0.lock() {
             if let Some(inst) = guard.take() {
+                #[cfg(target_os = "macos")]
+                unsafe {
+                    mac_host::vizor_macos_destroy_mpv_view(inst.ns_view);
+                }
                 unsafe {
                     (inst.api.mpv_terminate_destroy)(inst.ctx);
                 }
@@ -531,10 +616,97 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
         return Ok(existing.loaded_dll.clone());
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = window;
-        return Err("macOS/Linux native host wiring is Step 3 of the PoC (Windows is active now).".to_string());
+        return Err("Linux native host wiring is not part of this PoC.".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let (api, loaded_dll) = MpvApi::load()?;
+        let ns_window = window.ns_window().map_err(|e| format!("window.ns_window failed: {e}"))?;
+        let ctx = unsafe { (api.mpv_create)() };
+        if ctx.is_null() {
+            return Err("mpv_create returned null".to_string());
+        }
+
+        let timing = Arc::new(Mutex::new(SeekTiming {
+            started: None,
+            last_ms: None,
+            seek_count: 0,
+        }));
+
+        let mut inst = MpvInstance {
+            app: window.app_handle().clone(),
+            api: api.clone(),
+            ctx,
+            loaded_dll: loaded_dll.clone(),
+            ns_window,
+            ns_view: ptr::null_mut(),
+            bounds: (0, 0, 1, 1),
+            bounds_logical: (0.0, 0.0, 1.0, 1.0),
+            overlay_visible: false,
+            timing: timing.clone(),
+        };
+
+        for (k, v) in [
+            ("vo", "libmpv"),
+            ("hwdec", "videotoolbox"),
+            ("keep-open", "yes"),
+            ("osc", "no"),
+            ("osd-level", "0"),
+            ("input-default-bindings", "no"),
+            ("input-vo-keyboard", "no"),
+            ("hr-seek", "yes"),
+            ("hr-seek-framedrop", "yes"),
+            ("video-sync", "audio"),
+        ] {
+            if let Err(e) = inst.set_opt_str(k, v) {
+                unsafe { (api.mpv_terminate_destroy)(ctx) };
+                return Err(e);
+            }
+        }
+
+        let rc = unsafe { (api.mpv_initialize)(ctx) };
+        if rc < 0 {
+            unsafe { (api.mpv_terminate_destroy)(ctx) };
+            return Err(format!("mpv_initialize failed: {}", api.err_text(rc)));
+        }
+
+        let ns_view = unsafe { mac_host::vizor_macos_create_mpv_view(ns_window, ctx, &api.render_fns) };
+        if ns_view.is_null() {
+            unsafe { (api.mpv_terminate_destroy)(ctx) };
+            return Err("vizor_macos_create_mpv_view returned null".to_string());
+        }
+        inst.ns_view = ns_view;
+
+        let ev_api = api.clone();
+        let ev_ctx = ctx as usize;
+        let ev_timing = timing.clone();
+        thread::spawn(move || loop {
+            let ev_ptr = unsafe { (ev_api.mpv_wait_event)(ev_ctx as *mut c_void, 0.1) };
+            if ev_ptr.is_null() {
+                break;
+            }
+            let event_id = unsafe { (*ev_ptr).event_id };
+            match event_id {
+                MPV_EVENT_SHUTDOWN => break,
+                MPV_EVENT_PLAYBACK_RESTART => {
+                    if let Ok(mut t) = ev_timing.lock() {
+                        if let Some(started) = t.started.take() {
+                            t.last_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+                            t.seek_count += 1;
+                        }
+                    }
+                }
+                MPV_EVENT_NONE | MPV_EVENT_SEEK => {}
+                _ => {}
+            }
+        });
+
+        *guard = Some(inst);
+        return Ok(loaded_dll);
     }
 
     #[cfg(windows)]
@@ -562,6 +734,7 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
             parent_hwnd,
             child_hwnd,
             bounds: (0, 0, 1, 1),
+            bounds_logical: (0.0, 0.0, 1.0, 1.0),
             overlay_visible: false,
             timing: timing.clone(),
         };
@@ -663,7 +836,16 @@ pub fn mpv_set_bounds(
         win_host::set_bounds(inst.child_hwnd, px, py, pw, ph);
         inst.sync_overlay();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = dpr;
+        inst.bounds_logical = (x, y, width, height);
+        unsafe {
+            mac_host::vizor_macos_set_bounds(inst.ns_window, inst.ns_view, x, y, width, height);
+        }
+        let _ = inst.sync_overlay();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (inst, x, y, width, height, dpr);
     }

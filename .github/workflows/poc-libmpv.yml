@@ -80,3 +80,94 @@ jobs:
           name: VizorPlay-libmpv-PoC-windows
           path: dist-poc/
           retention-days: 14
+
+  macos-poc:
+    name: macOS Apple Silicon libmpv PoC
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install mpv and dylibbundler
+        run: |
+          brew install mpv dylibbundler
+
+      - name: Ensure placeholder backend resource folder
+        run: |
+          mkdir -p src-tauri/resources/backend
+          echo "poc" > src-tauri/resources/backend/.keep
+
+      - name: Build Tauri PoC binary (VIZORPLAY_MPV_POC=1)
+        working-directory: src-tauri
+        env:
+          VIZORPLAY_MPV_POC: "1"
+        run: |
+          cargo build --release --features tauri/custom-protocol
+
+      - name: Bundle self-contained .app with libmpv.2.dylib
+        run: |
+          APP="dist-poc-mac/VizorPlay-libmpv-PoC.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
+          cp src-tauri/target/release/vizorplay "$APP/Contents/MacOS/VizorPlay-libmpv-PoC"
+          chmod +x "$APP/Contents/MacOS/VizorPlay-libmpv-PoC"
+          cp src-tauri/icons/icon.icns "$APP/Contents/Resources/icon.icns" || true
+          cat > "$APP/Contents/Info.plist" << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>VizorPlay libmpv PoC</string>
+            <key>CFBundleDisplayName</key><string>VizorPlay libmpv PoC</string>
+            <key>CFBundleIdentifier</key><string>com.b4l1.vizorplay.mpvpoc</string>
+            <key>CFBundleVersion</key><string>1.0.6-poc</string>
+            <key>CFBundleShortVersionString</key><string>1.0.6</string>
+            <key>CFBundleExecutable</key><string>VizorPlay-libmpv-PoC</string>
+            <key>CFBundleIconFile</key><string>icon.icns</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          LIBMPV="$(brew --prefix mpv)/lib/libmpv.2.dylib"
+          cp -L "$LIBMPV" "$APP/Contents/Frameworks/libmpv.2.dylib"
+          chmod u+w "$APP/Contents/Frameworks/libmpv.2.dylib"
+          install_name_tool -id "@loader_path/libmpv.2.dylib" "$APP/Contents/Frameworks/libmpv.2.dylib"
+          dylibbundler -b -of -x "$APP/Contents/Frameworks/libmpv.2.dylib" -d "$APP/Contents/Frameworks" -p "@loader_path"
+          codesign --force --deep --sign - "$APP"
+
+          APP_MB=$(du -sm "$APP" | awk '{print $1}')
+          FW_MB=$(du -sm "$APP/Contents/Frameworks" | awk '{print $1}')
+          ditto -c -k --keepParent "$APP" "dist-poc-mac/VizorPlay-libmpv-PoC-macos-arm64.zip"
+          ZIP_MB=$(du -sm "dist-poc-mac/VizorPlay-libmpv-PoC-macos-arm64.zip" | awk '{print $1}')
+          rm -rf "$APP"
+
+          cat > "dist-poc-mac/README.txt" << EOF
+          VizorPlay libmpv Proof of Concept (macOS Apple Silicon)
+          =======================================================
+          1. Unzip VizorPlay-libmpv-PoC-macos-arm64.zip.
+          2. Because this test build is unsigned, run in Terminal once:
+             xattr -cr VizorPlay-libmpv-PoC.app
+          3. Double-click VizorPlay-libmpv-PoC.app.
+          4. Test your 6 GB MKV, TS, and HEVC files + 20-Jump Stress Test + Grab Frame + Annotate Overlay.
+
+          Measured sizes (Homebrew kitchen-sink mpv; trimmed LGPL build will be smaller):
+          - Total .app:        ${APP_MB} MB
+          - Frameworks/ (mpv): ${FW_MB} MB
+          - Compressed .zip:   ${ZIP_MB} MB
+          EOF
+          cat "dist-poc-mac/README.txt"
+
+      - name: Upload macOS PoC artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VizorPlay-libmpv-PoC-macos-arm64
+          path: dist-poc-mac/
+          retention-days: 14

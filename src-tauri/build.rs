@@ -1,4 +1,15 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/macos_mpv_view.m");
+        cc::Build::new()
+            .file("src/macos_mpv_view.m")
+            .flag("-fobjc-arc")
+            .flag("-Wno-deprecated-declarations")
+            .compile("vizor_macos_mpv_view");
+        println!("cargo:rustc-link-lib=framework=Cocoa");
+        println!("cargo:rustc-link-lib=framework=OpenGL");
+        println!("cargo:rustc-link-lib=framework=QuartzCore");
+    }
     // Listing the app's own commands makes Tauri check them against the
     // capabilities; capabilities/engine-pages.json grants them to the pages
     // the engine serves. Without this the pages' calls are refused by the ACL.
