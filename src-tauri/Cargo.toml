@@ -14,7 +14,7 @@ tauri-build = { version = "2", features = [] }
 cc = "1"
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["macos-private-api"] }
 # Signed in-app updates (Windows); see src/lib.rs install_update.
 tauri-plugin-updater = "2"
 tauri-plugin-dialog = "2"
