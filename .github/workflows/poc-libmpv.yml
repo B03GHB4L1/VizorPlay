@@ -141,7 +141,15 @@ jobs:
           chmod u+w "$APP/Contents/Frameworks/libmpv.2.dylib"
           install_name_tool -id "@loader_path/libmpv.2.dylib" "$APP/Contents/Frameworks/libmpv.2.dylib"
           dylibbundler -b -of -x "$APP/Contents/Frameworks/libmpv.2.dylib" -d "$APP/Contents/Frameworks" -p "@loader_path"
+          # dylibbundler rewrites /usr/lib/swift to @loader_path; restore /usr/lib/swift so Swift system libs resolve.
+          install_name_tool -add_rpath "/usr/lib/swift" "$APP/Contents/Frameworks/libmpv.2.dylib" || true
+          # Re-sign every modified dylib on Apple Silicon (install_name_tool invalidates ad-hoc signatures).
+          for f in "$APP"/Contents/Frameworks/*.dylib; do
+            codesign --force --sign - "$f"
+          done
           codesign --force --deep --sign - "$APP"
+          # Prove libmpv.2.dylib actually dlopens cleanly inside the bundle before uploading.
+          python3 -c "import ctypes; lib = ctypes.CDLL('$APP/Contents/Frameworks/libmpv.2.dylib'); print('dlopen OK:', lib.mpv_client_api_version())"
 
           APP_MB=$(du -sm "$APP" | awk '{print $1}')
           FW_MB=$(du -sm "$APP/Contents/Frameworks" | awk '{print $1}')
