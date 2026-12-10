@@ -181,7 +181,7 @@ mod win_host {
     const WS_CLIPSIBLINGS: u32 = 0x04000000;
     const WS_DISABLED: u32 = 0x08000000;
 
-    const HWND_BOTTOM: Hwnd = 1 as Hwnd;
+    const HWND_TOP: Hwnd = 0 as Hwnd;
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
     const BLACK_BRUSH: i32 = 4;
@@ -283,7 +283,7 @@ mod win_host {
             if hwnd.is_null() {
                 return Err("CreateWindowExW failed for mpv child window".to_string());
             }
-            SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 1, 1, SWP_NOACTIVATE);
+            SetWindowPos(hwnd, HWND_TOP, 0, 0, 1, 1, SWP_NOACTIVATE);
             Ok(hwnd)
         }
     }
@@ -292,7 +292,7 @@ mod win_host {
         unsafe {
             SetWindowPos(
                 hwnd,
-                HWND_BOTTOM,
+                HWND_TOP,
                 x,
                 y,
                 w.max(1),

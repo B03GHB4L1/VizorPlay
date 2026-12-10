@@ -614,9 +614,8 @@ pub fn run() {
                     .ok_or_else(|| std::io::Error::other("main window configuration is missing"))?;
                 config.title = "VizorPlay — libmpv PoC".to_string();
                 config.url = tauri::WebviewUrl::App("mpv-poc.html".into());
-                config.transparent = true;
+                config.transparent = false;
                 let window = WebviewWindowBuilder::from_config(app.handle(), &config)?
-                    .transparent(true)
                     .visible(true)
                     .build()?;
                 let _ = window.set_focus();
