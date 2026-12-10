@@ -184,11 +184,8 @@ mod win_host {
     const HWND_TOP: Hwnd = 0 as Hwnd;
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
-    const SWP_NOZORDER: u32 = 0x0004;
     const BLACK_BRUSH: i32 = 4;
     const GWLP_HWNDPARENT: i32 = -8;
-    const SW_HIDE: i32 = 0;
-    const SW_SHOWNOACTIVATE: i32 = 4;
 
     #[repr(C)]
     pub struct Point {
@@ -240,7 +237,6 @@ mod win_host {
         fn DestroyWindow(hwnd: Hwnd) -> i32;
         fn ClientToScreen(hwnd: Hwnd, pt: *mut Point) -> i32;
         fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, new_long: isize) -> isize;
-        fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
         fn IsIconic(hwnd: Hwnd) -> i32;
     }
 
@@ -330,25 +326,16 @@ mod win_host {
         }
     }
 
-    pub fn sync_overlay(owner: Hwnd, overlay: Hwnd, x: i32, y: i32, w: i32, h: i32, visible: bool) {
+    pub fn client_to_screen(owner: Hwnd, x: i32, y: i32) -> (i32, i32) {
         unsafe {
-            if !visible || IsIconic(owner) != 0 || w <= 1 || h <= 1 {
-                ShowWindow(overlay, SW_HIDE);
-                return;
-            }
             let mut pt = Point { x, y };
             ClientToScreen(owner, &mut pt);
-            SetWindowPos(
-                overlay,
-                HWND_TOP,
-                pt.x,
-                pt.y,
-                w,
-                h,
-                SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS,
-            );
-            ShowWindow(overlay, SW_SHOWNOACTIVATE);
+            (pt.x, pt.y)
         }
+    }
+
+    pub fn is_minimized(owner: Hwnd) -> bool {
+        unsafe { IsIconic(owner) != 0 }
     }
 }
 
@@ -366,8 +353,7 @@ struct MpvInstance {
     parent_hwnd: win_host::Hwnd,
     #[cfg(windows)]
     child_hwnd: win_host::Hwnd,
-    #[cfg(windows)]
-    overlay_hwnd: Option<win_host::Hwnd>,
+    overlay_win: Option<WebviewWindow>,
     bounds: (i32, i32, i32, i32),
     overlay_visible: bool,
     timing: Arc<Mutex<SeekTiming>>,
@@ -470,6 +456,20 @@ impl MpvInstance {
         unsafe { (self.api.mpv_free)(ptr as *mut c_void) };
         s
     }
+    fn sync_overlay(&self) {
+        #[cfg(windows)]
+        if let Some(ov) = self.overlay_win.as_ref() {
+            let (x, y, w, h) = self.bounds;
+            if !self.overlay_visible || win_host::is_minimized(self.parent_hwnd) || w <= 1 || h <= 1 {
+                let _ = ov.hide();
+                return;
+            }
+            let (sx, sy) = win_host::client_to_screen(self.parent_hwnd, x, y);
+            let _ = ov.set_position(tauri::PhysicalPosition::new(sx, sy));
+            let _ = ov.set_size(tauri::PhysicalSize::new(w as u32, h as u32));
+            let _ = ov.show();
+        }
+    }
 }
 
 pub struct MpvState(Mutex<Option<MpvInstance>>);
@@ -492,13 +492,9 @@ impl MpvState {
     }
 
     pub fn sync_overlay_now(&self) {
-        #[cfg(windows)]
         if let Ok(guard) = self.0.lock() {
             if let Some(inst) = guard.as_ref() {
-                if let Some(ov) = inst.overlay_hwnd {
-                    let (x, y, w, h) = inst.bounds;
-                    win_host::sync_overlay(inst.parent_hwnd, ov, x, y, w, h, inst.overlay_visible);
-                }
+                inst.sync_overlay();
             }
         }
     }
@@ -559,15 +555,12 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
             seek_count: 0,
         }));
 
-        let overlay_hwnd = window
-            .app_handle()
-            .get_webview_window("overlay")
-            .and_then(|ov| ov.hwnd().ok())
-            .map(|h| {
-                let ptr = h.0 as win_host::Hwnd;
-                win_host::set_owner(ptr, parent_hwnd);
-                ptr
-            });
+        let overlay_win = window.app_handle().get_webview_window("overlay");
+        if let Some(ov) = overlay_win.as_ref() {
+            if let Ok(h) = ov.hwnd() {
+                win_host::set_owner(h.0 as win_host::Hwnd, parent_hwnd);
+            }
+        }
 
         let inst = MpvInstance {
             api: api.clone(),
@@ -575,7 +568,7 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
             loaded_dll: loaded_dll.clone(),
             parent_hwnd,
             child_hwnd,
-            overlay_hwnd,
+            overlay_win,
             bounds: (0, 0, 1, 1),
             overlay_visible: false,
             timing: timing.clone(),
@@ -676,9 +669,7 @@ pub fn mpv_set_bounds(
         let ph = (height * scale).round() as i32;
         inst.bounds = (px, py, pw, ph);
         win_host::set_bounds(inst.child_hwnd, px, py, pw, ph);
-        if let Some(ov) = inst.overlay_hwnd {
-            win_host::sync_overlay(inst.parent_hwnd, ov, px, py, pw, ph, inst.overlay_visible);
-        }
+        inst.sync_overlay();
     }
     #[cfg(not(windows))]
     {
@@ -694,11 +685,7 @@ pub fn mpv_set_overlay_visible(visible: bool, state: tauri::State<'_, MpvState>)
         return Ok(());
     };
     inst.overlay_visible = visible;
-    #[cfg(windows)]
-    if let Some(ov) = inst.overlay_hwnd {
-        let (x, y, w, h) = inst.bounds;
-        win_host::sync_overlay(inst.parent_hwnd, ov, x, y, w, h, visible);
-    }
+    inst.sync_overlay();
     Ok(())
 }
 
