@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import re
@@ -25,10 +26,17 @@ from typing import Optional
 
 SOFTWARE = "libx264"
 NVENC = "h264_nvenc"
+QSV = "h264_qsv"
+AMF = "h264_amf"
+VIDEOTOOLBOX = "h264_videotoolbox"
+VAAPI = "h264_vaapi"
+VAAPI_DEVICE = "/dev/dri/renderD128"
 SETTINGS = ("auto", "software")
 CQ_OFFSET = 7  # NVENC CQ = x264 CRF + 7 (measured; see the plan)
 RETRY_AFTER = 300  # seconds before a failed probe is tried again (the card may have been busy)
 _cache: dict[str, dict] = {}
+_live_cache: dict[tuple[str, str], dict] = {}
+_ddagrab_cache: dict[str, dict] = {}
 _lock = threading.Lock()
 
 
@@ -275,7 +283,100 @@ def video_args(encoder: str, ffmpeg: str, crf: int, preset: str) -> tuple[list[s
 
 
 def label(encoder: str) -> str:
-    return "graphics card (NVIDIA NVENC)" if encoder == NVENC else "software (x264)"
+    return {
+        NVENC: "graphics card (NVIDIA NVENC)",
+        QSV: "graphics card (Intel Quick Sync)",
+        AMF: "graphics card (AMD AMF)",
+        VIDEOTOOLBOX: "graphics card (Apple VideoToolbox)",
+        VAAPI: "graphics card (VA-API)",
+    }.get(encoder, "software (x264)")
+
+
+def live_label(encoder: str) -> str:
+    """Short phrase for the live recording bar: graphics card or processor."""
+    return "processor" if encoder == SOFTWARE else "graphics card"
+
+
+def live_candidates(platform: str | None = None) -> list[str]:
+    """Hardware H.264 encoders to try for live recording, in preference order for this OS."""
+    target = sys.platform if platform is None else platform
+    if target.startswith("win"):
+        return [NVENC, QSV, AMF]
+    if target == "darwin":
+        return [VIDEOTOOLBOX]
+    return [VAAPI, NVENC]
+
+
+def live_video_args(encoder: str, segment_seconds: int = 2, capture: bool = True) -> list[str]:
+    """Video encoder flags for live 2-second fMP4 HLS recording (docs/LIVE_HARDWARE_ENCODING.md)."""
+    keyframes = ["-force_key_frames", f"expr:gte(t,n_forced*{segment_seconds})"]
+    if encoder == NVENC:
+        return ["-c:v", NVENC, "-preset", "p4", "-tune", "ll", "-rc", "vbr", "-cq", "30", "-b:v", "0",
+                "-forced-idr", "1", *keyframes]
+    if encoder == QSV:
+        return ["-c:v", QSV, "-preset", "veryfast", "-global_quality", "26", "-forced-idr", "1", *keyframes]
+    if encoder == AMF:
+        return ["-c:v", AMF, "-quality", "speed", "-rc", "cqp", "-qp_i", "24", "-qp_p", "24", *keyframes]
+    if encoder == VIDEOTOOLBOX:
+        return ["-c:v", VIDEOTOOLBOX, "-realtime", "1", "-q:v", "65", *keyframes]
+    if encoder == VAAPI:
+        return ["-c:v", VAAPI, "-qp", "25", *keyframes]
+    if capture:
+        return ["-c:v", SOFTWARE, "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23", *keyframes]
+    return ["-c:v", SOFTWARE, "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", *keyframes]
+
+
+def _probe_live_encoder(ffmpeg: str, encoder: str) -> bool:
+    base = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin"]
+    source = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=0.4"]
+    if encoder == VAAPI:
+        if not os.path.exists(VAAPI_DEVICE):
+            return False
+        cmd = base + ["-vaapi_device", VAAPI_DEVICE, *source, "-vf", "format=nv12,hwupload",
+                      *live_video_args(encoder), "-f", "null", "-"]
+    else:
+        cmd = base + [*source, "-pix_fmt", "nv12" if encoder in (NVENC, QSV, AMF) else "yuv420p",
+                      *live_video_args(encoder), "-f", "null", "-"]
+    return _quiet(cmd, timeout=20)
+
+
+def probe_live(ffmpeg: str, setting: str = "auto", platform: str | None = None) -> str:
+    """First working hardware H.264 encoder for live recording, or libx264 (cached per binary)."""
+    forced = (os.environ.get("VIZORPLAY_VIDEO_ENCODER") or "").strip().lower()
+    if forced == "software" or setting == "software":
+        return SOFTWARE
+    target = sys.platform if platform is None else platform
+    key = (os.path.abspath(ffmpeg), target)
+    with _lock:
+        cached = _live_cache.get(key)
+        if cached and (cached["encoder"] != SOFTWARE or time.monotonic() - cached["checked"] < RETRY_AFTER):
+            return cached["encoder"]
+    chosen = SOFTWARE
+    for candidate in live_candidates(target):
+        if _probe_live_encoder(ffmpeg, candidate):
+            chosen = candidate
+            break
+    with _lock:
+        _live_cache[key] = {"encoder": chosen, "checked": time.monotonic()}
+    return chosen
+
+
+def probe_ddagrab(ffmpeg: str, platform: str | None = None) -> bool:
+    """True on Windows when GPU desktop duplication (ddagrab) actually captures a frame."""
+    target = sys.platform if platform is None else platform
+    if not target.startswith("win") or not has_filter(ffmpeg, "ddagrab"):
+        return False
+    key = os.path.abspath(ffmpeg)
+    with _lock:
+        cached = _ddagrab_cache.get(key)
+        if cached and (cached["ok"] or time.monotonic() - cached["checked"] < RETRY_AFTER):
+            return cached["ok"]
+    ok = _quiet([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi",
+                 "-i", "ddagrab=framerate=30:draw_mouse=1", "-frames:v", "1",
+                 "-vf", "hwdownload,format=bgra", "-f", "null", "-"], timeout=10)
+    with _lock:
+        _ddagrab_cache[key] = {"ok": ok, "checked": time.monotonic()}
+    return ok
 
 
 def workers(encoder: str) -> int:

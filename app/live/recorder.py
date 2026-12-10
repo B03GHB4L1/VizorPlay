@@ -27,6 +27,10 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from . import devices
+try:
+    from .. import video_encoder
+except ImportError:  # pragma: no cover - when app/ is on sys.path directly
+    import video_encoder  # type: ignore[no-redef]
 
 SEGMENT_SECONDS = 2
 URL_SCHEMES = {"rtmp", "rtmps", "srt", "rtsp", "rtsps", "http", "https"}
@@ -127,37 +131,39 @@ def describe(source: dict[str, Any]) -> str:
     return f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else "")
 
 
-def input_args(source: dict[str, Any]) -> list[str]:
+def input_args(source: dict[str, Any], use_ddagrab: bool = False, encoder: str = video_encoder.SOFTWARE) -> list[str]:
     wait = str(15_000_000)  # microseconds without data before a drop counts as one
+    prefix = ["-vaapi_device", video_encoder.VAAPI_DEVICE] if encoder == video_encoder.VAAPI else []
     if source["kind"] in CAPTURE_KINDS:
-        return devices.input_args(source)[0]
+        return [*prefix, *devices.input_args(source, use_ddagrab=use_ddagrab)[0]]
     if source["kind"] == "listen":
         if source["protocol"] == "rtmp":
-            return ["-listen", "1", "-i", f"rtmp://127.0.0.1:{source['port']}/live/vizorplay"]
-        return ["-i", f"srt://127.0.0.1:{source['port']}?mode=listener"]
+            return [*prefix, "-listen", "1", "-i", f"rtmp://127.0.0.1:{source['port']}/live/vizorplay"]
+        return [*prefix, "-i", f"srt://127.0.0.1:{source['port']}?mode=listener"]
     url = source["url"]
     scheme = urlsplit(url).scheme.lower()
     if scheme.startswith("rtmp"):
-        return ["-rw_timeout", wait, "-i", url]
+        return [*prefix, "-rw_timeout", wait, "-i", url]
     if scheme.startswith("rtsp"):
-        return ["-rtsp_transport", "tcp", "-timeout", wait, "-i", url]
+        return [*prefix, "-rtsp_transport", "tcp", "-timeout", wait, "-i", url]
     if scheme.startswith("http"):
-        return ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", wait, "-i", url]
-    return ["-i", url]
+        return [*prefix, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", wait, "-i", url]
+    return [*prefix, "-i", url]
 
 
-def output_args(transcode: bool, source: dict[str, Any] | None = None) -> list[str]:
+def output_args(transcode: bool, source: dict[str, Any] | None = None,
+                encoder: str = video_encoder.SOFTWARE, use_ddagrab: bool = False) -> list[str]:
     """Segments in the part's own folder (FFmpeg runs there). H.264 is kept as it is;
     anything else is encoded to H.264 so the page can play it while it records. A camera
     or screen is always encoded, tuned to keep up in real time."""
     capture = bool(source and source["kind"] in CAPTURE_KINDS)
-    audio = devices.input_args(source)[1] if capture else "0:a:0?"
+    audio = devices.input_args(source, use_ddagrab=use_ddagrab)[1] if capture else "0:a:0?"
     if capture:
-        video = [*devices.video_filter(source), "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
-                 "-crf", "23", "-force_key_frames", f"expr:gte(t,n_forced*{SEGMENT_SECONDS})"]
+        video = [*devices.video_filter(source, use_ddagrab=use_ddagrab, encoder=encoder),
+                 *video_encoder.live_video_args(encoder, SEGMENT_SECONDS, capture=True)]
     elif transcode:
-        video = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-                 "-force_key_frames", f"expr:gte(t,n_forced*{SEGMENT_SECONDS})"]
+        vaapi_vf = ["-vf", "format=nv12,hwupload"] if encoder == video_encoder.VAAPI else []
+        video = [*vaapi_vf, *video_encoder.live_video_args(encoder, SEGMENT_SECONDS, capture=False)]
     else:
         video = ["-c:v", "copy"]
     return ["-map", "0:v:0", "-map", audio, *video, "-c:a", "aac", "-b:a", "128k",
@@ -280,6 +286,13 @@ class Recording:
         self.state = "waiting" if source["kind"] == "listen" else "connecting"
         self.error = ""
         self.transcode = source["kind"] in CAPTURE_KINDS  # a camera or screen is always encoded
+        self.encoder = video_encoder.probe_live(ffmpeg) if self.transcode else video_encoder.SOFTWARE
+        self.use_ddagrab = bool(
+            source["kind"] == "screen"
+            and source.get("system") == "windows"
+            and self.encoder != video_encoder.SOFTWARE
+            and video_encoder.probe_ddagrab(ffmpeg)
+        )
         self.video_codec = ""
         self.gaps: list[dict[str, float]] = []
         self.started = time.time()
@@ -326,6 +339,8 @@ class Recording:
         free = free_bytes(self.folder)
         return {"state": self.state, "error": self.error, "recorded_seconds": round(recorded, 3),
                 "segments": len(found), "gaps": list(self.gaps), "transcode": self.transcode,
+                "encoder": self.encoder if self.transcode else "copy",
+                "encoder_label": video_encoder.live_label(self.encoder) if self.transcode else "",
                 "video_codec": self.video_codec, "free_bytes": free, "low_disk": free < LOW_DISK,
                 "source": describe(self.source), "push_address": push_address(self.source), "kind": self.source["kind"]}
 
@@ -354,6 +369,7 @@ class Recording:
                 if outcome == "transcode" and not self._stop.is_set():
                     shutil.rmtree(part, ignore_errors=True)
                     self.transcode = True
+                    self.encoder = video_encoder.probe_live(self.ffmpeg)
                     self._save_meta()
                     continue
                 if not read_playlist(part):
@@ -361,6 +377,13 @@ class Recording:
                 if self._stop.is_set() or self.state == "failed":
                     break
                 recorded = self._recorded()
+                if self.transcode and self.encoder != video_encoder.SOFTWARE:
+                    # Hardware encoder or GPU screen grab failed (session limit, driver reset, etc.):
+                    # fall back to x264/gdigrab cleanly.
+                    self.encoder = video_encoder.SOFTWARE
+                    self.use_ddagrab = False
+                    if not recorded and not listening and not self.gaps:
+                        continue
                 if not recorded and not listening and not self.gaps:
                     self.state = "failed"
                     self.error = (_explain_device(last_lines, self.source) if self.source["kind"] in CAPTURE_KINDS
@@ -386,8 +409,10 @@ class Recording:
             self._save_meta()
 
     def _record_part(self, part: Path) -> tuple[str, list[str]]:
+        active_encoder = self.encoder if self.transcode else video_encoder.SOFTWARE
         command = [self.ffmpeg, "-hide_banner", "-nostats", "-loglevel", "info",
-                   *input_args(self.source), *output_args(self.transcode, self.source)]
+                   *input_args(self.source, use_ddagrab=self.use_ddagrab, encoder=active_encoder),
+                   *output_args(self.transcode, self.source, encoder=active_encoder, use_ddagrab=self.use_ddagrab)]
         with self._lock:  # stop() takes the same lock, so it either sees this FFmpeg or prevents it
             if self._stop.is_set():
                 return "ended", []
@@ -565,11 +590,23 @@ def cut(ffmpeg: str, folder: Path, start: float, end: float, output: str,
         lines += [f"#EXTINF:{item['duration']:.6f},", item["file"]]
     playlist.write_text("\n".join(lines + ["#EXT-X-ENDLIST", ""]), encoding="utf-8")
     try:
-        _ffmpeg(run, [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-allowed_extensions", "ALL",
-                      "-i", playlist.name, "-ss", f"{start - chosen[0]['start']:.3f}", "-t", f"{end - start:.3f}",
-                      "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                      "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
-                      "-f", "mp4", str(output)], cwd=part)
+        enc = video_encoder.resolve("auto", ffmpeg)
+        _, v_args = video_encoder.video_args(enc, ffmpeg, 20, "veryfast")
+        try:
+            _ffmpeg(run, [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-allowed_extensions", "ALL",
+                          "-i", playlist.name, "-ss", f"{start - chosen[0]['start']:.3f}", "-t", f"{end - start:.3f}",
+                          "-map", "0:v:0", "-map", "0:a:0?", *v_args,
+                          *(["-pix_fmt", "yuv420p"] if enc == video_encoder.SOFTWARE else []),
+                          "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+                          "-f", "mp4", str(output)], cwd=part)
+        except ValueError:
+            if enc == video_encoder.SOFTWARE:
+                raise
+            _ffmpeg(run, [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-allowed_extensions", "ALL",
+                          "-i", playlist.name, "-ss", f"{start - chosen[0]['start']:.3f}", "-t", f"{end - start:.3f}",
+                          "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                          "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+                          "-f", "mp4", str(output)], cwd=part)
     finally:
         playlist.unlink(missing_ok=True)
     return round(start, 3), round(end, 3)
