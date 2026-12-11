@@ -82,8 +82,18 @@ jobs:
           retention-days: 14
 
   macos-poc:
-    name: macOS Apple Silicon libmpv PoC
-    runs-on: macos-latest
+    name: macOS ${{ matrix.label }} libmpv PoC
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+            label: Apple Silicon
+          - runner: macos-15-intel
+            arch: x64
+            label: Intel
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -166,16 +176,17 @@ jobs:
 
           APP_MB=$(du -sm "$APP" | awk '{print $1}')
           FW_MB=$(du -sm "$APP/Contents/Frameworks" | awk '{print $1}')
-          ditto -c -k --keepParent "$APP" "dist-poc-mac/VizorPlay-libmpv-PoC-macos-arm64.zip"
-          ZIP_MB=$(du -sm "dist-poc-mac/VizorPlay-libmpv-PoC-macos-arm64.zip" | awk '{print $1}')
+          ZIP_NAME="VizorPlay-libmpv-PoC-macos-${{ matrix.arch }}.zip"
+          ditto -c -k --keepParent "$APP" "dist-poc-mac/$ZIP_NAME"
+          ZIP_MB=$(du -sm "dist-poc-mac/$ZIP_NAME" | awk '{print $1}')
           rm -rf "$APP"
 
           cat > "dist-poc-mac/README.txt" << EOF
-          VizorPlay libmpv Proof of Concept (macOS Apple Silicon)
+          VizorPlay libmpv Proof of Concept (macOS ${{ matrix.label }})
           =======================================================
-          1. Unzip VizorPlay-libmpv-PoC-macos-arm64.zip.
+          1. Unzip ${ZIP_NAME}.
           2. Because this test build is unsigned, run in Terminal once:
-             xattr -cr VizorPlay-libmpv-PoC.app
+             xattr -cr ~/Downloads/VizorPlay-libmpv-PoC.app
           3. Double-click VizorPlay-libmpv-PoC.app.
           4. Test your 6 GB MKV, TS, and HEVC files + 20-Jump Stress Test + Grab Frame + Annotate Overlay.
 
@@ -189,6 +200,6 @@ jobs:
       - name: Upload macOS PoC artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VizorPlay-libmpv-PoC-macos-arm64
+          name: VizorPlay-libmpv-PoC-macos-${{ matrix.arch }}
           path: dist-poc-mac/
           retention-days: 14
