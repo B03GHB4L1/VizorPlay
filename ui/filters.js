@@ -1531,6 +1531,8 @@ document.querySelectorAll("[data-preset]").forEach((button) => {
     const current = collectOptions(true);
     applyOptions({
       ...presets[button.dataset.preset],
+      team_filter: current.team_filter,
+      player_filters: current.player_filters,
       timeline_corrections: current.timeline_corrections,
       output_dir: current.output_dir,
       output_format: current.output_format,
