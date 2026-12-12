@@ -1557,7 +1557,8 @@ field("save-snapshot").addEventListener("click", async () => {
     return;
   }
   try {
-    snapshotLibrary = (await apiRequest("/api/snapshots", { method: "POST", body: JSON.stringify({ name, options: collectOptions(true) }) })).snapshots;
+    const { player_filters: _ignoredPlayers, ...snapshotOptions } = collectOptions(true);
+    snapshotLibrary = (await apiRequest("/api/snapshots", { method: "POST", body: JSON.stringify({ name, options: snapshotOptions }) })).snapshots;
     renderSnapshots();
     snapshotSelect.value = name;
     snapshotSelect.dispatchEvent(new Event("change"));
@@ -1575,7 +1576,9 @@ field("load-snapshot").addEventListener("click", () => {
   const name = snapshotSelect.value;
   const snapshot = getSnapshots()[name];
   if (!snapshot) return;
-  applyOptions(snapshot);
+  const currentPlayers = selectedValues('input[name="player"]');
+  const { player_filters: _ignoredPlayers, ...rest } = snapshot;
+  applyOptions({ ...rest, player_filters: currentPlayers });
   // applyOptions resets the form, including this library selection.
   snapshotSelect.value = name;
   snapshotSelect.dispatchEvent(new Event("change"));

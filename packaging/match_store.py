@@ -299,7 +299,7 @@ class MatchStore:
             else:
                 if name not in library and len(library) >= 100:
                     raise ValueError("The snapshot library is full (100 snapshots).")
-                library[name] = options
+                library[name] = {key: value for key, value in options.items() if key != "player_filters"}
             atomic_json(self.data_dir / "filter-snapshots.json", library)
             return library
 
