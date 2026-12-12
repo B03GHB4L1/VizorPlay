@@ -1,0 +1,710 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VizorPlay 1.0 Annotate Guide</title>
+<style>
+@page { size: A4; margin: 16mm 15mm 18mm; }
+:root { --ink:#141412; --mut:#5d5d56; --acc:#2f8a2f; --lime:#c6f03a; --line:#d9d9d2; --bg:#f6f6f3; }
+* { box-sizing: border-box; }
+body { font: 10.5pt/1.5 "Segoe UI", Arial, sans-serif; color: var(--ink); margin: 0; }
+h1,h2,h3,h4 { font-family: "Cascadia Code", Consolas, "Segoe UI", monospace; letter-spacing: -.01em; line-height: 1.2; }
+h2 { font-size: 18pt; margin: 0 0 .4em; padding-bottom: .25em; border-bottom: 2px solid var(--ink); break-after: avoid; }
+h3 { font-size: 12pt; margin: 1.2em 0 .3em; break-after: avoid; }
+h4 { font-size: 10.5pt; margin: .9em 0 .2em; break-after: avoid; }
+p { margin: .5em 0; }
+ul,ol { margin: .4em 0 .6em; padding-left: 1.3em; }
+li { margin: .2em 0; }
+code, kbd { font-family: "Cascadia Code", Consolas, monospace; font-size: 9pt; background: var(--bg); border: 1px solid var(--line); border-radius: 3px; padding: 0 .3em; white-space: nowrap; }
+section { break-before: page; }
+.cover { height: 255mm; display: flex; flex-direction: column; justify-content: center; break-after: page; }
+.cover .brand { font: 700 40pt "Cascadia Code", Consolas, monospace; }
+.cover .brand span { color: var(--acc); }
+.cover h1 { font-size: 22pt; margin: .2em 0; font-weight: 500; }
+.cover p { color: var(--mut); max-width: 125mm; }
+.cover .bar { height: 8px; width: 60mm; background: var(--lime); margin: 12mm 0; }
+.toc ol { columns: 2; list-style: none; padding: 0; margin-top: .6em; }
+.toc li { padding: .25em 0; border-bottom: 1px dotted var(--line); break-inside: avoid; }
+figure { margin: .8em 0; break-inside: avoid; }
+figure img { width: 100%; display: block; border: 1px solid var(--line); border-radius: 4px; }
+figure.mid img { width: 70%; }
+figure.narrow img { width: 45%; }
+figure.side { float: right; width: 54mm; margin: .2em 0 .6em 6mm; }
+figure.side.slim { width: 44mm; }
+figure.tools { float: left; width: 14mm; margin: .2em 6mm .6em 0; }
+figcaption { font-size: 8.5pt; color: var(--mut); margin-top: .3em; line-height: 1.35; }
+.clear { clear: both; }
+.note { background: var(--bg); border-left: 4px solid var(--lime); padding: .5em .8em; margin: .8em 0; break-inside: avoid; overflow: hidden; }
+.tip { background: #f1f8e9; border-left: 4px solid var(--acc); padding: .5em .8em; margin: .8em 0; break-inside: avoid; overflow: hidden; }
+.tip b:first-child, .note b:first-child, .warn b:first-child { font-family: "Cascadia Code", Consolas, monospace; font-size: 9.5pt; }
+.warn { background: #fdf3e7; border-left: 4px solid #d9822b; padding: .5em .8em; margin: .8em 0; break-inside: avoid; overflow: hidden; }
+table { border-collapse: collapse; width: 100%; margin: .6em 0; font-size: 9.5pt; }
+tr { break-inside: avoid; }
+th,td { border: 1px solid var(--line); padding: .3em .5em; text-align: left; vertical-align: top; }
+th { background: var(--bg); }
+.small { font-size: 9pt; color: var(--mut); }
+.steps { counter-reset: s; list-style: none; padding-left: 0; }
+.steps > li { counter-increment: s; position: relative; padding-left: 2em; margin: .45em 0; }
+.steps > li::before { content: counter(s); position: absolute; left: 0; top: .05em; width: 1.45em; height: 1.45em; border-radius: 50%; background: var(--ink); color: #fff; font: 700 8.5pt/1.45em "Cascadia Code", Consolas, monospace; text-align: center; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 6mm; align-items: start; }
+.two figure { margin: 0; }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div class="brand">Vizor<span>Play</span></div>
+  <div class="bar"></div>
+  <h1>Annotate guide</h1>
+  <p>Version 1.0. A complete, step-by-step guide to the Annotate tab: drawing on match video, following players, measuring on the pitch, freezing and moving players, tactics boards, animation, and exporting a finished video.</p>
+  <p>Read it front to back to learn the tab, or jump to the tool you need. Each tool has what it is for, how to use it, every setting it has, and tips for the best result.</p>
+  <p class="small">Screenshots come from a real match recording, so you can see how each tool looks on broadcast footage. Everything shown runs on your own computer.</p>
+</div>
+
+<div class="toc">
+  <h2>Contents</h2>
+  <ol>
+    <li>1. What Annotate does</li>
+    <li>2. Opening a clip and managing sessions</li>
+    <li>3. The screen at a glance</li>
+    <li>4. Your first annotated clip in five minutes</li>
+    <li>5. Selecting, changing and deleting drawings</li>
+    <li>6. Draw tools: arrow, line, freehand, shape, ring</li>
+    <li>7. Highlight tools: zone, spotlight, vignette, magnifier</li>
+    <li>8. Text</li>
+    <li>9. Following players</li>
+    <li>10. Tokens</li>
+    <li>11. Marking the pitch</li>
+    <li>12. Pitch tools: offside, measure, minimap</li>
+    <li>13. Freeze frames and moving players</li>
+    <li>14. Tactics boards</li>
+    <li>15. Pictures and title cards</li>
+    <li>16. Timing and animation</li>
+    <li>17. Working with several drawings</li>
+    <li>18. The timeline: parts and sequences</li>
+    <li>19. Screenshots and exporting</li>
+    <li>20. Keyboard shortcuts</li>
+    <li>21. Getting the best results</li>
+    <li>22. Troubleshooting</li>
+  </ol>
+  <h3>The idea in one line</h3>
+  <p>Pick a clip &rarr; mark what matters (players, spaces, distances) &rarr; decide when each drawing appears and how it moves &rarr; <b>Export video</b>. Your work saves itself as you go.</p>
+  <div class="note"><b>Your footage is safe.</b> Annotate never changes the original video. Drawings are kept in the project next to the clip, and the export is written as a new file. Nothing is uploaded.</div>
+</div>
+
+<section>
+<h2>1. What Annotate does</h2>
+<p>Annotate turns a match clip into a teaching video. You draw on top of the footage, and every drawing is tied to time: it appears at a chosen moment, can animate in and out, and can stick to a moving player. When you are done, VizorPlay renders the drawings into a new MP4 you can play anywhere.</p>
+<h3>What you can do</h3>
+<table>
+<tr><th style="width:30%">Goal</th><th>Tools to use</th></tr>
+<tr><td>Point at a run, pass or space</td><td>Arrow, Line, Freehand, Shape, Ring, Zone</td></tr>
+<tr><td>Make one player stand out</td><td>Spotlight, Vignette, Magnifier, Ring, Follow with a name tag</td></tr>
+<tr><td>Keep a drawing on a moving player</td><td>Follow, then draw on the player (rings, arrows, text and more stick to them)</td></tr>
+<tr><td>Show real distances and lines</td><td>Mark the pitch, then Measure, Offside, Minimap and drawings that lie flat on the grass</td></tr>
+<tr><td>Stop and explain</td><td>Freeze frame, Move player, Board from frame, Insert picture, title cards</td></tr>
+<tr><td>Explain speed and work rate</td><td>Follow a player on a marked pitch, then Speed on the pitch and Save chart</td></tr>
+<tr><td>Share the result</td><td>Save screenshot (one frame) or Export video (the whole clip or sequence)</td></tr>
+</table>
+<h3>Words used in this guide</h3>
+<table>
+<tr><th style="width:30%">Word</th><th>Meaning</th></tr>
+<tr><td>Session</td><td>One clip (or a sequence of clips) you are annotating, with all its drawings and settings.</td></tr>
+<tr><td>Drawing</td><td>Anything you add on top of the video: an arrow, a ring, text, a measure and so on.</td></tr>
+<tr><td>Playhead</td><td>The red line on the timeline. It marks the frame you are looking at.</td></tr>
+<tr><td>Followed player</td><td>A player the app tracks with a box from frame to frame, so drawings can stick to them.</td></tr>
+<tr><td>Freeze</td><td>A pause in the video where the picture holds still while drawings keep playing.</td></tr>
+<tr><td>Part</td><td>A piece of the video after you split it. Parts can be moved, trimmed, repeated or removed.</td></tr>
+<tr><td>Marked pitch</td><td>A frame where you told the app where the pitch lines are, so it can work in metres.</td></tr>
+</table>
+</section>
+
+<section>
+<h2>2. Opening a clip and managing sessions</h2>
+<h3>Start from Filter</h3>
+<ol class="steps">
+  <li>In <b>Filter</b>, find the moments you want and tick one or more clips.</li>
+  <li>Press <b>Annotate clip</b> (or <b>Annotate N clips</b> when several are ticked). VizorPlay cuts the clips and opens them in the Annotate tab.</li>
+  <li>With several clips, they are joined into one session in the order you ticked them. You can reorder them later on the timeline (section 18).</li>
+</ol>
+<h3>Start from a file on your computer</h3>
+<p>Open the <b>Annotate</b> tab without a clip and you see the sessions library. Press <b>Add a clip from this computer</b> and pick a video. VizorPlay copies it into the project, so the original file is never touched.</p>
+<figure><img src="img/annotate/01-sessions.png"><figcaption>The sessions library: every session in this project, with Open, Rename and Delete.</figcaption></figure>
+<h3>The sessions library</h3>
+<ul>
+  <li><b>Open</b> a session to keep working on it. Everything is exactly as you left it.</li>
+  <li><b>Rename</b> gives the session a name you will recognise. The export uses this name for the video file.</li>
+  <li><b>Delete</b> moves the session to the project's editor-trash folder instead of erasing it, so a mistake can still be recovered from disk.</li>
+  <li><b>All sessions</b> (top left of the editor) takes you back to this list at any time.</li>
+</ul>
+<div class="note"><b>Saving is automatic.</b> Every change is saved locally a fraction of a second after you make it. The status beside the title reads <i>Saved locally</i>, <i>Unsaved changes</i> while it writes, or <i>Save failed</i> if something went wrong. When you leave, the app waits for the last save to finish.</div>
+<div class="warn"><b>"This clip's video file has changed since it was annotated"</b> appears if the clip's video was replaced or edited outside VizorPlay. Your drawings are still there, but they may no longer line up with the picture. Check the key moments before exporting.</div>
+</section>
+
+<section>
+<h2>3. The screen at a glance</h2>
+<figure><img src="img/annotate/02-editor-overview.jpg"><figcaption>The Annotate editor with two followed players, name tags and a measure between them.</figcaption></figure>
+<table>
+<tr><th style="width:25%">Area</th><th>What it holds</th></tr>
+<tr><td>Header (top)</td><td><b>All sessions</b>, the session name and save status, a hint line that explains the current tool, then <b>Select</b>, <b>Undo</b>, <b>Redo</b>, <b>Animations</b>, <b>Delete</b>, the picture format (PNG or JPEG), <b>Save screenshot</b> and <b>Export video</b>.</td></tr>
+<tr><td>Tool bar (left)</td><td>All drawing tools in four groups: <b>Draw</b>, <b>Highlight</b>, <b>Pitch</b> and <b>Write</b>. The small letter beside each is its shortcut key.</td></tr>
+<tr><td>Video (middle)</td><td>The picture you draw on. Under it are the frame-step buttons, play/pause, a scrub bar and the time readout.</td></tr>
+<tr><td>Side panel (right)</td><td><b>Mark a player</b> and <b>Add at this frame</b> at the top. Below, the settings of whatever is selected, the <b>Animations</b> panel and <b>Timing and animation</b>.</td></tr>
+<tr><td>Timeline (bottom)</td><td>Rows for <b>Clips</b>, <b>Video</b> parts, <b>Inserts</b> (freezes, boards, pictures), <b>Drawings</b>, and one row per followed player.</td></tr>
+</table>
+<h3>Reading the time</h3>
+<p>The readout under the video shows <code>0:12.00 / 2:18.88 · frame 126/3297</code>: the time in the finished video, its total length, and the frame number. When the playhead is on a freeze, board or card, the readout says so.</p>
+</section>
+
+<section>
+<h2>4. Your first annotated clip in five minutes</h2>
+<figure class="side"><img src="img/annotate/05-empty-start.png"><figcaption>A new session tells you how to start.</figcaption></figure>
+<p>This short walk-through uses the most common tools. Every step is explained in more depth later.</p>
+<ol class="steps">
+  <li><b>Find the moment.</b> Play the clip and pause just before the action you want to show.</li>
+  <li><b>Follow the key player.</b> Press <kbd>P</kbd>, then drag a box around the player from head to boots. The app tracks them through the clip. Type their name in the side panel.</li>
+  <li><b>Ring them.</b> Press <kbd>R</kbd> and drag a ring around the player's feet. Because the player is followed, the ring moves with them.</li>
+  <li><b>Show the run.</b> Press <kbd>A</kbd> and drag an arrow from the player to where they run.</li>
+  <li><b>Pause to explain.</b> Press <b>Freeze frame</b> in the side panel. The picture holds for 2 seconds while your drawings stay on screen.</li>
+  <li><b>Add a word.</b> Press <kbd>T</kbd>, click on the video, type a short message and press <kbd>Enter</kbd>.</li>
+  <li><b>Animate it.</b> Select the arrow and press <b>Draw on</b> in the Animations panel, so it draws itself.</li>
+  <li><b>Export.</b> Press <b>Export video</b>. When it says <i>Video saved</i>, press <b>Open folder</b>.</li>
+</ol>
+<h3>Moving through the clip</h3>
+<p><kbd>Space</kbd> plays and pauses. <kbd>&larr;</kbd> and <kbd>&rarr;</kbd> step one frame; hold <kbd>Shift</kbd> to jump one second. Click or drag on the timeline ruler or the scrub bar to jump anywhere. Most drawing work is done paused: find the exact frame with the arrow keys, add the drawing, then play to check it.</p>
+<div class="clear"></div>
+<div class="note"><b>When does a drawing show?</b> A new drawing shows from the frame you drew it on until the end of the clip. Change this with its bar on the timeline or in <b>Timing and animation</b> (section 16).</div>
+</section>
+
+<section>
+<h2>5. Selecting, changing and deleting drawings</h2>
+<figure class="side slim"><img src="img/annotate/04-side-panel.png"><figcaption>The top of the side panel: player tools and things to add at this frame.</figcaption></figure>
+<h3>The Select tool</h3>
+<p>Press <kbd>V</kbd> or the <b>Select</b> button. Then:</p>
+<ul>
+  <li><b>Click</b> a drawing on the video, or its bar on the timeline, to select it. Its settings open in the side panel.</li>
+  <li><b>Drag</b> a selected drawing to move it. Drag its round handles to reshape it.</li>
+  <li><b>Double-click</b> text to edit the words.</li>
+  <li><b>Click empty video</b> to clear the selection, or press <kbd>Esc</kbd>.</li>
+</ul>
+<h3>Undo and redo</h3>
+<p><kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes the last change. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> or <kbd>Ctrl</kbd>+<kbd>Y</kbd> redoes it. The arrows in the header do the same.</p>
+<h3>Deleting</h3>
+<p>Select and press <kbd>Delete</kbd> or <kbd>Backspace</kbd>, or press the bin in the header. The same keys remove a selected freeze or video part.</p>
+<div class="warn"><b>Deleting a followed player</b> also deletes the drawings attached to them (rings, tags, measures that end on them). Undo brings them all back.</div>
+<h3>Settings shared by most drawings</h3>
+<div class="two" style="grid-template-columns:1fr 42mm">
+<table style="margin:0">
+<tr><th style="width:36%">Setting</th><th>What it does</th></tr>
+<tr><td>Line colour</td><td>Colour of the outline or stroke.</td></tr>
+<tr><td>Fill colour</td><td>Colour inside rings, zones and shapes.</td></tr>
+<tr><td>Fill style</td><td>Solid, Lines or Crossed lines (zones and shapes).</td></tr>
+<tr><td>Fill strength</td><td>How see-through the fill is. Lower lets the grass show through.</td></tr>
+<tr><td>Thickness</td><td>Line width, 1 to 20.</td></tr>
+<tr><td>Dashed</td><td>Draws the line in dashes. Good for a pass that has not happened yet.</td></tr>
+<tr><td>Flat on the pitch</td><td>Lays the drawing on the grass in perspective. Needs a marked pitch (section 11).</td></tr>
+</table>
+<figure><img src="img/annotate/08-inspector-arrow.png"><figcaption>Settings for an arrow.</figcaption></figure>
+</div>
+<p>A keyboard shortcut does nothing while you are typing in a field, so you can type freely into names and text.</p>
+</section>
+
+<section>
+<h2>6. Draw tools</h2>
+<figure class="tools"><img src="img/annotate/03-tools.png"></figure>
+<p>The <b>Draw</b> group holds the everyday tools. Pick one with its key or by clicking it, then drag on the video. After each drawing the tool stays active, so you can draw several in a row. Press <kbd>V</kbd> to go back to Select.</p>
+<figure style="overflow:hidden"><img src="img/annotate/06-draw-tools.jpg"><figcaption>Arrow (yellow), dashed line (white), ring, freehand (red) and text on a real clip.</figcaption></figure>
+
+<h3>Arrow <kbd>A</kbd></h3>
+<p>Drag from where the movement starts to where it ends. Use arrows for runs, passes and the direction of play. Default: yellow, thickness 5.</p>
+<ul>
+  <li>Start or end an arrow on a followed player and that end moves with them. Both ends can be on players, so an arrow can link two players for the whole clip.</li>
+  <li>The ends can attach anywhere on the body, not only the feet. Green link dots show where an end will snap (section 9).</li>
+</ul>
+<h3>Line <kbd>L</kbd></h3>
+<p>Drag a straight line. Default: white, thickness 4, dashed. Good for a defensive line, a passing lane or the line between two players. Turn on <b>Flat on the pitch</b> to make the line follow the perspective of the grass.</p>
+<h3>Freehand <kbd>F</kbd></h3>
+<p>Draw any path with the mouse, like a pen. Default: red, thickness 5. Use it for curved runs or to circle an area loosely. Draw slowly for a smoother line.</p>
+<h3>Ring <kbd>R</kbd></h3>
+<p>Drag an ellipse round a player's feet. Default: yellow, thickness 4. Rings are the clearest way to say "watch this player". Drawn on a followed player, the ring stays under them as they move. With <b>Flat on the pitch</b> the ring lies on the grass and the panel shows its size in metres (for example <i>2.0 m across</i>).</p>
+
+<h3>Shape <kbd>G</kbd></h3>
+<div class="two">
+<figure><img src="img/annotate/12-shape-menu.jpg"><figcaption>The small corner arrow on the Shape button opens the shape menu.</figcaption></figure>
+<figure><img src="img/annotate/13-shapes.jpg"><figcaption>A rectangle and an ellipse marking two spaces.</figcaption></figure>
+</div>
+<figure class="side slim"><img src="img/annotate/13b-shape-settings.png"><figcaption>Shape settings.</figcaption></figure>
+<p>Choose the shape from the menu on the Shape button: <b>Rectangle</b>, <b>Ellipse</b>, <b>Triangle</b>, <b>Diamond</b>, <b>Pentagon</b>, <b>Hexagon</b> or <b>Star</b>. Pressing <kbd>G</kbd> uses the shape you chose last.</p>
+<ul>
+  <li>Drag to size the shape. Hold <kbd>Shift</kbd> while dragging for equal sides (a square or a circle).</li>
+  <li>Turn it with the turn handle above it, or type an angle in <b>Turn °</b>.</li>
+  <li>Default fill is white at 15%, so the footage still shows through.</li>
+</ul>
+<div class="clear"></div>
+<div class="tip"><b>For the best result.</b> Keep to two or three colours across a whole video, for example yellow for your team, red for the opponent and white for neutral lines. Thick lines (5 to 8) read well on a phone; thin lines (2 to 3) suit a big screen.</div>
+</section>
+
+<section>
+<h2>7. Highlight tools</h2>
+<p>The <b>Highlight</b> group draws the eye to a space or a player by lighting it up or by dimming everything else.</p>
+<figure><img src="img/annotate/09-zone-spotlight.jpg"><figcaption>A zone marking a space between the lines, and a spotlight on a player.</figcaption></figure>
+<h3>Zone <kbd>Z</kbd></h3>
+<p>Marks an area of any shape.</p>
+<ol class="steps">
+  <li>Click each corner of the area in turn (3 to 40 corners).</li>
+  <li>Finish with <kbd>Enter</kbd>, a double-click, or by clicking the first corner again.</li>
+  <li>Press <kbd>Esc</kbd> to give up halfway.</li>
+</ol>
+<p>Default: blue fill at 25%. Change <b>Fill style</b> to <b>Lines</b> or <b>Crossed lines</b> for a hatched area that reads well even over a busy picture. With <b>Flat on the pitch</b> the corners stay fixed to the grass as the camera moves.</p>
+<h3>Spotlight <kbd>S</kbd></h3>
+<p>A cone of light on a player, like a stage light. Drag from the player's feet upwards. Drag the top handle to make the beam wider or narrower. Default: white at 30%. Draw it on a followed player and the light travels with them.</p>
+
+<h3>Vignette <kbd>I</kbd></h3>
+<div class="two">
+<figure><img src="img/annotate/10-vignette.jpg"><figcaption>A vignette darkens everything but the player.</figcaption></figure>
+<figure><img src="img/annotate/10b-vignette-settings.png" style="width:70%"><figcaption>Vignette settings.</figcaption></figure>
+</div>
+<p>Drag from the middle of the player outwards. Everything outside the shape is shaded.</p>
+<ul>
+  <li><b>Shade colour</b>: black by default. A dark team colour also works.</li>
+  <li><b>Darkness</b>: how strong the shade is (60% by default). 40 to 60% keeps the context visible.</li>
+  <li><b>Soft edge</b>: how gently the shade fades in (50% by default).</li>
+  <li><b>Shape</b>: <b>Oval</b> for one player, <b>Box</b> for a group or a strip of the pitch.</li>
+</ul>
+
+<h3>Magnifier <kbd>E</kbd></h3>
+<div class="two">
+<figure><img src="img/annotate/11-magnifier.jpg"><figcaption>A magnifier enlarges a detail in a round lens.</figcaption></figure>
+<figure><img src="img/annotate/11b-magnifier-settings.png" style="width:70%"><figcaption>Magnifier settings.</figcaption></figure>
+</div>
+<p>Drag a circle over the detail you want bigger, such as body shape before a pass or the position of a foot. Settings: <b>Rim colour</b>, <b>Rim thickness</b> and <b>Zoom</b> (1.2 to 6 times, 2 by default).</p>
+<div class="tip"><b>For the best result.</b> Use one highlight at a time. A vignette and a spotlight together usually look heavy. A magnifier at 2 to 3 times stays sharp on HD footage; higher zoom shows the video's pixels.</div>
+</section>
+
+<section>
+<h2>8. Text <kbd>T</kbd></h2>
+<figure class="side"><img src="img/annotate/14-text-settings.png"><figcaption>Text settings.</figcaption></figure>
+<ol class="steps">
+  <li>Press <kbd>T</kbd> and click where the text should go.</li>
+  <li>Type. <kbd>Shift</kbd>+<kbd>Enter</kbd> starts a new line.</li>
+  <li>Press <kbd>Enter</kbd> to finish, or <kbd>Esc</kbd> to cancel.</li>
+  <li>To change the words later, double-click the text.</li>
+</ol>
+<h3>Settings</h3>
+<ul>
+  <li><b>Font</b>: Clean, Humanist, Geometric, Condensed, Serif, Editorial or Technical.</li>
+  <li><b>Colour</b> and <b>Background</b>: white on a dark box by default. Choose <b>None</b> for text with no box.</li>
+  <li><b>Size</b>: 12 to 120 (40 by default).</li>
+  <li><b>Rotate</b>: &minus;180 to 180 degrees.</li>
+  <li><b>Curve</b>: bends the line into an arch or a sag, for example to follow the centre circle.</li>
+  <li><b>Bold</b>.</li>
+  <li><b>Flat on the pitch</b>: paints the words onto the grass in perspective (needs a marked pitch).</li>
+</ul>
+<p>Click on a followed player when placing text, and the text follows that player.</p>
+<div class="clear"></div>
+<div class="tip"><b>For the best result.</b> Keep text to five words or fewer on screen at once. Viewers read while the video plays, so put longer explanations on a freeze frame or a title card (section 15). Condensed and Technical suit labels; Editorial and Serif suit headings.</div>
+</section>
+
+<section>
+<h2>9. Following players</h2>
+<p>Following is the heart of Annotate. Once a player is followed, any drawing you put on them moves with them, the minimap can show them, and on a marked pitch the app can measure their speed and distance.</p>
+<h3>Follow a player <kbd>P</kbd></h3>
+<figure class="side"><img src="img/annotate/15-follow-selected.jpg"><figcaption>The dashed tracking box, with corner handles and the round foot handle.</figcaption></figure>
+<ol class="steps">
+  <li>Pause on a frame where the player is clear and not hidden by others.</li>
+  <li>Press <kbd>P</kbd> (or <b>Follow</b> in the side panel) and drag a box from the top of the head to the boots.</li>
+  <li>The app tracks the player forwards and backwards through the clip. A row for them appears at the bottom of the timeline.</li>
+  <li>Type the player's <b>Name</b> in the side panel.</li>
+</ol>
+<p>The tracking box is only a guide for you. It is never drawn into the exported video. To follow another player, press <b>Follow a new player</b>; to switch between followed players, use the <b>Follow</b> list.</p>
+<div class="clear"></div>
+<div class="tip"><b>For a reliable track.</b> Draw the box tight: head to boots, arms included, little grass around. Start on a frame where the player is apart from others. If two players cross, check the frames right after.</div>
+
+<h3>Check the tracking</h3>
+<figure class="side"><img src="img/annotate/16-follow-panel.png"><figcaption>The Follow a player panel.</figcaption></figure>
+<p>The tracker marks frames it was unsure of with <b>amber</b> marks on the player's timeline row.</p>
+<ul>
+  <li><b>Next frame to check</b> jumps to the next amber frame.</li>
+  <li>If the box is right, press <b>Confirm this frame</b>.</li>
+  <li>If it is wrong, fix it (below). The row's black diamonds are frames you confirmed or corrected.</li>
+</ul>
+<h3>Fix the tracking</h3>
+<ul>
+  <li>Drag a <b>corner</b> of the dashed box to fit it tightly to the player.</li>
+  <li>Drag the round <b>foot handle</b> to move the whole box.</li>
+  <li><b>Fit box to player</b> snaps the box to the player near it.</li>
+  <li><b>Track again from here</b> re-runs tracking from this frame using your corrected box. Use it after the tracker jumped to another player.</li>
+  <li><b>Stop following</b> ends the track at this frame, for example when the player leaves the picture.</li>
+</ul>
+<p>The app tells you when the camera cuts to another shot or when it lost the player. Mark the player again on the new shot if you need them there.</p>
+<div class="clear"></div>
+
+<h3>Player rows on the timeline</h3>
+<figure><img src="img/annotate/17-timeline-players.png"><figcaption>Each followed player has a row: team, Select, diamonds for confirmed frames and amber marks to check.</figcaption></figure>
+<p>Each row has a team list (<b>No team</b>, <b>Home</b> or <b>Away</b>, used by the minimap) and a <b>Select</b> button that selects the player. While tracking runs, the button shows the progress and <b>Cancel</b>.</p>
+
+<h3>Name tags</h3>
+<p>Select the followed player and turn on <b>Name tag in the video</b>. Set <b>Tag colour</b> and <b>Tag size</b> (10 to 40). The tag floats above the player's head for the whole clip.</p>
+
+<h3>Attaching drawings to players: link dots</h3>
+<figure class="mid"><img src="img/annotate/18-link-dots.jpg"><figcaption>Green link dots on followed players show where a drawing will attach.</figcaption></figure>
+<p>When a drawing tool is active, green dots appear at the feet of followed players. Start or end a drawing on a dot and it attaches to that player. Arrows and lines can attach anywhere on the body.</p>
+
+<h3>Making any drawing follow a player</h3>
+<p>Most drawings have a <b>Follow a player</b> section in their settings, so you can attach them after drawing:</p>
+<ul>
+  <li><b>Choose a player</b> lists the followed players visible on this frame. Pick one and the drawing keeps its place beside them for the rest of the clip.</li>
+  <li><b>Follow player</b> (or <b>Follow a new player</b>) lets you drag a box round a player who is not followed yet; the drawing follows them once tracking finishes.</li>
+  <li>If the player is not tracked on a frame, the drawing holds its last place. Drag it back onto the player to carry on, or press <b>Confirm this frame</b> where the tracker was unsure.</li>
+  <li>A drawing that lies <b>Flat on the pitch</b> stays on the grass instead. Turn Flat off first if you want it to follow a player.</li>
+</ul>
+
+<h3>Speed on the pitch</h3>
+<p>On a marked pitch (section 11), the panel shows the player's speed on this frame, their top speed and when it happened, and the distance covered. <b>Save chart</b> saves a speed chart as a picture. <b>Send to clip</b> puts that chart into the session as a picture insert.</p>
+<figure><img src="img/annotate/16b-speed-chart.png"><figcaption>A saved speed chart for a followed player.</figcaption></figure>
+<div class="note"><b>Speed is only as good as the pitch marks and the track.</b> Fix amber frames and make sure the camera was followed (section 11) before you trust top speeds. A single bad frame can create a false spike.</div>
+</section>
+
+<section>
+<h2>10. Tokens <kbd>K</kbd></h2>
+<p>A token is a numbered disc that stands for a player, like the counters on a tactics board. Use tokens on boards (section 14) and on freeze frames to show positions without following anyone.</p>
+<ul>
+  <li><b>Team</b>: Home, Away or Other, which sets the default colour.</li>
+  <li><b>Number</b> and <b>Name</b>: shown on and under the disc.</li>
+  <li><b>Colour</b>, <b>Number colour</b>, <b>Outline</b> and <b>Outline width</b>.</li>
+  <li><b>Size</b>: 16 to 80.</li>
+</ul>
+<p>Click to place a token, then drag it to move. On a board, dragging a token later in the board's time makes it glide from its first spot to its new one.</p>
+</section>
+
+<section>
+<h2>11. Marking the pitch</h2>
+<p>Marking the pitch tells VizorPlay where the real pitch lines are on the video. With that, it can work in metres: drawings can lie flat on the grass, Measure gives distances, Offside draws a true line across the pitch, and the minimap and speed chart know where players are.</p>
+<figure><img src="img/annotate/22-mark-pitch.jpg"><figcaption>Marking the pitch: the marks on the diagram (lime) match spots on the video. Green lines show the fit.</figcaption></figure>
+<h3>How to mark</h3>
+<ol class="steps">
+  <li>Pause on a frame where you can see plenty of pitch lines.</li>
+  <li>Press <b>Mark the pitch</b> in the side panel.</li>
+  <li>On the pitch diagram, click a mark, such as the halfway line meeting the centre circle.</li>
+  <li>Click the same spot on the video. A loupe shows a close-up so you can hit it exactly.</li>
+  <li>Repeat. Use at least 4 marks spread across the frame; 6 or more is better.</li>
+  <li>Read the fit message, check that the green lines sit on the real lines, then press <b>Save pitch</b>.</li>
+</ol>
+<p>Fit messages: <b>Good fit</b> (every mark within 1.5 m of where the fitted pitch puts it), <b>Rough fit</b> (one mark up to 4 m out) or <b>Poor fit</b> (a mark is probably on the wrong spot). To fix a poor fit, select a wrong mark and press <b>Remove mark</b> (or <kbd>Delete</kbd>), or start over with <b>Remove marks</b>.</p>
+<div class="tip"><b>For a good fit.</b> Spread marks wide: near and far, left and right. Corners of the boxes, where lines meet the halfway line, and the points of the centre circle are the most precise. Avoid four marks along one line; they do not tell the app about depth.</div>
+
+<h3>Follow the camera</h3>
+<figure class="side"><img src="img/annotate/20b-pitch-saved.png"><figcaption>After saving: pitch tools and the camera follow state.</figcaption></figure>
+<p>Broadcast cameras pan and zoom, so one marked frame is not enough. After you save, press <b>Follow the camera</b>. The app follows the pitch lines through the clip (you can <b>Cancel</b>). The state text then tells you how many frames are marked and whether any stretch has no pitch.</p>
+<ul>
+  <li><b>Next to check</b> jumps to a stretch that was hard to follow (amber lines) or has no pitch, for example after a camera cut. Mark the pitch there too.</li>
+  <li><b>Follow again</b> re-runs camera following after you add marks.</li>
+  <li><b>Pitch lines</b> shows or hides the fitted lines so you can check them while scrubbing.</li>
+  <li><b>Next marked frame</b> jumps between the frames you marked.</li>
+</ul>
+<div class="clear"></div>
+<figure><img src="img/annotate/20-pitch-lines.jpg"><figcaption>Pitch lines shown over the video. They should sit on the real lines everywhere.</figcaption></figure>
+<div class="note"><b>Flat on the pitch.</b> Once the pitch is marked, rings, arrows, lines, freehand, zones, shapes and text can be laid flat on the grass. Turn on <b>Flat on the pitch</b> in their settings. They then stay glued to the grass as the camera moves, and show their real size, for example <i>12.5 m long</i>.</div>
+</section>
+
+<section>
+<h2>12. Pitch tools</h2>
+<p>These three tools need a marked pitch. If it is not marked, the hint line tells you so.</p>
+<h3>Offside <kbd>O</kbd></h3>
+<figure><img src="img/annotate/21-offside.jpg"><figcaption>An offside line drawn across the pitch, square to the touchlines in the camera's perspective.</figcaption></figure>
+<figure class="side slim"><img src="img/annotate/21-offside-settings.png"><figcaption>Offside line settings.</figcaption></figure>
+<p>Click the spot the line should pass through, usually the last defender's foot. The app draws a line across the full width of the pitch, at right angles to the touchline, correctly in perspective. The panel tells you how far the line is from each goal line, for example <i>62.1 m from the left goal line, 42.9 m from the right</i>.</p>
+<p>Settings: <b>Line colour</b> (yellow by default), <b>Thickness</b> and <b>Dashed</b>.</p>
+<div class="tip"><b>For the best result.</b> Check the pitch lines on the exact frame first. Place the line on the frame the ball is played, and set its timing so it appears only around that moment.</div>
+<div class="clear"></div>
+
+<h3>Measure <kbd>M</kbd></h3>
+<p>Drag between two spots on the grass. The line shows the real distance in metres (see the <i>21.1 m</i> above). Start or end the measure on a followed player's feet and it follows them, so the distance updates as they move. This is ideal for the gap between two midfielders, a defensive line's depth, or how far a press had to travel.</p>
+
+<h3>Minimap <kbd>N</kbd></h3>
+<div class="two">
+<figure><img src="img/annotate/19-minimap.jpg"><figcaption>A minimap in the corner shows followed players on a pitch from above.</figcaption></figure>
+<figure><img src="img/annotate/19b-minimap-settings.png" style="width:72%"><figcaption>Minimap settings.</figcaption></figure>
+</div>
+<p>Click where the minimap's top-left corner should go. It shows every followed player as a dot, in their real position, frame by frame. It needs a marked pitch and at least one followed player.</p>
+<ul>
+  <li>Set each player's team with the list on their timeline row. <b>Home players</b> and <b>Away players</b> get those colours; players with no team use <b>Other players</b>.</li>
+  <li><b>Pitch colour</b>, <b>Fill strength</b>, <b>Line colour</b>, <b>Line thickness</b>.</li>
+  <li><b>Size</b>: 30 to 100.</li>
+  <li>The panel says how many followed players are on the pitch on this frame.</li>
+</ul>
+</section>
+
+<section>
+<h2>13. Freeze frames and moving players</h2>
+<h3>Freeze frame</h3>
+<figure class="side"><img src="img/annotate/25c-freezes-list.png"><figcaption>The list of inserts in this clip.</figcaption></figure>
+<p>A freeze holds the picture still while drawings keep animating. It is the best moment to explain something.</p>
+<ul>
+  <li>Press <b>Freeze frame</b> in the side panel. The freeze starts at the playhead and lasts 2 seconds.</li>
+  <li>It appears as a block on the <b>Inserts</b> row. Drag the block to move it; drag its right edge to make it longer or shorter (0.04 to 60 seconds).</li>
+  <li>Freezes are silent. The video's sound carries on after the freeze.</li>
+  <li>Select the block and press <kbd>Delete</kbd> to remove it.</li>
+</ul>
+<div class="clear"></div>
+<div class="tip"><b>For the best result.</b> Add drawings during the freeze and set them to come in one after another (section 16). Give viewers about 1 second per idea: a 4-second freeze can carry three or four drawings.</div>
+
+<h3>Move player <kbd>U</kbd></h3>
+<figure><img src="img/annotate/24-move-player.jpg" style="width:70%"><figcaption>A player lifted out of the picture and moved, with a glow and a trail showing where they should be.</figcaption></figure>
+<p>Move player lifts a real player out of the frame so you can show where they should have been. It works on a freeze frame.</p>
+<ol class="steps">
+  <li>Go to a freeze frame (add one first if needed).</li>
+  <li>Press <kbd>U</kbd> and drag a box round the player. VizorPlay cuts them out of the picture.</li>
+  <li>If the player touches another, the app asks you to drag a dividing line between them. <kbd>Esc</kbd> gives up.</li>
+  <li>Move the playhead later in the freeze, then drag the player to the new spot. They glide there when the video plays.</li>
+</ol>
+<figure class="side slim"><img src="img/annotate/24b-move-player-settings.png"><figcaption>Moved player settings.</figcaption></figure>
+<h4>Settings</h4>
+<ul>
+  <li><b>Name</b>: an optional label under the player. <b>Name size</b> sets its size.</li>
+  <li><b>Moves</b>: <b>Straight line</b> or <b>Along my drag</b> (follows the path you dragged).</li>
+  <li><b>Show its trail</b>: draws the path behind the player.</li>
+  <li><b>Glow colour</b> and <b>Glow</b>: a halo so viewers see who was moved.</li>
+  <li><b>Clear moves</b> sends the player back to where they started.</li>
+</ul>
+<div class="clear"></div>
+<div class="tip"><b>For a clean cut-out.</b> Pick a freeze where the player is clear of others, with plain grass behind. Draw the box tight around the whole body.</div>
+</section>
+
+<section>
+<h2>14. Tactics boards</h2>
+<figure><img src="img/annotate/23-board.png"><figcaption>A tactics board made from a frame, with all 17 visible players found and placed.</figcaption></figure>
+<p><b>Board from frame</b> turns the current frame into a tactics board seen from above, with the players placed where they really are. Use it to show the shape of both teams at a key moment.</p>
+<ol class="steps">
+  <li>Mark the pitch on this frame (section 11). The board needs at least 4 marks; 6 or more gives better positions.</li>
+  <li>Press <b>Board from frame</b>.</li>
+  <li>Choose <b>Find players</b> to have the players placed for you, or <b>Empty board</b> to place tokens yourself.</li>
+  <li>The board is added at the playhead and lasts 4 seconds. Drag its block on the Inserts row like a freeze.</li>
+</ol>
+<figure><img src="img/annotate/23b-board-panel.png"><figcaption>Creating a board: pitch fit, Find players and Empty board.</figcaption></figure>
+<h3>Board settings</h3>
+<ul>
+  <li><b>View</b>: Full pitch, Left half, Right half, or Blank.</li>
+  <li><b>Look</b>: Grass or Light.</li>
+  <li>Tokens on the board work like any token (section 10). Drag a token later in the board's time to make it move.</li>
+  <li><b>Players of board N move here</b>: when you make a second board, this option makes the players glide from the first board's positions to the new ones. The board gets 3 seconds longer to fit the movement.</li>
+</ul>
+<div class="note"><b>Find players uses an optional vision model.</b> The first time you use it, VizorPlay asks to download a small player-detection model from its official release page. The file is checked against a fixed checksum and runs only on your computer. Nothing is sent anywhere. If you prefer not to download it, use <b>Empty board</b> and place tokens yourself.</div>
+<div class="tip"><b>For the best result.</b> Wide camera angles give the most complete boards. Players hidden behind others or outside the picture are not found; add tokens for them by hand. Check team colours and fix any token that landed in the wrong team.</div>
+</section>
+
+<section>
+<h2>15. Pictures and title cards</h2>
+<h3>Insert picture</h3>
+<figure><img src="img/annotate/25-picture-insert.jpg"><figcaption>A chart inserted into the video as a picture.</figcaption></figure>
+<figure class="side"><img src="img/annotate/25b-picture-panel.png"><figcaption>Picture settings.</figcaption></figure>
+<p>Press <b>Insert picture</b> to show a chart, a photo or a diagram for a few seconds. Choose a PNG, JPEG or WebP file. Charts you made with <b>Send to clip</b> (for example the speed chart) also land here.</p>
+<ul>
+  <li>The picture lasts 4 seconds by default. Change it on the Inserts row like a freeze.</li>
+  <li><b>Fit</b>: <b>Whole picture</b> shows all of it, with bars at the sides if needed. <b>Fill the frame</b> fills the screen and trims the edges.</li>
+  <li><b>Background</b>: Black, Paper or Pitch green, behind a picture that does not fill the frame.</li>
+</ul>
+<div class="clear"></div>
+
+<h3>Title cards</h3>
+<figure><img src="img/annotate/29-text-card.png"><figcaption>A text card before the clip: light words on dark green.</figcaption></figure>
+<p>Cards sit between clips in a sequence: a title at the start, a question before a clip, or a summary at the end.</p>
+<ol class="steps">
+  <li>Press <b>Card</b> above the timeline.</li>
+  <li>Choose the <b>Kind</b>: <b>Text</b> or <b>Picture</b>.</li>
+  <li>For text, type the <b>Words</b> (up to 200 characters). Set the <b>Seconds</b> it shows (0.5 to 30).</li>
+  <li>Press <b>Add card</b>. Click a card on the Clips row to change it (<b>Save card</b>) or <b>Delete</b> it.</li>
+</ol>
+<figure><img src="img/annotate/29b-card-form.png"><figcaption>The card form above the timeline.</figcaption></figure>
+</section>
+
+<section>
+<h2>16. Timing and animation</h2>
+<p>Good annotation appears at the right moment and leaves when it has done its job. Every drawing has its own timing and animation.</p>
+<h3>On the timeline</h3>
+<p>Each drawing has a bar on the <b>Drawings</b> row. Drag the bar's left end to change when it appears and the right end to change when it goes. Drag the middle to move it. Bars stack when they overlap.</p>
+<h3>Timing and animation panel</h3>
+<figure class="side slim"><img src="img/annotate/26-timing.png"><figcaption>Timing for a selected drawing.</figcaption></figure>
+<ul>
+  <li><b>From</b> and <b>Until</b>: the exact seconds. <b>Here</b> sets the value to the playhead.</li>
+  <li><b>Comes in</b> and <b>Goes out</b>: how the drawing arrives and leaves (or <b>At once</b>).</li>
+  <li><b>Animation (s)</b>: how long the in and out animations take (0.05 to 5 seconds, 0.5 by default).</li>
+  <li><b>Easing</b>: <b>Ease out</b> (fast then gentle, the default), <b>Ease in and out</b> (smooth both ends) or <b>Even</b> (constant speed).</li>
+  <li><b>Pulse</b>: makes the drawing breathe while it shows.</li>
+</ul>
+<div class="clear"></div>
+<h3>The Animations panel</h3>
+<figure class="side slim"><img src="img/annotate/26a-animations.png"><figcaption>The Animations panel. Press a button again to turn it off.</figcaption></figure>
+<p>Press <b>Animations</b> in the header, or use the panel under the settings. It applies to every selected drawing at once.</p>
+<table>
+<tr><th style="width:32%">Group</th><th>Choices</th></tr>
+<tr><td>Comes in</td><td><b>Pop in</b>, <b>Draw on</b> (the line draws itself, best for arrows and lines), <b>Fade in</b>, <b>Grow</b>, <b>Slide in</b></td></tr>
+<tr><td>Goes out</td><td><b>Fade out</b>, <b>Shrink out</b>, <b>Slide out</b></td></tr>
+<tr><td>While it shows</td><td><b>Pulse</b> (rings, spotlights, zones and shapes), <b>Blink</b>, <b>Bounce</b></td></tr>
+<tr><td>Loop speed</td><td>How long one pulse, blink or bounce takes (0.3 to 5 s, 1.2 s by default)</td></tr>
+</table>
+<p><b>Clear animations</b> removes them all from the selection. Play the clip to see the result; animations do not play while paused.</p>
+<div class="clear"></div>
+<div class="tip"><b>For the best result.</b> Use <b>Draw on</b> for arrows so the movement reads in the right direction. Bring drawings in one at a time, about half a second apart. Use Pulse or Blink sparingly: one moving drawing on screen is plenty.</div>
+</section>
+
+<section>
+<h2>17. Working with several drawings</h2>
+<figure><img src="img/annotate/27-multi-select.jpg"><figcaption>Several drawings selected at once with a drag round them.</figcaption></figure>
+<figure class="side slim"><img src="img/annotate/27b-multi-settings.png"><figcaption>Settings for a multiple selection.</figcaption></figure>
+<h3>Selecting</h3>
+<ul>
+  <li>With Select active, drag a box on empty video. Everything inside is selected.</li>
+  <li><kbd>Shift</kbd>+click or <kbd>Ctrl</kbd>+click adds or removes one drawing.</li>
+  <li><kbd>Esc</kbd> clears the selection.</li>
+</ul>
+<h3>What you can do with them</h3>
+<ul>
+  <li>Drag any one of them to move them all together.</li>
+  <li><b>Show each for (seconds)</b> gives them all the same length.</li>
+  <li><b>Shorter by 0.5 s</b> and <b>Longer by 0.5 s</b> adjust them all.</li>
+  <li>Apply the same animation to all of them from the Animations panel.</li>
+  <li><b>Delete N drawings</b> removes them all at once.</li>
+</ul>
+<div class="clear"></div>
+</section>
+
+<section>
+<h2>18. The timeline: parts and sequences</h2>
+<figure><img src="img/annotate/28-timeline-parts.png"><figcaption>The video split into three parts. Drawings stay with the moment they belong to.</figcaption></figure>
+<h3>Zooming the timeline</h3>
+<p>Use <b>&minus;</b>, <b>Fit</b> and <b>+</b> above the timeline, or <kbd>Ctrl</kbd> + mouse wheel. You can zoom up to 60 times; frame numbers appear on the ruler when you are close enough.</p>
+<h3>Splitting the video into parts</h3>
+<figure class="side"><img src="img/annotate/28b-parts-list.png"><figcaption>The Parts panel.</figcaption></figure>
+<ul>
+  <li>Put the playhead where you want a cut and press <b>Split</b> (or <kbd>X</kbd>).</li>
+  <li>Drag a part's edges to trim it. Drag the part to move it.</li>
+  <li>Select a part and press <kbd>Delete</kbd> to cut it out, for example a replay or a long stoppage.</li>
+  <li>The Parts panel has <b>Earlier</b>, <b>Later</b>, <b>Repeat</b> and <b>Remove</b>. <b>Repeat</b> plays a part again straight after itself (with its drawings), ideal for "watch it once, then again with the drawings". Freezes stay with the first play.</li>
+  <li>A session can have up to 200 parts.</li>
+</ul>
+<div class="clear"></div>
+<h3>Sequences of several clips</h3>
+<p>The <b>Clips</b> row shows each clip and card in the session, numbered in play order.</p>
+<ul>
+  <li>Drag a clip to reorder, or select it and press <kbd>Alt</kbd>+<kbd>&larr;</kbd> / <kbd>Alt</kbd>+<kbd>&rarr;</kbd>.</li>
+  <li><b>Add clip&hellip;</b> (the list beside Split) adds a clip from another session in this project.</li>
+  <li>Each clip keeps its own drawings, followed players and pitch marks.</li>
+</ul>
+<h3>Snapping</h3>
+<p>When you drag on the timeline, bars and blocks snap to the playhead, to other ends and to part edges when they come within a few pixels. Hold <kbd>Alt</kbd> while dragging to place freely.</p>
+</section>
+
+<section>
+<h2>19. Screenshots and exporting</h2>
+<h3>Save screenshot</h3>
+<p>Pick <b>PNG</b> (sharpest, larger file) or <b>JPEG</b> (smaller, good for messages) in the header, then press <b>Save screenshot</b>. You get the current frame at the video's full size with all drawings, named after the clip and frame, for example <code>sequence_62 frame 898.png</code>. Use it for slides and reports.</p>
+<h3>Export video</h3>
+<figure><img src="img/annotate/30-export-progress.png"><figcaption>Export in progress, with Cancel.</figcaption></figure>
+<ol class="steps">
+  <li>Press <b>Export video</b>. The export always uses the saved version of the session.</li>
+  <li>VizorPlay first draws the overlays frame by frame, then renders the video. The bar shows each step; <b>Cancel</b> stops it.</li>
+  <li>When it finishes, a notice says <i>Video saved</i>. Press <b>Open folder</b> to see it.</li>
+</ol>
+<table>
+<tr><th style="width:30%">Question</th><th>Answer</th></tr>
+<tr><td>Where is the video?</td><td>In the <b>VizorPlay</b> folder inside your Videos folder on Windows and Linux, or inside Movies on a Mac.</td></tr>
+<tr><td>What is it called?</td><td>The session name plus <i>annotated</i>, for example <code>sequence_62 78' annotated.mp4</code>.</td></tr>
+<tr><td>Will it overwrite an earlier export?</td><td>No. A new export gets a number, such as <i>(2)</i>.</td></tr>
+<tr><td>What is included?</td><td>The whole session: all clips and cards in order, parts as you arranged them, freezes, boards, pictures and every drawing. Tracking boxes and link dots are never included.</td></tr>
+</table>
+<div class="tip"><b>Before you export.</b> Play the whole session once from the start. Check that drawings attached to players stay on them, that text is readable, and that nothing is left on screen longer than needed.</div>
+</section>
+
+<section>
+<h2>20. Keyboard shortcuts</h2>
+<table>
+<tr><th style="width:22%">Key</th><th style="width:28%">Action</th><th style="width:22%">Key</th><th>Action</th></tr>
+<tr><td><kbd>V</kbd></td><td>Select</td><td><kbd>Z</kbd></td><td>Zone</td></tr>
+<tr><td><kbd>A</kbd></td><td>Arrow</td><td><kbd>S</kbd></td><td>Spotlight</td></tr>
+<tr><td><kbd>L</kbd></td><td>Line</td><td><kbd>I</kbd></td><td>Vignette</td></tr>
+<tr><td><kbd>F</kbd></td><td>Freehand</td><td><kbd>E</kbd></td><td>Magnifier</td></tr>
+<tr><td><kbd>G</kbd></td><td>Shape (last chosen)</td><td><kbd>O</kbd></td><td>Offside</td></tr>
+<tr><td><kbd>R</kbd></td><td>Ring</td><td><kbd>M</kbd></td><td>Measure</td></tr>
+<tr><td><kbd>T</kbd></td><td>Text</td><td><kbd>N</kbd></td><td>Minimap</td></tr>
+<tr><td><kbd>P</kbd></td><td>Follow a player</td><td><kbd>K</kbd></td><td>Token</td></tr>
+<tr><td><kbd>U</kbd></td><td>Move player</td><td><kbd>X</kbd></td><td>Split the video</td></tr>
+</table>
+<table>
+<tr><th style="width:40%">Key</th><th>Action</th></tr>
+<tr><td><kbd>Space</kbd></td><td>Play or pause</td></tr>
+<tr><td><kbd>&larr;</kbd> / <kbd>&rarr;</kbd></td><td>One frame back or forward</td></tr>
+<tr><td><kbd>Shift</kbd>+<kbd>&larr;</kbd> / <kbd>Shift</kbd>+<kbd>&rarr;</kbd></td><td>One second back or forward</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Undo</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> or <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Redo</td></tr>
+<tr><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>Delete the selected drawings, freeze or part</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Cancel the current drawing, or clear the selection</td></tr>
+<tr><td><kbd>Enter</kbd></td><td>Finish a zone or a text</td></tr>
+<tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>New line in text</td></tr>
+<tr><td><kbd>Shift</kbd> while dragging a shape</td><td>Equal sides</td></tr>
+<tr><td><kbd>Shift</kbd>/<kbd>Ctrl</kbd>+click</td><td>Add or remove one drawing from the selection</td></tr>
+<tr><td><kbd>Alt</kbd>+<kbd>&larr;</kbd> / <kbd>Alt</kbd>+<kbd>&rarr;</kbd></td><td>Move the selected clip earlier or later in a sequence</td></tr>
+<tr><td><kbd>Alt</kbd> while dragging on the timeline</td><td>Place freely, without snapping</td></tr>
+<tr><td><kbd>Ctrl</kbd> + mouse wheel on the timeline</td><td>Zoom the timeline</td></tr>
+</table>
+<p class="small">Shortcuts are ignored while you type in a field.</p>
+</section>
+
+<section>
+<h2>21. Getting the best results</h2>
+<h3>Plan the message first</h3>
+<ul>
+  <li>Decide the one thing the viewer should learn from the clip. Every drawing should serve it.</li>
+  <li>Watch the clip twice before drawing. Note the frame where the decision happens; that is where your freeze goes.</li>
+</ul>
+<h3>Order of work that saves time</h3>
+<ol class="steps">
+  <li>Trim and split the video so only the useful part is left.</li>
+  <li>Mark the pitch and follow the camera, if you will use metres, offside, minimap or flat drawings.</li>
+  <li>Follow the players you will talk about, and fix their amber frames.</li>
+  <li>Add freezes, boards and pictures.</li>
+  <li>Add drawings, then set their timing and animation.</li>
+  <li>Play the whole thing, then export.</li>
+</ol>
+<p>Doing the pitch and players first means every drawing you add later can stick to them.</p>
+<h3>Keep it readable</h3>
+<ul>
+  <li>No more than three or four drawings on screen at once.</li>
+  <li>Use consistent colours: one for your team, one for the opponent, one for neutral lines.</li>
+  <li>Let drawings leave when they are done. A cluttered screen hides the football.</li>
+  <li>Use a freeze or a card for anything that needs more than five words.</li>
+  <li>Check on a small screen: if you plan to share on phones, use thicker lines and bigger text.</li>
+</ul>
+<h3>Accurate tracking and pitch work</h3>
+<ul>
+  <li>Start tracking on a clear, uncrowded frame with a tight box.</li>
+  <li>Work through <b>Next frame to check</b> until there are no amber marks left on the players you show.</li>
+  <li>Mark the pitch with 6 or more well-spread points, and re-mark after every camera cut.</li>
+  <li>Use <b>Pitch lines</b> while scrubbing: if the lines drift off the real lines, add a mark there and press <b>Follow again</b>.</li>
+</ul>
+</section>
+
+<section>
+<h2>22. Troubleshooting</h2>
+<table>
+<tr><th style="width:33%">Problem</th><th>What to try</th></tr>
+<tr><td>A pitch tool says the pitch is not marked</td><td>Mark the pitch on this frame (section 11), or check that the playhead is not in a stretch with no pitch. Use <b>Next to check</b> to find such stretches.</td></tr>
+<tr><td>Flat drawings, offside or measures drift as the camera moves</td><td>Press <b>Pitch lines</b> and scrub. Where the lines drift, mark the pitch again on that frame and press <b>Follow again</b>.</td></tr>
+<tr><td>The fit says Rough or Poor</td><td>Remove the mark that is furthest off, add marks further apart (near and far, left and right), and zoom in with the loupe.</td></tr>
+<tr><td>The tracking box jumped to another player</td><td>Go to the first wrong frame, fix the box, then press <b>Track again from here</b>.</td></tr>
+<tr><td>The player is lost after a camera cut</td><td>Follow the player again on the new shot. Tracking does not carry across cuts.</td></tr>
+<tr><td>Speed shows an impossible top speed</td><td>Check amber frames around that time and the camera follow there. One bad frame makes a false spike.</td></tr>
+<tr><td>The minimap shows nobody</td><td>It needs a marked pitch on this frame and at least one followed player who is on screen.</td></tr>
+<tr><td>Find players missed some players</td><td>Players hidden by others or out of the picture cannot be found. Add tokens for them by hand.</td></tr>
+<tr><td>Move player cut out too much or too little</td><td>Undo and draw the box tighter. If two players touch, place the dividing line carefully between them.</td></tr>
+<tr><td>A drawing is not visible</td><td>Check its bar on the timeline: the playhead may be outside its From/Until time, or it may sit inside a part you removed.</td></tr>
+<tr><td>A shortcut key does nothing</td><td>Click on the video first. Keys are ignored while a text field has focus.</td></tr>
+<tr><td>"The clip's video file has changed"</td><td>The source video was replaced outside VizorPlay. Check that drawings still line up before exporting.</td></tr>
+<tr><td>Save failed</td><td>Check there is free disk space. Your work stays in the editor and is saved again with your next change.</td></tr>
+<tr><td>Export is slow or fails</td><td>Close other heavy programs, make sure there is free space in your Videos (or Movies) folder, and try again. You can cancel an export at any time.</td></tr>
+</table>
+<p class="small">VizorPlay 1.0 Annotate guide. See also the VizorPlay User Manual for Intake, Code, Filter, Analyst and Tactical. For help or to report a problem, use the Issues page of the project on GitHub.</p>
+</section>
+
+</body>
+</html>
