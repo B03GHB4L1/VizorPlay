@@ -105,7 +105,8 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Install mpv and dylibbundler
+      - name: Install mpv and dylibbundler (Apple Silicon)
+        if: matrix.arch == 'arm64'
         run: |
           brew install mpv dylibbundler
 
@@ -146,14 +147,15 @@ jobs:
           </plist>
           EOF
 
-          LIBMPV="$(brew --prefix mpv)/lib/libmpv.2.dylib"
-          cp -L "$LIBMPV" "$APP/Contents/Frameworks/libmpv.2.dylib"
-          chmod u+w "$APP/Contents/Frameworks/libmpv.2.dylib"
-          install_name_tool -id "@loader_path/libmpv.2.dylib" "$APP/Contents/Frameworks/libmpv.2.dylib"
-          dylibbundler -b -of -x "$APP/Contents/Frameworks/libmpv.2.dylib" -d "$APP/Contents/Frameworks" -p "@loader_path"
-          # dylibbundler turns both Xcode swift and /usr/lib/swift into duplicate @loader_path/ LC_RPATH entries,
-          # which modern macOS dyld rejects. Deduplicate LC_RPATHs across every bundled dylib and restore /usr/lib/swift.
-          python3 - "$APP/Contents/Frameworks" << 'PY'
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            LIBMPV="$(brew --prefix mpv)/lib/libmpv.2.dylib"
+            cp -L "$LIBMPV" "$APP/Contents/Frameworks/libmpv.2.dylib"
+            chmod u+w "$APP/Contents/Frameworks/libmpv.2.dylib"
+            install_name_tool -id "@loader_path/libmpv.2.dylib" "$APP/Contents/Frameworks/libmpv.2.dylib"
+            dylibbundler -b -of -x "$APP/Contents/Frameworks/libmpv.2.dylib" -d "$APP/Contents/Frameworks" -p "@loader_path"
+            # dylibbundler turns both Xcode swift and /usr/lib/swift into duplicate @loader_path/ LC_RPATH entries,
+            # which modern macOS dyld rejects. Deduplicate LC_RPATHs across every bundled dylib and restore /usr/lib/swift.
+            python3 - "$APP/Contents/Frameworks" << 'PY'
           import glob, os, re, subprocess, sys
           for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.dylib"))):
               out = subprocess.check_output(["otool", "-l", path], text=True)
@@ -165,8 +167,29 @@ jobs:
                   else:
                       seen.add(rp)
           PY
-          install_name_tool -add_rpath "/usr/lib/swift" "$APP/Contents/Frameworks/libmpv.2.dylib" 2>/dev/null || true
-          # Re-sign every modified dylib on Apple Silicon (install_name_tool invalidates ad-hoc signatures).
+            install_name_tool -add_rpath "/usr/lib/swift" "$APP/Contents/Frameworks/libmpv.2.dylib" 2>/dev/null || true
+          else
+            # Homebrew dropped Intel x86_64 bottles; extract prebuilt universal libmpv dylibs from IINA for this PoC.
+            curl -fSL "https://github.com/iina/iina/releases/download/v1.5.2/IINA.v1.5.2.dmg" -o iina.dmg
+            mkdir -p iina-mnt
+            hdiutil attach iina.dmg -nobrowse -readonly -mountpoint iina-mnt
+            cp -a iina-mnt/IINA.app/Contents/Frameworks/*.dylib "$APP/Contents/Frameworks/"
+            hdiutil detach iina-mnt
+            rm -f iina.dmg
+            # Thin universal dylibs to x86_64 where applicable and ensure @loader_path rpath is present.
+            for f in "$APP"/Contents/Frameworks/*.dylib; do
+              chmod u+w "$f"
+              if lipo -info "$f" 2>/dev/null | grep -q "Non-fat" ; then
+                true
+              elif lipo -info "$f" 2>/dev/null | grep -q "x86_64" ; then
+                lipo -thin x86_64 "$f" -output "$f.thin" && mv "$f.thin" "$f"
+              fi
+              if ! otool -l "$f" | grep -q "@loader_path"; then
+                install_name_tool -add_rpath "@loader_path" "$f" 2>/dev/null || true
+              fi
+            done
+          fi
+          # Re-sign every modified dylib (install_name_tool/lipo invalidate ad-hoc signatures).
           for f in "$APP"/Contents/Frameworks/*.dylib; do
             codesign --force --sign - "$f"
           done
