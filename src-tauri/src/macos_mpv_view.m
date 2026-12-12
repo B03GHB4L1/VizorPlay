@@ -83,7 +83,7 @@ static void on_mpv_render_update(void *ctx) {
 - (CGLPixelFormatObj)copyCGLPixelFormatForDisplayMask:(uint32_t)mask {
     CGLPixelFormatAttribute attrs[] = {
         kCGLPFADoubleBuffer,
-        kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_3_2Core,
+        kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_3_2_Core,
         kCGLPFAAccelerated,
         kCGLPFAAllowOfflineRenderers,
         kCGLPFADisplayMask, (CGLPixelFormatAttribute)mask,
@@ -94,7 +94,7 @@ static void on_mpv_render_update(void *ctx) {
     if (CGLChoosePixelFormat(attrs, &pix, &npix) != kCGLNoError || !pix) {
         CGLPixelFormatAttribute fallback[] = {
             kCGLPFADoubleBuffer,
-            kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_3_2Core,
+            kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_3_2_Core,
             0
         };
         CGLChoosePixelFormat(fallback, &pix, &npix);
