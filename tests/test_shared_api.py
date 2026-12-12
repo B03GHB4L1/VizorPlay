@@ -551,7 +551,7 @@ class SharedApiTests(unittest.TestCase):
                                       payload={"url": f"http://127.0.0.1:8613{opened['file']['url']}"})
         self.assertEqual(status, 200)
         self.assertTrue(Path(result["file"]["path"]).samefile(video_path))
-        if self.server.playback.platform.startswith("win"):
+        if self.server.playback.platform != "darwin":
             self.assertFalse(self.server.playback.is_unsafe(video_path))
             self.assertTrue(result["changed"])
             self.assertEqual(result["action"], "reload")

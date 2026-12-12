@@ -879,10 +879,11 @@ class Playback:
         self.readrate: list[str] | None = None
         self.support: dict | None = None  # what the player reported it decodes (ui/codecs.js)
         # Videos the player froze or stalled on although they looked playable: always converted, remembered across runs.
-        # On Windows, WebView2 plays files directly and a temporary seek hiccup must never blacklist a file for
-        # permanent conversion; remove any stale list left behind by earlier versions.
+        # Only macOS WebKit needs this safety net; Windows (WebView2) and Linux (WebKitGTK/GStreamer) play files
+        # directly and a temporary seek hiccup must never blacklist a file for permanent conversion. Remove any stale
+        # list left behind by earlier versions.
         self._reloads: dict[str, float] = {}
-        if self.platform.startswith("win"):
+        if self.platform != "darwin":
             self.unsafe: dict[str, list] = {}
             try:
                 (folder / "unsafe_videos.json").unlink(missing_ok=True)
@@ -934,8 +935,8 @@ class Playback:
         """The player showed this video wrongly (frozen picture, a seek that never finished): convert it from now on.
 
         The container and codecs said it would play, so no rule on them can catch it; the player's own behaviour did.
-        Windows never blacklists files for conversion (it reloads the original instead)."""
-        if self.platform.startswith("win"):
+        Windows and Linux never blacklist files for conversion (they reload the original instead)."""
+        if self.platform != "darwin":
             return
         key, signature = self._key(path)
         with self.lock:
@@ -953,8 +954,8 @@ class Playback:
 
     def escalate(self, path: Path) -> bool:
         """The player stalled on this video: switch it to the safest form. False when it already is in that form
-        (converted picture in classic HLS pieces), or on Windows where direct files are reloaded instead of converted."""
-        if self.platform.startswith("win"):
+        (converted picture in classic HLS pieces), or on Windows/Linux where direct files are reloaded instead."""
+        if self.platform != "darwin":
             return False
         try:
             _, tier = self.plan(path)
@@ -966,9 +967,9 @@ class Playback:
         return True
 
     def should_reload(self, path: Path, cooldown: float = 30.0) -> bool:
-        """Windows stall recovery: allow reloading the original file at the same spot, with a cooldown so a truly
-        unreadable file cannot loop."""
-        if not self.platform.startswith("win"):
+        """Windows and Linux stall recovery: allow reloading the original file at the same spot, with a cooldown so a
+        truly unreadable file cannot loop."""
+        if self.platform == "darwin":
             return False
         key, _ = self._key(path)
         now = time.monotonic()
@@ -980,7 +981,7 @@ class Playback:
             return True
 
     def is_unsafe(self, path: Path) -> bool:
-        if self.platform.startswith("win"):
+        if self.platform != "darwin":
             return False
         key, signature = self._key(path)
         with self.lock:

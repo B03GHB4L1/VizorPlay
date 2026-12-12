@@ -3213,14 +3213,14 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                                {"job": job} if job else {"error": "Unknown preparation"})
                 return
             if path == "/api/files/convert":
-                # The player froze or stalled on a video: on macOS/Linux it switches to the safest form (HLS pieces of a
-                # converted picture); on Windows it reloads the original at the same spot without blacklisting it.
+                # The player froze or stalled on a video: on macOS it switches to the safest form (HLS pieces of a
+                # converted picture); on Windows and Linux it reloads the original at the same spot without blacklisting.
                 found = re.fullmatch(r"/api/(?:media|hls)/([0-9a-f]{32})(?:/.*)?", urlparse(str(body.get("url") or "")).path)  # the player reports its absolute address
                 selected = self.media_files.get(found.group(1)) if found else None
                 if selected is None or not selected.is_file():
                     raise ValueError("That video is no longer available. Open it again.")
                 playback = self.server.playback  # type: ignore[attr-defined]
-                if playback.platform.startswith("win"):
+                if playback.platform != "darwin":
                     changed = playback.should_reload(selected)
                     action = "reload" if changed else "wait"
                 else:
