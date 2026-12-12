@@ -84,7 +84,9 @@ mod mac_host {
             out_x: *mut f64,
             out_y: *mut f64,
         );
+        pub fn vizor_macos_attach_overlay(parent_ns_window: *mut c_void, overlay_ns_window: *mut c_void, attach: i32);
         pub fn vizor_macos_is_minimized(ns_window: *mut c_void) -> i32;
+        pub fn vizor_macos_grab_frame(ns_view: *mut c_void, out_path: *const std::ffi::c_char, w: i32, h: i32) -> i32;
         pub fn vizor_macos_destroy_mpv_view(ns_view: *mut c_void);
     }
 }
@@ -530,7 +532,11 @@ impl MpvInstance {
         if let Some(ov) = self.app.get_webview_window("overlay") {
             let (x, y, w, h) = self.bounds_logical;
             let mini = unsafe { mac_host::vizor_macos_is_minimized(self.ns_window) != 0 };
+            let ov_ns = ov.ns_window().ok();
             if !self.overlay_visible || mini || w <= 1.0 || h <= 1.0 {
+                if let Some(ov_ptr) = ov_ns {
+                    unsafe { mac_host::vizor_macos_attach_overlay(self.ns_window, ov_ptr, 0); }
+                }
                 let _ = ov.hide();
                 return format!("hidden (visible={}, bounds={w:.0}x{h:.0})", self.overlay_visible);
             }
@@ -541,6 +547,9 @@ impl MpvInstance {
             let p_res = ov.set_position(tauri::LogicalPosition::new(sx, sy));
             let s_res = ov.set_size(tauri::LogicalSize::new(w, h));
             let sh_res = ov.show();
+            if let Some(ov_ptr) = ov_ns {
+                unsafe { mac_host::vizor_macos_attach_overlay(self.ns_window, ov_ptr, 1); }
+            }
             return format!(
                 "shown at ({sx:.0},{sy:.0}) {w:.0}x{h:.0} [pos={:?}, size={:?}, show={:?}]",
                 p_res.is_ok(),
@@ -991,9 +1000,22 @@ pub fn mpv_grab_frame(state: tauri::State<'_, MpvState>) -> Result<MpvFrame, Str
     let started = Instant::now();
     let out_path = std::env::temp_dir().join(format!("vizorplay-mpv-poc-{}.jpg", std::process::id()));
     let out_str = out_path.to_string_lossy().to_string();
-    let _ = inst.set_prop_str("screenshot-format", "jpg");
-    let _ = inst.set_prop_str("screenshot-jpeg-quality", "88");
-    inst.command(&["screenshot-to-file", &out_str, "video"])?;
+    #[cfg(target_os = "macos")]
+    {
+        let c_path = CString::new(out_str.as_str()).map_err(|e| e.to_string())?;
+        let w = inst.get_i64("width").unwrap_or(0) as i32;
+        let h = inst.get_i64("height").unwrap_or(0) as i32;
+        let ok = unsafe { mac_host::vizor_macos_grab_frame(inst.ns_view, c_path.as_ptr(), w, h) != 0 };
+        if !ok {
+            return Err("macOS OpenGL frame grab failed (is a video loaded?)".to_string());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = inst.set_prop_str("screenshot-format", "jpg");
+        let _ = inst.set_prop_str("screenshot-jpeg-quality", "88");
+        inst.command(&["screenshot-to-file", &out_str, "video"])?;
+    }
     let bytes = std::fs::read(&out_path).map_err(|e| format!("Failed reading frame: {e}"))?;
     let _ = std::fs::remove_file(&out_path);
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;

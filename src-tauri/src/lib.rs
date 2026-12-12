@@ -638,7 +638,9 @@ pub fn run() {
                 let move_handle = app.handle().clone();
                 window.on_window_event(move |event| {
                     match event {
-                        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                        tauri::WindowEvent::Moved(_)
+                        | tauri::WindowEvent::Resized(_)
+                        | tauri::WindowEvent::Focused(_) => {
                             move_handle.state::<mpv_poc::MpvState>().sync_overlay_now();
                         }
                         tauri::WindowEvent::Destroyed => {

@@ -2,10 +2,12 @@
 // Uses runtime-loaded mpv_render_* function pointers passed from Rust so no C headers are required.
 
 #import <Cocoa/Cocoa.h>
+#import <OpenGL/OpenGL.h>
 #import <OpenGL/gl3.h>
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 // Subset of mpv/render.h and mpv/render_gl.h ABI (stable across libmpv v2).
 #define MPV_RENDER_PARAM_INVALID 0
@@ -49,13 +51,13 @@ static void *gl_get_proc_address(void *ctx, const char *name) {
     if (!gl_handle) {
         gl_handle = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_LAZY | RTLD_GLOBAL);
     }
-    void *sym = dlsym(gl_handle ? gl_handle : RTLD_DEFAULT, name);
-    return sym;
+    return dlsym(gl_handle ? gl_handle : RTLD_DEFAULT, name);
 }
 
 @interface VizorMpvLayer : CAOpenGLLayer
 @property (nonatomic, assign) void *mpvHandle;
 @property (nonatomic, assign) void *renderCtx;
+@property (nonatomic, assign) CGLContextObj savedGlCtx;
 @property (nonatomic, assign) VizorMpvRenderFns fns;
 @end
 
@@ -81,7 +83,7 @@ static void on_mpv_render_update(void *ctx) {
 - (CGLPixelFormatObj)copyCGLPixelFormatForDisplayMask:(uint32_t)mask {
     CGLPixelFormatAttribute attrs[] = {
         kCGLPFADoubleBuffer,
-        kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_3_2_Core,
+        kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_3_2Core,
         kCGLPFAAccelerated,
         kCGLPFAAllowOfflineRenderers,
         kCGLPFADisplayMask, (CGLPixelFormatAttribute)mask,
@@ -92,7 +94,7 @@ static void on_mpv_render_update(void *ctx) {
     if (CGLChoosePixelFormat(attrs, &pix, &npix) != kCGLNoError || !pix) {
         CGLPixelFormatAttribute fallback[] = {
             kCGLPFADoubleBuffer,
-            kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_3_2_Core,
+            kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_3_2Core,
             0
         };
         CGLChoosePixelFormat(fallback, &pix, &npix);
@@ -103,6 +105,8 @@ static void on_mpv_render_update(void *ctx) {
 - (CGLContextObj)copyCGLContextForPixelFormat:(CGLPixelFormatObj)pf {
     CGLContextObj glCtx = [super copyCGLContextForPixelFormat:pf];
     if (glCtx && !self.renderCtx && self.mpvHandle && self.fns.create) {
+        self.savedGlCtx = CGLRetainContext(glCtx);
+        CGLLockContext(glCtx);
         CGLSetCurrentContext(glCtx);
         mpv_opengl_init_params gl_init = {
             .get_proc_address = gl_get_proc_address,
@@ -120,6 +124,7 @@ static void on_mpv_render_update(void *ctx) {
                 self.fns.set_update_callback(rctx, on_mpv_render_update, (__bridge void *)self);
             }
         }
+        CGLUnlockContext(glCtx);
     }
     return glCtx;
 }
@@ -129,6 +134,7 @@ static void on_mpv_render_update(void *ctx) {
             forLayerTime:(CFTimeInterval)t
              displayTime:(const CVTimeStamp *)ts {
     (void)pf; (void)t; (void)ts;
+    CGLLockContext(ctx);
     CGLSetCurrentContext(ctx);
     if (self.renderCtx && self.fns.render) {
         GLint fbo = 0;
@@ -152,6 +158,82 @@ static void on_mpv_render_update(void *ctx) {
         glClear(GL_COLOR_BUFFER_BIT);
     }
     glFlush();
+    CGLUnlockContext(ctx);
+}
+
+- (BOOL)grabFrameToJpegPath:(NSString *)path width:(int)reqW height:(int)reqH {
+    if (!self.renderCtx || !self.fns.render || !self.savedGlCtx) {
+        return NO;
+    }
+    int w = reqW > 0 ? reqW : (int)(self.bounds.size.width * self.contentsScale);
+    int h = reqH > 0 ? reqH : (int)(self.bounds.size.height * self.contentsScale);
+    if (w <= 0 || h <= 0) return NO;
+    if (w > 1920) { h = (int)((double)h * 1920.0 / (double)w); w = 1920; }
+    if (h > 1080) { w = (int)((double)w * 1080.0 / (double)h); h = 1080; }
+
+    size_t byteCount = (size_t)w * (size_t)h * 4;
+    unsigned char *pixels = (unsigned char *)malloc(byteCount);
+    if (!pixels) return NO;
+
+    CGLLockContext(self.savedGlCtx);
+    CGLSetCurrentContext(self.savedGlCtx);
+
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+
+    GLuint fbo = 0, tex = 0;
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+
+    BOOL ok = NO;
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        mpv_opengl_fbo fbo_param = { .fbo = (int)fbo, .w = w, .h = h, .internal_format = GL_RGBA8 };
+        int flip_y = 0; // Top-down so NSBitmapImageRep matches right-side-up.
+        mpv_render_param params[] = {
+            { MPV_RENDER_PARAM_OPENGL_FBO, &fbo_param },
+            { MPV_RENDER_PARAM_FLIP_Y, &flip_y },
+            { MPV_RENDER_PARAM_INVALID, NULL },
+        };
+        if (self.fns.render(self.renderCtx, params) >= 0) {
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            ok = YES;
+        }
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+    glDeleteTextures(1, &tex);
+    glDeleteFramebuffers(1, &fbo);
+    CGLUnlockContext(self.savedGlCtx);
+
+    if (!ok) {
+        free(pixels);
+        return NO;
+    }
+
+    unsigned char *planes[1] = { pixels };
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:planes
+                      pixelsWide:w
+                      pixelsHigh:h
+                   bitsPerSample:8
+                 samplesPerPixel:4
+                        hasAlpha:YES
+                        isPlanar:NO
+                  colorSpaceName:NSCalibratedRGBColorSpace
+                     bytesPerRow:w * 4
+                    bitsPerPixel:32];
+    NSData *jpeg = [rep representationUsingType:NSBitmapImageFileTypeJPEG
+                                     properties:@{ NSImageCompressionFactor: @(0.88) }];
+    BOOL wrote = jpeg && [jpeg writeToFile:path atomically:YES];
+    free(pixels);
+    return wrote;
 }
 
 - (void)teardownRender {
@@ -159,8 +241,19 @@ static void on_mpv_render_update(void *ctx) {
         if (self.fns.set_update_callback) {
             self.fns.set_update_callback(self.renderCtx, NULL, NULL);
         }
+        if (self.savedGlCtx) {
+            CGLLockContext(self.savedGlCtx);
+            CGLSetCurrentContext(self.savedGlCtx);
+        }
         self.fns.free_ctx(self.renderCtx);
         self.renderCtx = NULL;
+        if (self.savedGlCtx) {
+            CGLUnlockContext(self.savedGlCtx);
+        }
+    }
+    if (self.savedGlCtx) {
+        CGLReleaseContext(self.savedGlCtx);
+        self.savedGlCtx = NULL;
     }
 }
 
@@ -172,6 +265,17 @@ static void run_on_main_sync(dispatch_block_t block) {
     } else {
         dispatch_sync(dispatch_get_main_queue(), block);
     }
+}
+
+// Compute the exact video frame in contentView coordinates from CSS (x, y, w, h) relative to WKWebView.
+// Using contentLayoutRect avoids shifting up by the macOS title bar height.
+static NSRect css_rect_in_content_view(NSWindow *win, double x, double y, double w, double h) {
+    NSRect layout = win.contentLayoutRect;
+    CGFloat nw = w > 1.0 ? w : 1.0;
+    CGFloat nh = h > 1.0 ? h : 1.0;
+    CGFloat nx = layout.origin.x + x;
+    CGFloat ny = layout.origin.y + layout.size.height - y - nh;
+    return NSMakeRect(nx, ny, nw, nh);
 }
 
 void *vizor_macos_create_mpv_view(void *ns_window_ptr, void *mpv_ctx, const VizorMpvRenderFns *fns) {
@@ -199,15 +303,11 @@ void vizor_macos_set_bounds(void *ns_window_ptr, void *ns_view_ptr, double x, do
     dispatch_async(dispatch_get_main_queue(), ^{
         NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
         NSView *host = (__bridge NSView *)ns_view_ptr;
-        NSView *content = win.contentView;
-        if (!content) return;
-        CGFloat ch = content.bounds.size.height;
-        CGFloat nw = w > 1.0 ? w : 1.0;
-        CGFloat nh = h > 1.0 ? h : 1.0;
-        CGFloat ny = ch - y - nh;
+        if (!win.contentView) return;
+        NSRect rect = css_rect_in_content_view(win, x, y, w, h);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        host.frame = NSMakeRect(x, ny, nw, nh);
+        host.frame = rect;
         host.layer.contentsScale = win.backingScaleFactor > 0 ? win.backingScaleFactor : 2.0;
         [CATransaction commit];
         [host.layer setNeedsDisplay];
@@ -220,11 +320,9 @@ void vizor_macos_client_to_screen(void *ns_window_ptr, double x, double y, doubl
         NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
         NSView *content = win.contentView;
         if (!content) return;
-        CGFloat ch = content.bounds.size.height;
-        CGFloat ny = ch - y - h;
-        NSRect winRect = [content convertRect:NSMakeRect(x, ny, w, h) toView:nil];
+        NSRect rect = css_rect_in_content_view(win, x, y, w, h);
+        NSRect winRect = [content convertRect:rect toView:nil];
         NSRect scrRect = [win convertRectToScreen:winRect];
-        // Tauri LogicalPosition uses top-left origin relative to the primary screen height.
         CGFloat primaryH = NSScreen.screens.count > 0 ? NSScreen.screens[0].frame.size.height : 0.0;
         sx = scrRect.origin.x;
         sy = primaryH - (scrRect.origin.y + scrRect.size.height);
@@ -233,13 +331,43 @@ void vizor_macos_client_to_screen(void *ns_window_ptr, double x, double y, doubl
     if (out_y) *out_y = sy;
 }
 
+void vizor_macos_attach_overlay(void *parent_ns_window_ptr, void *overlay_ns_window_ptr, int attach) {
+    if (!parent_ns_window_ptr || !overlay_ns_window_ptr) return;
+    run_on_main_sync(^{
+        NSWindow *parent = (__bridge NSWindow *)parent_ns_window_ptr;
+        NSWindow *overlay = (__bridge NSWindow *)overlay_ns_window_ptr;
+        if (attach) {
+            if (overlay.parentWindow != parent) {
+                [parent addChildWindow:overlay ordered:NSWindowAbove];
+            }
+        } else {
+            if (overlay.parentWindow == parent) {
+                [parent removeChildWindow:overlay];
+            }
+        }
+    });
+}
+
 int vizor_macos_is_minimized(void *ns_window_ptr) {
     __block int mini = 0;
     run_on_main_sync(^{
         NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
-        mini = win.isMiniaturized ? 1 : 0;
+        mini = (win.isMiniaturized || !win.isVisible) ? 1 : 0;
     });
     return mini;
+}
+
+int vizor_macos_grab_frame(void *ns_view_ptr, const char *out_path, int w, int h) {
+    if (!ns_view_ptr || !out_path) return 0;
+    __block int ok = 0;
+    NSString *path = [NSString stringWithUTF8String:out_path];
+    run_on_main_sync(^{
+        NSView *host = (__bridge NSView *)ns_view_ptr;
+        if ([host.layer isKindOfClass:[VizorMpvLayer class]]) {
+            ok = [(VizorMpvLayer *)host.layer grabFrameToJpegPath:path width:w height:h] ? 1 : 0;
+        }
+    });
+    return ok;
 }
 
 void vizor_macos_destroy_mpv_view(void *ns_view_ptr) {
