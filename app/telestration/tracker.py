@@ -28,6 +28,11 @@ except ImportError:  # pragma: no cover - exercised only in a broken installatio
 
 TRACK_HEIGHT = 540
 CUT_DISTANCE = 0.45  # Bhattacharyya distance between consecutive frames' colour histograms
+GRASS_FLOOR_MIN = 30  # never call anything darker than this grass
+GRASS_FLOOR_SHARE = 0.6  # pixels under 60% of the pitch's usual brightness are not grass (a dark shirt)
+SHIRT_PIXELS = 6  # fewest shirt pixels a colour is read from
+SHIRT_RADIUS = 30.0  # Lab distance within which a pixel still has the seed's shirt colour
+SHIRT_SHARE = 0.3  # this share of matching pixels is the seed's shirt for sure (distance 0); none is distance 1
 EDGE_SHRINK = 0.7  # a box against the frame edge at under 70% of its seed area is leaving the picture
 MODEL_NAME = "vittrack.onnx"
 MODEL_SHA256 = "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d"
@@ -117,19 +122,49 @@ def _scene_histogram(frame: Any) -> Any:
     return hist
 
 
-def _shirt_histogram(frame: Any, box: tuple[int, int, int, int]) -> Any:
-    """Colour of the upper body inside the box, grass masked out (None if too little is left)."""
+def _grass_floor(frame: Any) -> int:
+    """Darkest brightness still taken for grass on this frame.
+
+    A fixed floor took dark kits for grass: a small black or navy shirt is tinted green by
+    compression, so nearly all of it was masked out (a real 1600x900 screen recording,
+    2026-12-13). Grass is judged against this frame's own pitch instead."""
+    hsv = cv2.cvtColor(cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV)
+    green = hsv[cv2.inRange(hsv, (30, 40, 30), (90, 255, 255)) > 0]
+    if len(green) < 200:  # little pitch in view: keep the old floor
+        return GRASS_FLOOR_MIN
+    return max(GRASS_FLOOR_MIN, int(np.median(green[:, 2]) * GRASS_FLOOR_SHARE))
+
+
+def _shirt_pixels(frame: Any, box: tuple[int, int, int, int], floor: int | None = None) -> Any:
+    """Lab colours of the upper body inside the box, grass masked out (None if too few are left).
+
+    Lab keeps brightness, which a hue histogram dropped: the hue of a black or white shirt is only
+    noise, and a player 30 pixels tall leaves a few dozen shirt pixels, too few for a histogram."""
     x, y, w, h = box
     region = frame[max(0, y + int(h * 0.2)):max(0, y + int(h * 0.55)), max(0, x + int(w * 0.2)):max(0, x + int(w * 0.8))]
     if region.size == 0:
         return None
+    floor = _grass_floor(frame) if floor is None else floor
     hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
-    keep = cv2.bitwise_not(cv2.inRange(hsv, (30, 40, 30), (90, 255, 255)))
-    if cv2.countNonZero(keep) < 15:
+    keep = cv2.inRange(hsv, (30, 40, floor), (90, 255, 255)) == 0
+    if int(keep.sum()) < SHIRT_PIXELS:
         return None
-    hist = cv2.calcHist([hsv], [0, 1], keep, [18, 4], [0, 180, 0, 256])
-    cv2.normalize(hist, hist)
-    return hist
+    return cv2.cvtColor(region, cv2.COLOR_BGR2LAB)[keep].astype(np.float32)
+
+
+def _shirt_colour(pixels: Any) -> Any:
+    """The seed's shirt colour: the median of its pixels (None if they could not be read)."""
+    return None if pixels is None else np.median(pixels, axis=0)
+
+
+def _colour_distance(reference: Any, pixels: Any) -> float | None:
+    """0 while enough of the box still has the seed's shirt colour, 1 when none of it does; None when either
+    could not be read. A share of matching pixels, not an average colour: a player turning to show a big
+    white number on a dark shirt changes the average, but much of the shirt still matches."""
+    if reference is None or pixels is None:
+        return None
+    share = float(np.mean(np.linalg.norm(pixels - reference, axis=1) < SHIRT_RADIUS))
+    return max(0.0, 1.0 - share / SHIRT_SHARE)
 
 
 def to_pixels(box: list[float], size: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -184,16 +219,15 @@ def _follow(frames: Iterator[Any], seed: list[float], size: tuple[int, int], fps
         if index == 0:
             pixels = to_pixels(seed, size)
             tracker.init(frame, pixels)
-            reference = _shirt_histogram(frame, pixels)
+            reference = _shirt_colour(_shirt_pixels(frame, pixels))
             seed_area = pixels[2] * pixels[3]
             kind, value = flagger.push(tuple(seed))
         else:
             ok, found = tracker.update(frame)
             x, y, w, h = (int(v) for v in found)
             confidence = float(tracker.getTrackingScore()) if hasattr(tracker, "getTrackingScore") else float(ok)
-            shirt = _shirt_histogram(frame, (x, y, w, h)) if ok else None
-            colour = (cv2.compareHist(reference, shirt, cv2.HISTCMP_BHATTACHARYYA)
-                      if reference is not None and shirt is not None else None)
+            shirt = _shirt_pixels(frame, (x, y, w, h)) if ok and reference is not None else None
+            colour = _colour_distance(reference, shirt)
             against_edge = x <= 1 or y <= 1 or x + w >= size[0] - 1 or y + h >= size[1] - 1
             cut = cv2.compareHist(previous, scene, cv2.HISTCMP_BHATTACHARYYA) > CUT_DISTANCE
             kind, value = flagger.push(to_fractions((x, y, w, h), size), ok=bool(ok), confidence=confidence,
