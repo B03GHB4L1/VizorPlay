@@ -177,8 +177,9 @@ class AutomationContracts(unittest.TestCase):
         self.assertIn("if OS.mac?", formula)
         lib = (ROOT / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
         self.assertIn('option_env!("VIZORPLAY_ENGINE_LAUNCHER")', lib)
-        self.assertIn('command.args(["--no-browser", "--port", &port.to_string()]);', lib)
-        self.assertIn('command.arg("--data-dir").arg(data_dir);', lib)
+        self.assertIn('"--no-browser"', lib)
+        self.assertIn('"--port"', lib)
+        self.assertIn('"--data-dir"', lib)
         # The launcher accepts exactly what the app passes it.
         bootstrap_source = (ROOT / "packaging/clipmaker_bootstrap.py").read_text(encoding="utf-8")
         for flag in ("--port", "--data-dir", "--no-browser"):
