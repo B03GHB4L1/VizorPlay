@@ -148,6 +148,29 @@ class FeedCheckTests(unittest.TestCase):
         self.assertTrue(update_check.open_release_page(opener))
         opener.assert_called_once_with(update_check.RELEASES_URL)
 
+    def test_windows_update_check_never_calls_platform_machine(self):
+        from unittest.mock import patch
+        feed = json.dumps({"version": "9.9.9", "platforms": {"windows-x86_64": {"url": "https://example.test/a.exe"}}}).encode()
+        with patch.object(update_check.platform_module, "machine", side_effect=AssertionError("must not call WMI")):
+            result = update_check.check(
+                env={"PROCESSOR_ARCHITECTURE": "AMD64"},
+                platform="win32",
+                desktop=True,
+                fetch=lambda _url: feed,
+            )
+        self.assertTrue(result["available"])
+        self.assertEqual(result["install"], "in-app")
+
+    def test_windows_engine_disables_wmi_query(self):
+        import os
+        import platform
+        if os.name != "nt" or not hasattr(platform, "_wmi_query"):
+            self.skipTest("Windows WMI guard only applies on Windows")
+        with self.assertRaises(OSError):
+            platform._wmi_query("Win32_OperatingSystem", "Version")
+        self.assertTrue(platform.system())
+        self.assertTrue(platform.machine())
+
 
 class EngineRouteTests(unittest.TestCase):
     def setUp(self):

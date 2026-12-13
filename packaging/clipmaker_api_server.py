@@ -7,6 +7,7 @@ import json
 import math
 import mimetypes
 import os
+import platform
 import queue
 import re
 import shutil
@@ -22,6 +23,14 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse, parse_qs, unquote
+
+if os.name == "nt" and hasattr(platform, "_wmi_query"):
+    # CPython 3.12's _wmi.pyd can access-violate (0xc0000005) when WMI is slow or called from a worker thread.
+    # Raising OSError here makes platform.system()/release()/machine()/uname() fall back cleanly to Win32 APIs.
+    def _disable_wmi_query(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("WMI disabled for stability")
+
+    platform._wmi_query = _disable_wmi_query  # type: ignore[attr-defined]
 
 if getattr(sys, "frozen", False) and (sys.stdout is None or sys.stderr is None):
     log_dir = Path(os.environ.get("VIZORPLAY_DATA_DIR") or os.environ.get("CLIPMAKER_DATA_DIR") or Path.cwd())
