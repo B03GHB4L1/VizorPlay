@@ -171,7 +171,7 @@ static void on_mpv_render_update(void *ctx) {
     if (w > 1920) { h = (int)((double)h * 1920.0 / (double)w); w = 1920; }
     if (h > 1080) { w = (int)((double)w * 1080.0 / (double)h); h = 1080; }
 
-    size_t byteCount = (size_t)w * (size_t)h * 4;
+    size_t byteCount = (size_t)w * (size_t)h * 3;
     unsigned char *pixels = (unsigned char *)malloc(byteCount);
     if (!pixels) return NO;
 
@@ -201,8 +201,9 @@ static void on_mpv_render_update(void *ctx) {
             { MPV_RENDER_PARAM_INVALID, NULL },
         };
         if (self.fns.render(self.renderCtx, params) >= 0) {
+            glFinish();
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, pixels);
             ok = YES;
         }
     }
@@ -223,12 +224,12 @@ static void on_mpv_render_update(void *ctx) {
                       pixelsWide:w
                       pixelsHigh:h
                    bitsPerSample:8
-                 samplesPerPixel:4
-                        hasAlpha:YES
+                 samplesPerPixel:3
+                        hasAlpha:NO
                         isPlanar:NO
                   colorSpaceName:NSCalibratedRGBColorSpace
-                     bytesPerRow:w * 4
-                    bitsPerPixel:32];
+                     bytesPerRow:w * 3
+                    bitsPerPixel:24];
     NSData *jpeg = [rep representationUsingType:NSBitmapImageFileTypeJPEG
                                      properties:@{ NSImageCompressionFactor: @(0.88) }];
     BOOL wrote = jpeg && [jpeg writeToFile:path atomically:YES];
