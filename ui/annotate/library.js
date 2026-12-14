@@ -2,6 +2,7 @@
 // together). The open clip's session shows as a sequence on its timeline (sequence.js).
 // Sessions live in the project (app/telestration/clips.py, sessions.json).
 import { projectRequest } from "../projects.js";
+import { pictureFor, sendPicture } from "../picture-to-annotate.js";
 
 const enc = encodeURIComponent;
 export const editorUrl = (projectId, clipId) => `/annotate.html?project=${enc(projectId)}&clip=${enc(clipId)}`;
@@ -28,11 +29,16 @@ const day = (iso) => {
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
-/** "3 clips · 12 drawings · edited 2 Nov" */
+const isPicture = (clip) => clip.media === "picture";
+// How long a clip is, or "Picture" for a picture (a clip of one frame).
+const clipLength = (clip) => (isPicture(clip) ? "Picture" : seconds(clip.duration));
+
+/** "3 clips · 12 drawings · edited 2 Nov"; "2 pictures · ..." for a session of pictures. */
 export const sessionSummary = (session) => {
   const drawings = session.clips.reduce((sum, clip) => sum + (clip.drawings || 0), 0);
   const single = session.clips.length === 1;
-  const parts = [single ? seconds(session.clips[0].duration) : plural(session.clips.length, "clip"), plural(drawings, "drawing")];
+  const word = session.clips.every(isPicture) ? "picture" : "clip";
+  const parts = [single ? clipLength(session.clips[0]) : plural(session.clips.length, word), plural(drawings, "drawing")];
   const edited = day(session.updated_at);
   if (edited) parts.push(`edited ${edited}`);
   return parts.join(" · ");
@@ -96,10 +102,11 @@ export async function showLibrary(root, projectId, onStatus = () => {}) {
       const link = el("a", "annotate-session-clip-link");
       link.href = editorUrl(projectId, clip.id);
       link.append(el("span", "annotate-session-clip-name", clip.name),
-        el("span", "annotate-session-clip-meta", `${seconds(clip.duration)} · ${plural(clip.drawings || 0, "drawing")}`));
+        el("span", "annotate-session-clip-meta", `${clipLength(clip)} · ${plural(clip.drawings || 0, "drawing")}`));
       const drop = el("button", "annotate-session-drop");
       drop.type = "button";
       drop.setAttribute("aria-label", `Remove ${clip.name} from the session`);
+      if (isPicture(clip)) drop.title = "Remove this picture (it moves to the project's editor-trash folder)";
       drop.title = "Remove this clip (it moves to the project's editor-trash folder)";
       drop.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>';
       drop.onclick = () => {
@@ -179,6 +186,29 @@ export async function showLibrary(root, projectId, onStatus = () => {}) {
         job = (await projectRequest(`/api/editor-jobs/${jobId}`)).job;
       }
     } catch (problem) {
+      idle();
+      fail(problem.message);
+    }
+  };
+
+  // A picture already on this computer: the browser reads the file the analyst picks (no path leaves the page),
+  // and the engine keeps it in the project as a picture to draw on, in a session of its own.
+  const pictureInput = root.querySelector("[data-library-picture]");
+  pictureInput.onchange = async () => {
+    const file = pictureInput.files[0];
+    pictureInput.value = "";
+    if (!file) return;
+    const label = pictureInput.closest("label");
+    label.classList.add("is-busy");
+    add.disabled = true;
+    fail("");
+    addStatus.textContent = `Adding ${file.name}...`;
+    try {
+      const { clip, session } = await sendPicture(projectId, await pictureFor(file), file.name, "new");
+      addStatus.textContent = `Added to the session “${session.name}”. Opening it...`;
+      location.href = editorUrl(projectId, clip.id);
+    } catch (problem) {
+      label.classList.remove("is-busy");
       idle();
       fail(problem.message);
     }

@@ -567,3 +567,35 @@ body.annotate-page { overflow-y: auto; height: auto; min-height: 100vh; }
 .annotate-length-edit input { width: 100%; min-width: 0; }
 .annotate-length-edit button { min-width: 0; white-space: normal; }
 .annotate-length-edit p { grid-column: 1 / -1; margin: 0; }
+
+/* A picture (a clip of one frame): shown in an image; the video, the timeline and the tools that work through time
+   are not there (annotate.js, showPicture). */
+.annotate-stage img[data-still] { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: fill; user-select: none; pointer-events: none; }
+.annotate-stage img[data-still][hidden] { display: none; }
+.annotate-picture-mode .annotate-stage video,
+.annotate-picture-mode .annotate-transport,
+.annotate-picture-mode .annotate-timeline,
+.annotate-picture-mode [data-animations-open],
+.annotate-picture-mode [data-screenshot],
+.annotate-picture-mode [data-tool="follow"],
+.annotate-picture-mode [data-tool="player"],
+.annotate-picture-mode [data-tool="minimap"],
+.annotate-picture-mode [data-freeze],
+.annotate-picture-mode [data-board],
+.annotate-picture-mode [data-picture],
+.annotate-picture-mode [data-picture-panel],
+.annotate-picture-mode [data-pitch-go],
+.annotate-picture-mode [data-pitch-follow],
+.annotate-picture-mode [data-pitch-progress],
+.annotate-picture-mode [data-pitch-next],
+.annotate-picture-mode [data-follow-panel],
+.annotate-picture-mode [data-animations],
+.annotate-picture-mode [data-timing],
+.annotate-picture-mode [data-parts-panel],
+.annotate-picture-mode [data-freeze-panel] { display: none !important; }
+.annotate-picture-session { display: flex; flex: none; align-items: baseline; gap: 10px; margin: 0; white-space: nowrap; color: var(--cm-muted); font-size: 11px; }
+.annotate-picture-session a { color: var(--cm-ink); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.annotate-library-picture { position: relative; display: inline-flex; align-items: center; }
+.annotate-library-picture input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.annotate-library-picture:focus-within { outline: 2px solid var(--annotate-freeze); outline-offset: 2px; }
+.annotate-library-picture.is-busy { opacity: 0.6; pointer-events: none; }

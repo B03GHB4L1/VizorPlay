@@ -1,5 +1,6 @@
 import { saveProject, flushProject, newProject, rememberProject, projectRequest, beginProjectOperation, deleteButton } from "./projects.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
+import { frameButton } from "./picture-to-annotate.js";
 
 const body = document.body;
 const drawerButton = document.querySelector("[data-drawer-toggle]");
@@ -552,6 +553,17 @@ document.querySelector("[data-batch-fetch]").addEventListener("click", async (ev
   finally { finish?.(); button.disabled = false; }
 });
 const matchVideo = document.querySelector("[data-match-video]");
+// Frame to Annotate: the frame on show, as a picture to draw on in Annotate (ui/picture-to-annotate.js).
+{
+  const button = frameButton(matchVideo, {
+    name: () => `${activeMatch.home_team || "Home"} v ${activeMatch.away_team || "Away"}`,
+    className: "",
+    projectId: () => activeMatch.id,
+    onStatus: (text, failed) => { if (failed) showToast(text); },
+  });
+  button.disabled = true; // until footage is loaded, like the other player controls
+  document.querySelector("[data-player-controls]").append(button);
+}
 const matchFrame = document.querySelector(".match-frame");
 const previewName = document.querySelector(".preview-top span:first-child");
 const previewDuration = document.querySelector(".preview-top span:last-child");
@@ -1055,7 +1067,7 @@ new MutationObserver(renderTimelineMarkers).observe(
 );
 const setPlayerEnabled = (enabled) => {
   document
-    .querySelectorAll("[data-player-toggle], [data-step], [data-playback-rate], [data-mute], [data-set-marker]")
+    .querySelectorAll("[data-player-toggle], [data-step], [data-playback-rate], [data-mute], [data-set-marker], [data-player-controls] .frame-to-annotate")
     .forEach((control) => {
       control.disabled = !enabled;
     });

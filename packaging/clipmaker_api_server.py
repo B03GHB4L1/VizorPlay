@@ -2175,6 +2175,50 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         # Copying or converting a long clip takes a while: it runs in the background and the page polls its progress.
         self.send_json(HTTPStatus.ACCEPTED, {"job": self.tracking_jobs.start(work), "file": selected.name})
 
+    def annotate_picture(self, project_id: str) -> None:
+        """POST /api/editor-pictures/<project id>?to=new|frames: a picture to annotate, as the body (PNG, JPEG or
+        WebP; the page converts anything else to PNG first), its name in X-File-Name. It becomes a one-frame clip in
+        a new session of its own ("new", a picture chosen on this computer) or in the project's "Match frames"
+        session ("frames", a frame sent from one of the app's players). The body is bytes, never a path."""
+        from telestration import pictures
+        from telestration.clips import FRAMES_SESSION, PROJECT_ID
+        target = parse_qs(urlparse(self.path).query).get("to", ["new"])[0]
+        if target not in ("new", "frames"):
+            raise ValueError("Unknown picture destination.")
+        if not PROJECT_ID.match(project_id or "") or self.store.get(project_id) is None:
+            raise ValueError("Open a saved project before adding a picture.")
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0 or length > pictures.MAX_BYTES:
+            raise ValueError("A picture must be under 20 MB.")
+        data = self.rfile.read(length)
+        self._body_read = getattr(self, "_body_read", 0) + len(data)
+        if len(data) != length:
+            raise ValueError("The picture did not arrive in full; nothing was added.")
+        clips = self.editor_clips
+        clip = clips.import_picture(project_id, data, unquote(self.headers.get("X-File-Name", "")))
+        try:
+            if target == "frames":
+                session = clips.add_to_session(project_id, clip["id"], clips.frames_session(project_id), FRAMES_SESSION,
+                                               frames=True)
+            else:
+                session = clips.add_to_session(project_id, clip["id"], None, clip["name"])
+        except BaseException:
+            clips.remove_clip(project_id, clip["id"])
+            raise
+        self.send_json(HTTPStatus.CREATED, {"clip": clip, "session": {"id": session["id"], "name": session["name"],
+                                                                      "count": len(session["clips"])}})
+
+    def video_clip(self, project_id: str, clip_id: str) -> tuple[dict[str, Any], Path] | None:
+        """A clip of the project that is a video; a picture is refused (it has no frames to follow or export)."""
+        try:
+            record, video = self.editor_clips.get(project_id, clip_id)
+        except LookupError as error:
+            self.send_post_error(HTTPStatus.NOT_FOUND, str(error))
+            return None
+        if record.get("kind") == "picture":
+            raise ValueError("This is a picture, not a video: export it as a picture instead.")
+        return record, video
+
     def editor_sessions(self, path: str, body: dict[str, Any] | None) -> None:
         """The project's annotate sessions (GET), or rename / delete a session, or remove one clip (POST)."""
         parts = path.split("/")
@@ -2279,11 +2323,10 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         parts = path.split("/")
         if len(parts) != 6:
             raise ValueError("Unknown editor request")
-        try:
-            record, video = self.editor_clips.get(parts[3], parts[4])
-        except LookupError as error:
-            self.send_post_error(HTTPStatus.NOT_FOUND, str(error))
+        found = self.video_clip(parts[3], parts[4])
+        if found is None:
             return
+        record, video = found
         start, end = body.get("from_frame"), body.get("to_frame")
         for value in (start, end):
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < record["frames"]:
@@ -2313,11 +2356,10 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         parts = path.split("/")
         if len(parts) != 6:
             raise ValueError("Unknown editor request")
-        try:
-            record, video = self.editor_clips.get(parts[3], parts[4])
-        except LookupError as error:
-            self.send_post_error(HTTPStatus.NOT_FOUND, str(error))
+        found = self.video_clip(parts[3], parts[4])
+        if found is None:
             return
+        record, video = found
         from telestration import camera
         start, end = body.get("from_frame"), body.get("to_frame")
         for value in (start, end):
@@ -2373,11 +2415,10 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         parts = path.split("/")
         if len(parts) != 6:
             raise ValueError("Unknown editor request")
-        try:
-            record, video = self.editor_clips.get(parts[3], parts[4])
-        except LookupError as error:
-            self.send_post_error(HTTPStatus.NOT_FOUND, str(error))
+        found = self.video_clip(parts[3], parts[4])
+        if found is None:
             return
+        record, video = found
         frame = body.get("frame")
         if isinstance(frame, bool) or not isinstance(frame, int) or not 0 <= frame < record["frames"]:
             raise ValueError("Find players on a frame of the clip.")
@@ -2420,11 +2461,10 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         parts = path.split("/")
         if len(parts) != 6:
             raise ValueError("Unknown editor request")
-        try:
-            record, video = self.editor_clips.get(parts[3], parts[4])
-        except LookupError as error:
-            self.send_post_error(HTTPStatus.NOT_FOUND, str(error))
+        found = self.video_clip(parts[3], parts[4])
+        if found is None:
             return
+        record, video = found
         document = self.editor_clips.load_annotations(parts[3], parts[4])
         session = self.editor_exports.create(parts[3], parts[4], record, video, document)
         self.send_json(HTTPStatus.CREATED, {"export": session})
@@ -2945,6 +2985,9 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 return
             if path.startswith("/api/editor-exports/") and path.endswith("/overlays"):
                 self.receive_overlays(path.split("/")[-2])
+                return
+            if path.startswith("/api/editor-pictures/") and path.count("/") == 3:
+                self.annotate_picture(path.split("/")[3])
                 return
             if path == "/api/editor-sequences/cards":
                 self.receive_card()

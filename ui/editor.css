@@ -257,6 +257,8 @@
 .transport .play-toggle { width: 44px; border-color: var(--cm-ink); background: var(--cm-ink); color: #fff; }
 .transport .play-toggle:hover:not(:disabled) { background: #2c2f29; }
 .transport svg { width: 14px; height: 14px; fill: currentColor; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+.transport .frame-to-annotate { display: inline-flex; width: auto; padding: 0 10px; font: inherit; font-size: 11px; white-space: nowrap; }
+.transport .frame-to-annotate svg { fill: none; }
 .play-all { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 0 8px; font-size: 11px; color: var(--cm-muted); cursor: pointer; }
 .play-all input { width: 14px; height: 14px; min-height: 0; margin: 0; accent-color: var(--cm-ink); }
 .clip-clock { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }

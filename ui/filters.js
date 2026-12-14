@@ -1,6 +1,7 @@
 import { saveProject, flushProject, newProject, rememberProject } from "./projects.js";
 import { annotateClip, revealFolder, saveClip } from "./save-clip.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
+import { frameButton } from "./picture-to-annotate.js";
 import {
   duration, exportWindows, formatClock, isTrimmed, normaliseClips, parseClock,
   restoreSelection, totalDuration, trimClip,
@@ -23,6 +24,13 @@ const jobProgress = document.querySelector("[data-job-progress]");
 const cancelJobButton = document.querySelector("[data-cancel-job]");
 const snapshotSelect = document.querySelector("[data-snapshot-select]");
 const video = document.querySelector("[data-editor-video]");
+// Frame to Annotate: the frame on show, as a picture to draw on in Annotate (ui/picture-to-annotate.js).
+document.querySelector(".viewer .transport").insertBefore(frameButton(video, {
+  // The clip's first moment ("Saka - Pass @ 34:10 (P1)"), not the whole list of moments it covers.
+  name: () => document.querySelector("[data-trim-label]")?.textContent.split(" + ")[0].trim() || "Filter",
+  className: "frame-to-annotate-transport",
+  projectId: () => activeMatch?.id || "",
+}), document.querySelector(".viewer .transport [data-clip-clock]"));
 const track = document.querySelector("[data-clip-list]");
 const snapshotStorageKey = "clipmaker.filter-snapshots.v1";
 const PERIOD_KEYS = { 1: "1H", 2: "2H", 3: "ET1", 4: "ET2", 5: "PEN" };

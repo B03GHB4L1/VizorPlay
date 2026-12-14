@@ -4,6 +4,7 @@
 // browser. A small pop-up then says where it went and offers to open the folder.
 
 import { FULLSCREEN_ICON, openChartFullscreen } from "./chart-fullscreen.js";
+import { frameButton } from "./picture-to-annotate.js";
 
 const post = async (path, body) => {
   const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
@@ -318,7 +319,8 @@ export const annotateClip = async (url, name, button, projectId = activeProjectI
 const activeProjectId = () => new URLSearchParams(window.location.search).get("project")
   || sessionStorage.getItem("clipmaker.active-match") || "";
 
-/** "Save clip" and "Annotate" buttons for a watched clip ({url, name}). */
+/** "Save clip", "Annotate" and "Frame to Annotate" buttons for a watched clip ({url, name}); the frame is taken from
+ * the video in the same player block (.native-watch). */
 export const saveClipButton = (file, what = "Clip", className = "native-button") => {
   const button = document.createElement("button");
   button.type = "button";
@@ -334,6 +336,11 @@ export const saveClipButton = (file, what = "Clip", className = "native-button")
   // Lays out as two siblings in whatever row holds it.
   const pair = document.createElement("span");
   pair.style.display = "contents";
-  pair.append(button, annotate);
+  const frame = frameButton(() => pair.closest(".native-watch")?.querySelector("video"), {
+    name: () => String(file.name || what).replace(/\.(mp4|m4v|mov|mkv|webm)$/i, ""),
+    className: `${className} native-secondary`,
+    onStatus: (text, failed) => { if (failed) show({ title: "Could not send the frame", file: text, error: true }); },
+  });
+  pair.append(button, annotate, frame);
   return pair;
 };

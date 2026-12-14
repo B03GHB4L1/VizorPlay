@@ -522,7 +522,7 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
       const zoom = Math.max(1, style.zoom || 2);
       if (source) {
         // The picture under the oval, enlarged about its centre, clipped to the oval.
-        const size = (Number(source.videoWidth) || source.width || w) / w;
+        const size = (Number(source.videoWidth) || Number(source.naturalWidth) || source.width || w) / w;
         const wide = (rx * w * 2) / zoom;
         const tall = (ry * h * 2) / zoom;
         ctx.save();

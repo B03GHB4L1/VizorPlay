@@ -330,8 +330,12 @@ class SharedUiTests(unittest.TestCase):
         self.assertIn("Annotate", (UI / "save-clip.js").read_text(encoding="utf-8"))
         self.assertIn("data-render-annotate", (UI / "filters.html").read_text(encoding="utf-8"))
         self.assertIn("annotateClip(result.file.url", (UI / "filters.js").read_text(encoding="utf-8"))
-        # Intake only links to the Annotate tab (a nav item on every page); it offers no clip to annotate.
-        self.assertNotIn("annotate", (UI / "app.js").read_text(encoding="utf-8").lower())
+        # Intake only links to the Annotate tab (a nav item on every page); it offers no clip to annotate. Its footage
+        # preview can send the frame on show as a picture (Frame to Annotate), which is not a clip.
+        intake = (UI / "app.js").read_text(encoding="utf-8")
+        self.assertIn('import { frameButton } from "./picture-to-annotate.js";', intake)
+        for clip_to_annotate in ("annotate.html", "annotateClip", "/api/editor/clips", "data-render-annotate"):
+            self.assertNotIn(clip_to_annotate, intake)
         home = (UI / "index.html").read_text(encoding="utf-8").lower()
         self.assertEqual(home.count("annotate"), 2 * home.count('href="/annotate.html"'))  # each link and its label
 

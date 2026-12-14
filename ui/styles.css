@@ -2095,3 +2095,7 @@ input:focus {
   overflow: auto;
   resize: vertical;
 }
+
+/* Frame to Annotate (ui/picture-to-annotate.js): beside every match player. */
+button.frame-to-annotate.frame-to-annotate { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+.frame-to-annotate svg { flex: none; }

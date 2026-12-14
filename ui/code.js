@@ -11,6 +11,7 @@ import { LINK_LIMITS, linkSummary, linkTargets, pruneLinks, setStart, toggleLink
 import { History, linkedChanges, nudged, parseSquad, squadText, startingTags, toggleInterval, toggledTags } from "./code/edits.js";
 import { showSaved, showSaveError } from "./save-clip.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
+import { frameButton } from "./picture-to-annotate.js";
 import { LivePlayer, RECORDING_STATES, liveSummary, markerText, nextKickoff } from "./code/live.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -18,6 +19,8 @@ const params = new URLSearchParams(location.search);
 const projectId = params.get("project") || sessionStorage.getItem("clipmaker.active-match") || "";
 
 const video = $("[data-video]");
+// Frame to Annotate: the frame on show, as a picture to draw on in Annotate (ui/picture-to-annotate.js).
+$(".code-transport").append(frameButton(video, { name: () => "Code", className: "", projectId }));
 const status = $("[data-code-status]");
 const errorBox = $("[data-code-error]");
 const grid = $("[data-code-grid]");
