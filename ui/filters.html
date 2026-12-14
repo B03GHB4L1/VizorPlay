@@ -11,10 +11,10 @@
     <link rel="stylesheet" href="filters.css?v=4" />
     <link rel="stylesheet" href="compact.css?v=15" />
     <link rel="stylesheet" href="design.css?v=6" />
-    <link rel="stylesheet" href="editor.css?v=16" />
+    <link rel="stylesheet" href="editor.css?v=19" />
     <link rel="stylesheet" href="theme-dark.css?v=1" /><link rel="stylesheet" href="theme.css?v=1" />
     <link rel="preload" href="assets/fonts/GeistMono-Variable.ttf" as="font" type="font/ttf" crossorigin />
-    <script type="module" src="filters.js?v=25"></script>
+    <script type="module" src="filters.js?v=26"></script>
     <script type="module" src="update.js?v=1"></script>
     <script type="module" src="audio-warm.js?v=2"></script>
   </head>
@@ -261,7 +261,11 @@
           </div>
 
           <div class="rail-foot">
-            <button type="submit" class="primary-button filter-preview-button">Find clips</button>
+            <div class="rail-actions">
+              <button type="submit" class="primary-button filter-preview-button">Find clips</button>
+              <button type="button" class="filter-add-button" data-add-clips hidden
+                title="Add the clips these filters find after the ones on the timeline, keeping your edits. Clips already there are added again.">Add to timeline</button>
+            </div>
             <p class="summary-note" data-summary-note>Find clips to build the timeline.</p>
           </div>
         </form>
@@ -313,18 +317,18 @@
                   </fieldset>
                   <p class="trim-length"><span>Length</span><strong data-clip-duration>0.0s</strong></p>
                   <div class="trim-actions">
-                    <button type="button" class="text-button" data-split-clip title="Cut this clip in two at the playhead (S)" aria-label="Split at playhead">Split</button>
-                    <button type="button" class="text-button" data-reset-clip>Reset timing</button>
-                    <button type="button" class="text-button danger" data-remove-clip>Remove clip</button>
+                    <button type="button" class="text-button" data-split-clip title="Cut this clip in two at the playhead (S)" aria-label="Split at playhead">Split</button><button type="button" class="text-button" data-duplicate-clip title="Put a copy of this clip right after it, to show it twice or cut it another way (D)" aria-label="Duplicate clip">Duplicate</button>
+                    <button type="button" class="text-button" data-reset-clip aria-label="Reset timing" title="Put the clip back to the times it was found with">Reset</button>
+                    <button type="button" class="text-button danger" data-remove-clip aria-label="Remove clip" title="Take this clip off the timeline">Remove</button>
                   </div>
                 </div>
                 <div class="editor-keys">
                   <p>Drag a clip's edges on the bar or timeline to trim it. Tick clips to build a set.</p>
                   <dl>
                     <div><dt><kbd>Space</kbd> <kbd>F</kbd></dt><dd>Play / full screen</dd></div>
-                    <div><dt><kbd>I</kbd> <kbd>O</kbd> <kbd>S</kbd></dt><dd>Start / end / split</dd></div>
-                    <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Seek 1 second</dd></div>
-                    <div><dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Previous / next clip</dd></div>
+                    <div><dt><kbd>I</kbd> <kbd>O</kbd></dt><dd>Set start / end</dd></div>
+                    <div><dt><kbd>S</kbd> <kbd>D</kbd></dt><dd>Split / duplicate</dd></div>
+                    <div><dt><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Seek 1s / change clip</dd></div>
                   </dl>
                 </div>
                 <div class="render-fallback" data-render-fallback hidden>

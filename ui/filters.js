@@ -4,7 +4,7 @@ import { watchStalls, showProgress } from "./playback-guard.js";
 import { frameButton } from "./picture-to-annotate.js";
 import { fullscreenButton } from "./fullscreen-player.js";
 import {
-  MIN_CLIP, duration, exportWindows, formatClock, isTrimmed, nextClipId, normaliseClips, parseClock,
+  MIN_CLIP, appendClips, duplicateClip, duration, exportWindows, formatClock, isTrimmed, nextClipId, normaliseClips, parseClock,
   restoreSelection, splitClip, totalDuration, trimClip,
 } from "./timeline.js";
 
@@ -654,6 +654,7 @@ const resetPreview = () => {
   lastRemoved = undefined;
   field("preview-results").hidden = true;
   field("editor-empty").hidden = false;
+  showRailActions();
   refreshExportState();
   field("summary-note").textContent = "Find clips to build the timeline.";
 };
@@ -912,7 +913,8 @@ const renderTimeline = () => {
   field("preview-noun").textContent = clips.length === 1 ? "clip" : "clips";
   field("total-duration").textContent = clips.length ? `· ${formatClock(totalDuration(clips), false)}` : "";
   field("undo-remove").hidden = !lastRemoved;
-  field("undo-remove").textContent = lastRemoved?.kind === "split" ? "Undo split" : "Undo remove";
+  field("undo-remove").textContent = lastRemoved?.label || "Undo remove";
+  showRailActions();
   renderFocus();
   refreshExportState();
 };
@@ -986,11 +988,53 @@ const splitAtPlayhead = () => {
   const index = focusIndex;
   clips.splice(index, 1, ...halves);
   if (selected.has(clip.id)) selected.add(halves[1].id);
-  lastRemoved = { kind: "split", clip, index };
+  lastRemoved = { kind: "split", clip, index, label: "Undo split" };
   focusIndex = index + 1;
   renderTimeline();
   persistFilters();
   showClip(focusIndex, { at: halves[1].start });
+};
+
+// A copy of the clip in the player, right after it: the same moment twice in a reel, or two cuts of it
+// trimmed differently. A ticked clip's copy is ticked too.
+const duplicateFocused = () => {
+  const index = focusIndex;
+  const result = duplicateClip(clips, index);
+  if (!result) return;
+  if (selected.has(clips[index].id)) selected.add(result.copy.id);
+  clips = result.clips;
+  lastRemoved = { kind: "add", ids: [result.copy.id], index: index + 1, label: "Undo duplicate" };
+  focusIndex = index + 1;
+  renderTimeline();
+  persistFilters();
+  if (hasFootage()) showClip(focusIndex);
+};
+
+// Clips found with the current filters go after the timeline's own; its clips, trims and order stay.
+const addFoundClips = (windows) => {
+  const { clips: next, added, repeats } = appendClips(clips, windows);
+  if (!added.length) {
+    field("summary-note").textContent = "No matching clips to add. Adjust the filters.";
+    return;
+  }
+  const index = clips.length;
+  clips = next;
+  lastRemoved = { kind: "add", ids: added.map((clip) => clip.id), index, label: "Undo add" };
+  focusIndex = index;
+  renderTimeline();
+  persistFilters();
+  if (hasFootage()) showClip(index);
+  field("summary-note").textContent = `Added ${clipCount(added.length)}${repeats ? ` (${repeats} already on the timeline)` : ""}. `
+    + `${clipCount(clips.length)} on the timeline.`;
+};
+
+// "Add to timeline" shows once there is a timeline to add to; Find clips then starts a new one.
+const showRailActions = () => {
+  const built = clips.length > 0;
+  field("add-clips").hidden = !built;
+  form.querySelector("[type=submit]").title = built
+    ? "Start a new timeline with the clips these filters find, in place of this one (Undo brings it back)"
+    : "Put every clip these filters find on the timeline";
 };
 
 const refreshExportState = () => {
@@ -1383,7 +1427,7 @@ const startExport = async () => {
   }
 };
 
-const buildPreview = async () => {
+const buildPreview = async ({ add = false } = {}) => {
   if (activeJobId || previewBusy) return;
   if (!activeMatch?.id) {
     showToast("Choose a match first.");
@@ -1393,12 +1437,18 @@ const buildPreview = async () => {
     showToast("Add a saved match above, or scrape one in Intake, before finding clips.");
     return;
   }
-  resetPreview();
+  const adding = add && clips.length > 0;
+  // A timeline that is replaced can be brought back, edits and all.
+  const previous = clips.length && !adding
+    ? { clips: clips.map((clip) => ({ ...clip })), selected: new Set(selected), focusIndex, scope: exportScope() }
+    : null;
+  if (!adding) resetPreview();
   const generation = previewRevision;
   previewBusy = true;
   const button = form.querySelector("[type=submit]");
-  button.disabled = true;
-  field("summary-note").textContent = "Finding clips...";
+  const buttons = [button, field("add-clips")];
+  buttons.forEach((item) => { item.disabled = true; });
+  field("summary-note").textContent = adding ? "Finding clips to add..." : "Finding clips...";
   try {
     const result = await apiRequest("/api/previews", {
       method: "POST",
@@ -1408,8 +1458,16 @@ const buildPreview = async () => {
       }),
     });
     if (generation !== previewRevision) return;
+    if (adding) {
+      addFoundClips(result.windows);
+      return;
+    }
     setRadio("export-scope", "all");
     showClips(result.windows);
+    if (previous) {
+      lastRemoved = { kind: "replace", ...previous, label: "Undo new timeline" };
+      renderTimeline();
+    }
     await persistFilters();
     field("summary-note").textContent = clips.length
       ? `${clipCount(clips.length)} ready to review.`
@@ -1422,7 +1480,7 @@ const buildPreview = async () => {
     field("summary-note").textContent = error.message;
   } finally {
     previewBusy = false;
-    button.disabled = false;
+    buttons.forEach((item) => { item.disabled = false; });
   }
 };
 
@@ -1677,7 +1735,20 @@ field("clear-preview").onclick = () => {
 field("undo-remove").onclick = () => {
   if (!lastRemoved) return;
   const { kind, clip, index, wasSelected } = lastRemoved;
-  if (kind === "split") {
+  let focusAfter = index;
+  if (kind === "add") {
+    // Take the added clips (or the copy) off again; the player goes back to the clip before them.
+    const ids = new Set(lastRemoved.ids);
+    clips = clips.filter((item) => !ids.has(item.id));
+    ids.forEach((id) => selected.delete(id));
+    focusAfter = Math.max(0, Math.min(index - 1, clips.length - 1));
+  } else if (kind === "replace") {
+    clips = lastRemoved.clips;
+    selected = lastRemoved.selected;
+    setRadio("export-scope", lastRemoved.scope);
+    focusAfter = Math.min(lastRemoved.focusIndex, clips.length - 1);
+    field("summary-note").textContent = `${clipCount(clips.length)} back on the timeline.`;
+  } else if (kind === "split") {
     // Put the whole clip back in place of its two halves (they are still side by side at `index`).
     const [, second] = clips.splice(index, 2, clip);
     if (second) selected.delete(second.id);
@@ -1688,8 +1759,9 @@ field("undo-remove").onclick = () => {
   lastRemoved = undefined;
   field("editor-empty").hidden = true;
   field("preview-results").hidden = false;
+  focusIndex = focusAfter;
   renderTimeline();
-  showClip(index);
+  showClip(focusAfter);
   persistFilters();
 };
 field("play-clip").onclick = togglePlay;
@@ -1704,6 +1776,8 @@ field("reset-clip").onclick = () => {
 };
 field("remove-clip").onclick = () => removeClip(focusIndex);
 field("split-clip").onclick = splitAtPlayhead;
+field("duplicate-clip").onclick = duplicateFocused;
+field("add-clips").onclick = () => buildPreview({ add: true });
 field("render-clip").onclick = renderClip;
 field("select-all-clips").onclick = () => {
   selected = new Set(clips.map((clip) => clip.id));
@@ -1837,6 +1911,9 @@ document.querySelector(".editor").addEventListener("keydown", (event) => {
   } else if (key === "f") {
     event.preventDefault();
     fullscreenToggle.toggle();
+  } else if (key === "d") {
+    event.preventDefault();
+    duplicateFocused();
   } else if (key === "s" && !fallbackMode) {
     event.preventDefault();
     splitAtPlayhead();

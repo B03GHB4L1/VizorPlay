@@ -61,6 +61,29 @@ export const splitClip = (clip, seconds, nextId) => {
 // An id one above the highest in use, so it is new.
 export const nextClipId = (clips) => Math.max(0, ...clips.map((clip) => Number(clip.id) || 0)) + 1;
 
+// Two clips cut from the same moment of the same match (as found, before any trim).
+export const sameMoment = (a, b) => (a.match_id || "") === (b.match_id || "") && a.period === b.period
+  && Math.abs(a.source_start - b.source_start) < 0.05 && Math.abs(a.source_end - b.source_end) < 0.05;
+
+// Found clips added after the timeline's own, with new ids. A moment already on the timeline is added again
+// (a reel may show it twice); `repeats` says how many were.
+export const appendClips = (clips, windows) => {
+  let id = nextClipId(clips);
+  const added = normaliseClips(windows).map((clip) => ({ ...clip, id: id++ }));
+  return {
+    clips: [...clips, ...added],
+    added,
+    repeats: added.filter((clip) => clips.some((other) => sameMoment(other, clip))).length,
+  };
+};
+
+// A copy of clip `index` with a new id, placed right after it.
+export const duplicateClip = (clips, index) => {
+  if (!clips[index]) return null;
+  const copy = { ...clips[index], id: nextClipId(clips) };
+  return { clips: [...clips.slice(0, index + 1), copy, ...clips.slice(index + 1)], copy };
+};
+
 export const isTrimmed = (clip) =>
   Math.abs(clip.start - clip.source_start) > 0.05 || Math.abs(clip.end - clip.source_end) > 0.05;
 

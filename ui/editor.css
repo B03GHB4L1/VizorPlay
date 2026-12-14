@@ -153,6 +153,15 @@
   border-top: 1px solid var(--cm-rule);
 }
 .rail-foot .filter-preview-button { width: 100%; min-height: 40px; }
+/* With a timeline built, Find clips replaces it and Add to timeline adds to it, side by side. */
+.rail-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 6px; }
+.rail-actions .filter-add-button {
+  min-height: 40px; padding: 0 10px; border: 1px solid var(--cm-ink); border-radius: 5px; background: transparent; color: var(--cm-ink);
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+.rail-actions .filter-add-button:hover:not(:disabled) { background: #bdf51e; border-color: #11130f; color: #11130f; }
+.rail-actions .filter-add-button:disabled { opacity: .5; cursor: default; }
+.rail-actions [hidden] { display: none; }
 .rail-foot .summary-note { margin: 0; color: var(--cm-muted); font-size: 11px; }
 
 /* ---- Editor --------------------------------------------------------- */
@@ -366,7 +375,7 @@
 .trim-length { display: grid; margin: 0; font-size: 12px; }
 .trim-length span { color: var(--cm-muted); font-size: 10px; }
 .trim-length strong { min-height: 32px; display: flex; align-items: center; font-weight: 600; font-variant-numeric: tabular-nums; }
-.trim-actions { display: flex; gap: 14px; margin-left: auto; min-height: 32px; align-items: center; }
+.trim-actions { display: flex; gap: 10px; margin-left: auto; min-height: 32px; align-items: center; }
 @container editor (min-width: 860px) {
   .trim-edge input { flex: 1; min-width: 0; }
   .trim-edge { width: 100%; }
