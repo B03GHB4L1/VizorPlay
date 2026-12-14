@@ -12,6 +12,7 @@ import { History, linkedChanges, nudged, parseSquad, squadText, startingTags, to
 import { showSaved, showSaveError } from "./save-clip.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
 import { frameButton } from "./picture-to-annotate.js";
+import { fullscreenButton } from "./fullscreen-player.js";
 import { LivePlayer, RECORDING_STATES, liveSummary, markerText, nextKickoff } from "./code/live.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -21,6 +22,8 @@ const projectId = params.get("project") || sessionStorage.getItem("clipmaker.act
 const video = $("[data-video]");
 // Frame to Annotate: the frame on show, as a picture to draw on in Annotate (ui/picture-to-annotate.js).
 $(".code-transport").append(frameButton(video, { name: () => "Code", className: "", projectId }));
+// Full screen: the video and its transport over the whole screen. No letter shortcut: letters are coding hotkeys here.
+$(".code-transport").append(fullscreenButton($(".code-centre"), { fill: ".code-stage", keep: [".code-transport", ".code-live-bar"], video }));
 const status = $("[data-code-status]");
 const errorBox = $("[data-code-error]");
 const grid = $("[data-code-grid]");

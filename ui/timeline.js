@@ -46,6 +46,21 @@ export const trimClip = (clip, edge, seconds, limit = Infinity) => {
   return { ...clip, end: round1(Math.max(Math.min(seconds, latest), clip.start + MIN_CLIP)) };
 };
 
+// Cut a clip in two at `seconds` (video time). Both halves must be at least MIN_CLIP long, or
+// nothing is split (null). The second half gets `nextId`. Each half's reset window is its own
+// span as cut, so resetting one half never makes it overlap the other.
+export const splitClip = (clip, seconds, nextId) => {
+  const at = round1(Number(seconds));
+  if (!Number.isFinite(at) || at - clip.start < MIN_CLIP - 1e-6 || clip.end - at < MIN_CLIP - 1e-6) return null;
+  return [
+    { ...clip, end: at, source_start: clip.start, source_end: at },
+    { ...clip, id: nextId, start: at, source_start: at, source_end: clip.end },
+  ];
+};
+
+// An id one above the highest in use, so it is new.
+export const nextClipId = (clips) => Math.max(0, ...clips.map((clip) => Number(clip.id) || 0)) + 1;
+
 export const isTrimmed = (clip) =>
   Math.abs(clip.start - clip.source_start) > 0.05 || Math.abs(clip.end - clip.source_end) > 0.05;
 

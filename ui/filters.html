@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script src="theme.js?v=4"></script>
+    <script src="theme.js?v=5"></script>
     <link rel="icon" href="assets/brand/vizorplay-mark.svg" type="image/svg+xml" />
     <meta name="theme-color" content="#f4f4f0" />
     <title>VizorPlay - Filter and Edit</title>
@@ -11,10 +11,10 @@
     <link rel="stylesheet" href="filters.css?v=4" />
     <link rel="stylesheet" href="compact.css?v=15" />
     <link rel="stylesheet" href="design.css?v=6" />
-    <link rel="stylesheet" href="editor.css?v=15" />
+    <link rel="stylesheet" href="editor.css?v=16" />
     <link rel="stylesheet" href="theme-dark.css?v=1" /><link rel="stylesheet" href="theme.css?v=1" />
     <link rel="preload" href="assets/fonts/GeistMono-Variable.ttf" as="font" type="font/ttf" crossorigin />
-    <script type="module" src="filters.js?v=24"></script>
+    <script type="module" src="filters.js?v=25"></script>
     <script type="module" src="update.js?v=1"></script>
     <script type="module" src="audio-warm.js?v=2"></script>
   </head>
@@ -313,6 +313,7 @@
                   </fieldset>
                   <p class="trim-length"><span>Length</span><strong data-clip-duration>0.0s</strong></p>
                   <div class="trim-actions">
+                    <button type="button" class="text-button" data-split-clip title="Cut this clip in two at the playhead (S)" aria-label="Split at playhead">Split</button>
                     <button type="button" class="text-button" data-reset-clip>Reset timing</button>
                     <button type="button" class="text-button danger" data-remove-clip>Remove clip</button>
                   </div>
@@ -320,8 +321,8 @@
                 <div class="editor-keys">
                   <p>Drag a clip's edges on the bar or timeline to trim it. Tick clips to build a set.</p>
                   <dl>
-                    <div><dt><kbd>Space</kbd></dt><dd>Play or pause</dd></div>
-                    <div><dt><kbd>I</kbd> <kbd>O</kbd></dt><dd>Set start / end</dd></div>
+                    <div><dt><kbd>Space</kbd> <kbd>F</kbd></dt><dd>Play / full screen</dd></div>
+                    <div><dt><kbd>I</kbd> <kbd>O</kbd> <kbd>S</kbd></dt><dd>Start / end / split</dd></div>
                     <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Seek 1 second</dd></div>
                     <div><dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Previous / next clip</dd></div>
                   </dl>

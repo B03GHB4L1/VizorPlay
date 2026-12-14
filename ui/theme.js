@@ -142,7 +142,10 @@
     }
     if (!invoke()) fullscreen = Boolean(document.fullscreenElement);
     showFullscreen();
+    return fullscreen;
   };
+  // For a player watched full screen (ui/fullscreen-player.js): it fills the window, and this fills the screen.
+  window.vizorFullscreen = { set: setFullscreen, get: () => fullscreen };
   document.addEventListener("fullscreenchange", () => { if (!invoke()) { fullscreen = Boolean(document.fullscreenElement); showFullscreen(); } });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "F11" || event.repeat || !invoke()) return; // a browser has its own F11

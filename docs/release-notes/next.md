@@ -5,4 +5,9 @@
 
 ## What's new
 
+- **Split clips on the Filter timeline.** Put the playhead where you want the cut and press **Split** (or `S`). Each part can then be trimmed or removed on its own, and **Undo split** joins them again.
+- **Watch full screen.** Every player (Intake, Code, Filter, Analyst and Tactical) has a full-screen button, with its own controls along the bottom. `Esc` leaves; in Filter and Intake `F` toggles it.
+
 ## Fixes
+
+- Clicking a clip on the Filter timeline after lengthening or shortening it now plays that clip, not the first clip.

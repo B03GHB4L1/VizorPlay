@@ -1,6 +1,7 @@
 import { saveProject, flushProject, newProject, rememberProject, projectRequest, beginProjectOperation, deleteButton } from "./projects.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
 import { frameButton } from "./picture-to-annotate.js";
+import { fullscreenButton } from "./fullscreen-player.js";
 
 const body = document.body;
 const drawerButton = document.querySelector("[data-drawer-toggle]");
@@ -564,6 +565,12 @@ const matchVideo = document.querySelector("[data-match-video]");
   button.disabled = true; // until footage is loaded, like the other player controls
   document.querySelector("[data-player-controls]").append(button);
 }
+// Full screen: the footage with its controls and timeline over the whole screen (F toggles).
+const intakeFullscreen = fullscreenButton(document.querySelector("[data-preview]"), {
+  fill: ".match-frame", keep: [".preview-top", ".player-controls", ".timeline"], video: matchVideo, shortcut: "F", compact: true,
+});
+intakeFullscreen.disabled = true; // until footage is loaded, like the other player controls
+document.querySelector("[data-player-controls]").append(intakeFullscreen);
 const matchFrame = document.querySelector(".match-frame");
 const previewName = document.querySelector(".preview-top span:first-child");
 const previewDuration = document.querySelector(".preview-top span:last-child");
@@ -1067,7 +1074,7 @@ new MutationObserver(renderTimelineMarkers).observe(
 );
 const setPlayerEnabled = (enabled) => {
   document
-    .querySelectorAll("[data-player-toggle], [data-step], [data-playback-rate], [data-mute], [data-set-marker], [data-player-controls] .frame-to-annotate")
+    .querySelectorAll("[data-player-toggle], [data-step], [data-playback-rate], [data-mute], [data-set-marker], [data-player-controls] .frame-to-annotate, [data-player-controls] .fullscreen-player-button")
     .forEach((control) => {
       control.disabled = !enabled;
     });
@@ -1226,6 +1233,9 @@ document.addEventListener("keydown", (event) => {
   } else if (event.key === "," || event.key === ".") {
     event.preventDefault();
     stepPlayback(event.key === "," ? "frame-back" : "frame-forward");
+  } else if (event.key.toLowerCase() === "f" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    intakeFullscreen.toggle();
   }
 });
 

@@ -2,9 +2,10 @@ import { saveProject, flushProject, newProject, rememberProject } from "./projec
 import { annotateClip, revealFolder, saveClip } from "./save-clip.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
 import { frameButton } from "./picture-to-annotate.js";
+import { fullscreenButton } from "./fullscreen-player.js";
 import {
-  duration, exportWindows, formatClock, isTrimmed, normaliseClips, parseClock,
-  restoreSelection, totalDuration, trimClip,
+  MIN_CLIP, duration, exportWindows, formatClock, isTrimmed, nextClipId, normaliseClips, parseClock,
+  restoreSelection, splitClip, totalDuration, trimClip,
 } from "./timeline.js";
 
 const form = document.querySelector("[data-filter-form]");
@@ -31,6 +32,11 @@ document.querySelector(".viewer .transport").insertBefore(frameButton(video, {
   className: "frame-to-annotate-transport",
   projectId: () => activeMatch?.id || "",
 }), document.querySelector(".viewer .transport [data-clip-clock]"));
+// Full screen: the video and its transport over the whole screen; the shortcuts keep working (F toggles).
+const fullscreenToggle = fullscreenButton(document.querySelector(".viewer"), {
+  fill: ".viewer-frame", keep: [".transport"], video, shortcut: "F", compact: true,
+});
+document.querySelector(".viewer .transport").append(fullscreenToggle);
 const track = document.querySelector("[data-clip-list]");
 const snapshotStorageKey = "clipmaker.filter-snapshots.v1";
 const PERIOD_KEYS = { 1: "1H", 2: "2H", 3: "ET1", 4: "ET2", 5: "PEN" };
@@ -848,6 +854,11 @@ const describeBlock = (item, clip, index) => {
   item.classList.toggle("is-trimmed", isTrimmed(clip));
   item.querySelector(".clip-body").setAttribute("aria-label",
     `Clip ${index + 1}: ${clip.label}, ${duration(clip).toFixed(1)} seconds${isTrimmed(clip) ? ", trimmed" : ""}`);
+  item.querySelectorAll(".clip-handle").forEach((handle) => {
+    handle.setAttribute("aria-valuemin", String(Math.round(clip.start)));
+    handle.setAttribute("aria-valuemax", String(Math.round(clip.end)));
+    handle.setAttribute("aria-valuenow", String(Math.round(handle.dataset.edge === "start" ? clip.start : clip.end)));
+  });
 };
 
 const renderTimeline = () => {
@@ -875,8 +886,11 @@ const renderTimeline = () => {
     body.innerHTML = '<span class="clip-number"></span><span class="clip-label"></span><span class="clip-length"></span>';
     body.querySelector(".clip-label").textContent = clip.match_title && matchCount() > 1 ? `${clip.match_title} · ${clip.label}` : clip.label;
     if (clip.match_id) item.dataset.matchIndex = String(Math.max(0, (activeMatch.matches || []).findIndex((match) => match.id === clip.match_id)) % 4);
-    body.onclick = () => showClip(clips.indexOf(clip));
-    body.ondblclick = () => showClip(clips.indexOf(clip), { play: true });
+    // Find the clip by its place on the timeline when clicked: a trim swaps in a new clip
+    // object without redrawing, so a clip remembered here would be gone and clip 1 would play.
+    const place = () => [...track.children].indexOf(item);
+    body.onclick = () => showClip(place());
+    body.ondblclick = () => showClip(place(), { play: true });
     const handles = ["start", "end"].map((edge) => {
       const handle = document.createElement("span");
       handle.className = `clip-handle clip-handle-${edge}`;
@@ -898,6 +912,7 @@ const renderTimeline = () => {
   field("preview-noun").textContent = clips.length === 1 ? "clip" : "clips";
   field("total-duration").textContent = clips.length ? `· ${formatClock(totalDuration(clips), false)}` : "";
   field("undo-remove").hidden = !lastRemoved;
+  field("undo-remove").textContent = lastRemoved?.kind === "split" ? "Undo split" : "Undo remove";
   renderFocus();
   refreshExportState();
 };
@@ -947,7 +962,7 @@ const trimEdge = (index, edge, seconds, options) => {
 const removeClip = (index) => {
   const [clip] = clips.splice(index, 1);
   if (!clip) return;
-  lastRemoved = { clip, index, wasSelected: selected.delete(clip.id) };
+  lastRemoved = { kind: "remove", clip, index, wasSelected: selected.delete(clip.id) };
   focusIndex = Math.min(index, clips.length - 1);
   if (!clips.length) {
     video.pause();
@@ -956,6 +971,26 @@ const removeClip = (index) => {
   renderTimeline();
   persistFilters();
   if (clips.length) showClip(focusIndex);
+};
+
+// Cut the clip in the player in two at the playhead. The halves keep its label, match and
+// tick; the player stays on the second half, where the playhead is.
+const splitAtPlayhead = () => {
+  const clip = focused();
+  if (!clip || fallbackMode || video.dataset.period !== sourceKey(clip)) return;
+  const halves = splitClip(clip, video.currentTime, nextClipId(clips));
+  if (!halves) {
+    showToast(`Move the playhead at least ${MIN_CLIP} second inside the clip to split it.`);
+    return;
+  }
+  const index = focusIndex;
+  clips.splice(index, 1, ...halves);
+  if (selected.has(clip.id)) selected.add(halves[1].id);
+  lastRemoved = { kind: "split", clip, index };
+  focusIndex = index + 1;
+  renderTimeline();
+  persistFilters();
+  showClip(focusIndex, { at: halves[1].start });
 };
 
 const refreshExportState = () => {
@@ -1641,9 +1676,15 @@ field("clear-preview").onclick = () => {
 };
 field("undo-remove").onclick = () => {
   if (!lastRemoved) return;
-  const { clip, index, wasSelected } = lastRemoved;
-  clips.splice(Math.min(index, clips.length), 0, clip);
-  if (wasSelected) selected.add(clip.id);
+  const { kind, clip, index, wasSelected } = lastRemoved;
+  if (kind === "split") {
+    // Put the whole clip back in place of its two halves (they are still side by side at `index`).
+    const [, second] = clips.splice(index, 2, clip);
+    if (second) selected.delete(second.id);
+  } else {
+    clips.splice(Math.min(index, clips.length), 0, clip);
+    if (wasSelected) selected.add(clip.id);
+  }
   lastRemoved = undefined;
   field("editor-empty").hidden = true;
   field("preview-results").hidden = false;
@@ -1662,6 +1703,7 @@ field("reset-clip").onclick = () => {
   showClip(focusIndex);
 };
 field("remove-clip").onclick = () => removeClip(focusIndex);
+field("split-clip").onclick = splitAtPlayhead;
 field("render-clip").onclick = renderClip;
 field("select-all-clips").onclick = () => {
   selected = new Set(clips.map((clip) => clip.id));
@@ -1792,6 +1834,12 @@ document.querySelector(".editor").addEventListener("keydown", (event) => {
     trimEdge(focusIndex, "start", video.currentTime, { seek: false });
   } else if (key === "o" && !fallbackMode) {
     trimEdge(focusIndex, "end", video.currentTime, { seek: false });
+  } else if (key === "f") {
+    event.preventDefault();
+    fullscreenToggle.toggle();
+  } else if (key === "s" && !fallbackMode) {
+    event.preventDefault();
+    splitAtPlayhead();
   } else if ((key === "arrowleft" || key === "arrowright") && !fallbackMode && clip) {
     event.preventDefault();
     const step = (key === "arrowleft" ? -1 : 1) * (event.shiftKey ? 5 : 1);

@@ -5,6 +5,7 @@
 
 import { FULLSCREEN_ICON, openChartFullscreen } from "./chart-fullscreen.js";
 import { frameButton } from "./picture-to-annotate.js";
+import { fullscreenButton } from "./fullscreen-player.js";
 
 const post = async (path, body) => {
   const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
@@ -319,8 +320,8 @@ export const annotateClip = async (url, name, button, projectId = activeProjectI
 const activeProjectId = () => new URLSearchParams(window.location.search).get("project")
   || sessionStorage.getItem("clipmaker.active-match") || "";
 
-/** "Save clip", "Annotate" and "Frame to Annotate" buttons for a watched clip ({url, name}); the frame is taken from
- * the video in the same player block (.native-watch). */
+/** "Save clip", "Annotate", "Frame to Annotate" and "Watch full screen" buttons for a watched clip ({url, name}); the frame
+ * and the full-screen view use the video in the same player block (.native-watch). */
 export const saveClipButton = (file, what = "Clip", className = "native-button") => {
   const button = document.createElement("button");
   button.type = "button";
@@ -341,6 +342,10 @@ export const saveClipButton = (file, what = "Clip", className = "native-button")
     className: `${className} native-secondary`,
     onStatus: (text, failed) => { if (failed) show({ title: "Could not send the frame", file: text, error: true }); },
   });
-  pair.append(button, annotate, frame);
+  // The clip with this row of buttons under it, so "Leave full screen" stays in reach; the rest of the block is hidden.
+  const full = fullscreenButton(() => pair.closest(".native-watch"), {
+    fill: "video", keep: [".native-actions"], className: `${className} native-secondary`,
+  });
+  pair.append(button, annotate, frame, full);
   return pair;
 };

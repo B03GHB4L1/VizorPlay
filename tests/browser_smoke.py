@@ -364,6 +364,54 @@ def exercise_clip_editor(page, evidence):
     page.locator('.export-bar label').filter(has_text=re.compile(r"^One reel$")).click()
     page.get_by_role("button", name="Select none").click()
     expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    exercise_split_and_fullscreen(page, evidence)
+
+
+def exercise_split_and_fullscreen(page, evidence):
+    """Split a clip at the playhead, click a lengthened clip, and watch full screen."""
+    stage("split the clip at the playhead (S), then undo the split")
+    page.reload()
+    page.locator('[data-preview-count]').filter(has_text="1").wait_for()
+    page.wait_for_function("document.querySelector('[data-editor-video]').readyState >= 1", timeout=30000)
+    page.evaluate("""() => new Promise((done) => { const v = document.querySelector('[data-editor-video]');
+        v.addEventListener('seeked', done, { once: true }); v.currentTime = 2.2; })""")
+    page.get_by_role("button", name="Play clip").focus()
+    page.keyboard.press("s")
+    expect(page.locator('.clip-block')).to_have_count(2)
+    expect(page.locator('.clip-block').nth(1)).to_have_class(re.compile("is-focused"))
+    expect(page.get_by_role("textbox", name="Clip start (video time)")).to_have_value("0:02.2")
+    expect(page.locator('.clip-block .clip-label')).to_have_text(["One - Goal @ 0:02 (P1)"] * 2)
+
+    stage("a lengthened clip plays itself when clicked, not clip 1")
+    # The bug (2026-12-14): a trim swapped in a new clip object, and a click then looked for the old one and fell back to clip 1.
+    page.get_by_role("button", name="End 1 second later").click()
+    expect(page.locator('[data-clip-duration]')).to_have_text("2.3s")
+    page.locator('.clip-block .clip-body').nth(0).click()
+    expect(page.get_by_role("textbox", name="Clip start (video time)")).to_have_value("0:01.0")
+    page.locator('.clip-block .clip-body').nth(1).click()
+    expect(page.locator('.clip-block').nth(1)).to_have_class(re.compile("is-focused"))
+    expect(page.get_by_role("textbox", name="Clip start (video time)")).to_have_value("0:02.2")
+    page.wait_for_function("Math.abs(document.querySelector('[data-editor-video]').currentTime - 2.2) < 0.15")
+    page.get_by_role("button", name="Undo split").click()
+    expect(page.locator('.clip-block')).to_have_count(1)
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).to_have_value("0:03.5")
+
+    stage("watch the clip full screen, then leave with Esc")
+    page.get_by_role("button", name="Watch full screen").click()
+    viewer = page.locator(".viewer")
+    expect(viewer).to_have_class(re.compile("is-player-fullscreen"))
+    box, size = viewer.bounding_box(), page.viewport_size
+    assert box["x"] <= 1 and box["y"] <= 1 and box["width"] >= size["width"] - 2 and box["height"] >= size["height"] - 2, box
+    expect(viewer.locator(".transport")).to_be_visible()
+    expect(viewer.get_by_role("button", name="Leave full screen")).to_be_visible()
+    page.screenshot(path=str(evidence / "filter-fullscreen.png"))
+    page.keyboard.press("Escape")
+    expect(viewer).not_to_have_class(re.compile("is-player-fullscreen"))
+    page.keyboard.press("f")  # the shortcut toggles it too
+    expect(viewer).to_have_class(re.compile("is-player-fullscreen"))
+    page.keyboard.press("f")
+    expect(viewer).not_to_have_class(re.compile("is-player-fullscreen"))
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
 
 
 def exercise_native_workspace(page, base, project_id, evidence, errors):
@@ -562,6 +610,18 @@ def exercise_native_workspace(page, base, project_id, evidence, errors):
                 panel: document.querySelector('.native-detail').getBoundingClientRect().width}; }""")
     assert player["bars"] <= 2, player
     assert player["width"] >= player["panel"] * 0.6 or player["width"] >= 640, player
+    # Full screen: the clip fills the screen with its buttons under it, and Esc puts it back.
+    watch = page.locator(".native-watch")
+    watch.get_by_role("button", name="Watch full screen").click()
+    expect(watch).to_have_class(re.compile("is-player-fullscreen"))
+    full = page.evaluate("""() => { const v = document.querySelector('.native-watch video').getBoundingClientRect();
+        const leave = [...document.querySelectorAll('.native-watch button')].find((b) => b.textContent === 'Leave full screen');
+        const b = leave.getBoundingClientRect();
+        return {video: v.height / innerHeight, leave: document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === leave
+          || leave.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2))}; }""")
+    assert full["video"] > 0.75 and full["leave"], full  # the button is on top, not under the video
+    page.keyboard.press("Escape")
+    expect(watch).not_to_have_class(re.compile("is-player-fullscreen"))
     page.get_by_role("button", name="Save clip", exact=True).click()
     popup = page.locator(".saved-popup.is-visible")
     expect(popup).to_contain_text("Clip saved", timeout=30000)
