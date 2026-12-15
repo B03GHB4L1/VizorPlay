@@ -103,6 +103,14 @@ static void on_mpv_render_update(void *ctx) {
 }
 
 - (CGLContextObj)copyCGLContextForPixelFormat:(CGLPixelFormatObj)pf {
+    // mpv's render context owns GL objects (textures, shaders) that live only in the context it
+    // was created on. Core Animation may ask for a context more than once (first display, display
+    // change, or after a caller created one early), so always hand back that same context;
+    // otherwise mpv renders in a foreign context, consumes the frame without uploading it, and
+    // every later draw or grab comes out black.
+    if (self.savedGlCtx) {
+        return CGLRetainContext(self.savedGlCtx);
+    }
     CGLContextObj glCtx = [super copyCGLContextForPixelFormat:pf];
     if (glCtx && !self.renderCtx && self.mpvHandle && self.fns.create) {
         self.savedGlCtx = CGLRetainContext(glCtx);
@@ -136,7 +144,7 @@ static void on_mpv_render_update(void *ctx) {
     (void)pf; (void)t; (void)ts;
     CGLLockContext(ctx);
     CGLSetCurrentContext(ctx);
-    if (self.renderCtx && self.fns.render) {
+    if (self.renderCtx && self.fns.render && ctx == self.savedGlCtx) {
         GLint fbo = 0;
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
         GLint vp[4] = {0, 0, 0, 0};

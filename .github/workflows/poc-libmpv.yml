@@ -233,6 +233,30 @@ jobs:
           extern int vizor_macos_grab_frame(void *view, const char *out_path, int w, int h);
           extern void vizor_macos_destroy_mpv_view(void *view);
 
+          typedef struct { int event_id; int error; uint64_t reply_userdata; void *data; } mpv_event_t;
+          typedef struct { const char *prefix; const char *level; const char *text; int log_level; } mpv_log_t;
+
+          // Decode the grabbed JPEG and check for the red/green/blue bars. Returns 1 on pass.
+          static int check_bars(const char *path, int verbose) {
+              NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:path]];
+              NSBitmapImageRep *rep = data ? [NSBitmapImageRep imageRepWithData:data] : nil;
+              if (!rep) { fprintf(stderr, "Failed to decode grabbed JPEG\n"); return 0; }
+              NSColor *cL = [[rep colorAtX:50 y:90] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+              NSColor *cM = [[rep colorAtX:160 y:90] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+              NSColor *cR = [[rep colorAtX:270 y:90] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+              int lr=(int)(cL.redComponent*255), lg=(int)(cL.greenComponent*255), lb=(int)(cL.blueComponent*255);
+              int mr=(int)(cM.redComponent*255), mg=(int)(cM.greenComponent*255), mb=(int)(cM.blueComponent*255);
+              int rr=(int)(cR.redComponent*255), rg=(int)(cR.greenComponent*255), rb=(int)(cR.blueComponent*255);
+              if (verbose) {
+                  printf("GRAB_CHECK: bytes=%lu %ldx%ld left=(%d,%d,%d) mid=(%d,%d,%d) right=(%d,%d,%d)\n",
+                         (unsigned long)data.length, (long)rep.pixelsWide, (long)rep.pixelsHigh,
+                         lr, lg, lb, mr, mg, mb, rr, rg, rb);
+              }
+              return lr > 150 && lg < 100 && lb < 100 &&
+                     mg > 150 && mr < 100 && mb < 100 &&
+                     rb > 150 && rr < 100 && rg < 100;
+          }
+
           int main(int argc, char **argv) {
               if (argc < 4) return 2;
               @autoreleasepool {
@@ -245,6 +269,7 @@ jobs:
                   int (*mpv_get_property)(void *, const char *, int, void *) = dlsym(lib, "mpv_get_property");
                   void *(*mpv_wait_event)(void *, double) = dlsym(lib, "mpv_wait_event");
                   void (*mpv_terminate_destroy)(void *) = dlsym(lib, "mpv_terminate_destroy");
+                  int (*mpv_request_log_messages)(void *, const char *) = dlsym(lib, "mpv_request_log_messages");
                   VizorMpvRenderFns fns = {
                       dlsym(lib, "mpv_render_context_create"),
                       dlsym(lib, "mpv_render_context_set_update_callback"),
@@ -258,6 +283,7 @@ jobs:
                   mpv_set_option_string(mpv, "pause", "yes");
                   mpv_set_option_string(mpv, "ao", "null");
                   if (mpv_initialize(mpv) < 0) { fprintf(stderr, "mpv_initialize failed\n"); return 4; }
+                  if (mpv_request_log_messages) mpv_request_log_messages(mpv, "warn");
 
                   [NSApplication sharedApplication];
                   [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -295,8 +321,12 @@ jobs:
                       [win displayIfNeeded];
                       if (mpv_wait_event) {
                           for (int k = 0; k < 10; k++) {
-                              int *evt = (int *)mpv_wait_event(mpv, 0.0);
-                              if (!evt || *evt == 0) break;
+                              mpv_event_t *evt = (mpv_event_t *)mpv_wait_event(mpv, 0.0);
+                              if (!evt || evt->event_id == 0) break;
+                              if (evt->event_id == 2 && evt->data) { // MPV_EVENT_LOG_MESSAGE
+                                  mpv_log_t *m = (mpv_log_t *)evt->data;
+                                  fprintf(stderr, "mpv[%s] %s: %s", m->prefix, m->level, m->text);
+                              }
                           }
                       }
                       int64_t vw = 0;
@@ -306,7 +336,9 @@ jobs:
                           last_ret = vizor_macos_grab_frame(view, argv[3], 320, 180);
                           if (last_ret) {
                               grabbed = 1;
-                              break;
+                              // Keep trying for a while if the frame is not ready yet; the final
+                              // check below reports the colours of the last grab.
+                              if (check_bars(argv[3], 0)) break;
                           }
                       }
                   }
@@ -318,21 +350,7 @@ jobs:
                       return 5;
                   }
 
-                  NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[3]]];
-                  NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:data];
-                  if (!rep) { fprintf(stderr, "Failed to decode grabbed JPEG\n"); return 6; }
-                  NSColor *cL = [[rep colorAtX:50 y:90] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
-                  NSColor *cM = [[rep colorAtX:160 y:90] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
-                  NSColor *cR = [[rep colorAtX:270 y:90] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
-                  int lr=(int)(cL.redComponent*255), lg=(int)(cL.greenComponent*255), lb=(int)(cL.blueComponent*255);
-                  int mr=(int)(cM.redComponent*255), mg=(int)(cM.greenComponent*255), mb=(int)(cM.blueComponent*255);
-                  int rr=(int)(cR.redComponent*255), rg=(int)(cR.greenComponent*255), rb=(int)(cR.blueComponent*255);
-                  printf("GRAB_CHECK: bytes=%lu %ldx%ld left=(%d,%d,%d) mid=(%d,%d,%d) right=(%d,%d,%d)\n",
-                         (unsigned long)data.length, (long)rep.pixelsWide, (long)rep.pixelsHigh,
-                         lr, lg, lb, mr, mg, mb, rr, rg, rb);
-                  if (!(lr > 150 && lg < 100 && lb < 100 &&
-                        mg > 150 && mr < 100 && mb < 100 &&
-                        rb > 150 && rr < 100 && rg < 100)) {
+                  if (!check_bars(argv[3], 1)) {
                       fprintf(stderr, "GRAB_CHECK FAILED: expected red/green/blue bars\n");
                       return 7;
                   }
