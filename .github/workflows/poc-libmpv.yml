@@ -211,6 +211,8 @@ jobs:
           PY
           cat > /tmp/test_grab.m << 'OBJC'
           #import <Cocoa/Cocoa.h>
+          #import <OpenGL/OpenGL.h>
+          #import <QuartzCore/QuartzCore.h>
           #include <dlfcn.h>
           #include <stdio.h>
 
@@ -269,6 +271,14 @@ jobs:
 
                   void *view = vizor_macos_create_mpv_view((__bridge void *)win, mpv, &fns);
                   vizor_macos_set_bounds((__bridge void *)win, view, 0, 0, 320, 180);
+                  // Headless CI has no WindowServer compositor to invoke CAOpenGLLayer callbacks,
+                  // so trigger the exact same pixel-format + CGL context creation directly.
+                  NSView *hostView = (__bridge NSView *)view;
+                  CAOpenGLLayer *glLayer = (CAOpenGLLayer *)hostView.layer;
+                  CGLPixelFormatObj pf = [glLayer copyCGLPixelFormatForDisplayMask:0];
+                  CGLContextObj initCtx = pf ? [glLayer copyCGLContextForPixelFormat:pf] : NULL;
+                  if (initCtx) CGLReleaseContext(initCtx);
+                  if (pf) CGLReleasePixelFormat(pf);
 
                   const char *cmd[] = { "loadfile", argv[2], NULL };
                   mpv_command(mpv, cmd);
