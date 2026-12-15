@@ -1148,8 +1148,65 @@ def clean_clip_windows(options: dict[str, Any]) -> list[dict[str, Any]]:
             }
             if STORE_ID.fullmatch(str(item.get("match_id") or "")):
                 window["match_id"] = str(item["match_id"])  # which of a project's matches the clip is from
+            # A caption on the picture, slow motion and a freeze frame (reel_effects).
+            from reel_effects import clean_window_effects
+            window.update(clean_window_effects(item, start, end))
             clip_windows.append(window)
     return clip_windows
+
+
+CAPTION_FONT = UI_DIR / "assets" / "fonts" / "GeistMono-Variable.ttf"
+PERIOD_NAMES = {"1H": "first-half", "2H": "second-half", "ET1": "extra-time first-half",
+                "ET2": "extra-time second-half", "PEN": "penalty shoot-out"}
+
+
+def reel_settings(options: dict[str, Any]) -> dict[str, Any]:
+    """A reel's title cards and fades, checked: cards need a title, fades are 0, 0.25, 0.5 or 1 second."""
+    from reel_effects import clean_card, clean_card_seconds, clean_fade
+    return {
+        "intro_card": clean_card(options.get("intro_card")),
+        "outro_card": clean_card(options.get("outro_card")),
+        "card_seconds": clean_card_seconds(options.get("card_seconds", 3)),
+        "fade_seconds": clean_fade(options.get("fade_seconds", 0)),
+        "caption_font": str(CAPTION_FONT),
+    }
+
+
+def clip_at_match_time(view: dict[str, Any], period: int, minute: int, second: int,
+                       corrections: Any) -> float:
+    """The video time of a moment on the match clock, as the clip finder works it out: the period's kick-off
+    marker, the clock offset of the period, the timeline corrections, and for a shoot-out its first kick."""
+    from clipmaker_core import (apply_timeline_corrections, assign_periods, match_clock_to_video_time,
+                                normalise_timeline_corrections, read_csv_safe, resolve_period_starts_for_video,
+                                to_seconds)
+    if period not in {1, 2, 3, 4, 5}:
+        raise ValueError("Choose a valid match period.")
+    if not (0 <= minute <= 200 and 0 <= second <= 59):
+        raise ValueError("Give the match time as minutes and seconds, such as 67:30.")
+    markers = view.get("markers") if isinstance(view.get("markers"), dict) else {}
+    key = {1: "1H", 2: "2H", 3: "ET1", 4: "ET2", 5: "PEN"}[period]
+    marker = str(markers.get(key) or "").strip()
+    if not marker:
+        raise ValueError(f"Set the {PERIOD_NAMES.get(key, key)} kick-off on Intake first.")
+    try:
+        starts = {period: to_seconds(marker)}
+    except ValueError:
+        raise ValueError("This match's kick-off time is not readable. Set it again on Intake.") from None
+    csv_path = str(view.get("csv_path") or "")
+    if period == 5 and csv_path and Path(csv_path).is_file():
+        frame = assign_periods(read_csv_safe(csv_path), "period", None)
+        starts = resolve_period_starts_for_video(frame, starts)
+    offsets = {1: (0, 0), 2: (45, 0), 3: (90, 0), 4: (105, 0), 5: (120, 0)}
+    try:
+        at = match_clock_to_video_time(minute, second, period, starts, offsets)
+    except ValueError:
+        first = offsets[period][0]
+        raise ValueError(f"That period starts at {first}:00 on the match clock.") from None
+    clean = normalise_timeline_corrections({"timeline_corrections": corrections if isinstance(corrections, list) else []})
+    return round(apply_timeline_corrections(at, minute * 60 + second, period, clean), 3)
+
+
+CLIP_LIST_LIMIT = 900_000  # under the 1 MB a JSON request may hold
 
 
 EXPORT_IGNORES = ("filter_types", "team_filter", "player_filters", "top_n", "xt_min", "minute_min", "minute_max",
@@ -1289,6 +1346,7 @@ def build_clip_config(match: dict[str, Any], options: dict[str, Any], data_dir: 
     clip_windows = clean_clip_windows(options)
 
     config = {
+        **reel_settings(options),
         "video_file": str(match.get("video_path") or ""),
         "video2_file": str((match.get("period_videos") or {}).get("2H") or match.get("video_path") or ""),
         "video3_file": str((match.get("period_videos") or {}).get("ET1", "")),
@@ -3361,6 +3419,45 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                     HTTPStatus.OK,
                     {"windows": windows, "event_count": len(windows)},
                 )
+                return
+            if path == "/api/clip-at":
+                # A clip from any moment: the video time of a match-clock time of one of the project's matches.
+                project = self.store.get(str(body.get("match_id") or "").strip())
+                if project is None:
+                    raise ValueError("Choose a saved match first.")
+                wanted = str(body.get("source_match_id") or "")
+                views = self.store.match_views(project["id"])
+                view = next((item for item in views if item["match_id"] == wanted), None) if wanted else None
+                if view is None:
+                    view = next((item for item in views if item["match_id"] == project.get("match_id")), None) or \
+                        (views[0] if views else project)
+                try:
+                    period = int(body.get("period"))
+                    minute = int(body.get("minute"))
+                    second = int(body.get("second"))
+                except (TypeError, ValueError):
+                    raise ValueError("Give the match time as minutes and seconds, such as 67:30.") from None
+                at = clip_at_match_time(view, period, minute, second, body.get("timeline_corrections"))
+                self.send_json(HTTPStatus.OK, {"at": at, "match_id": view.get("match_id") or "",
+                                               "match_title": match_title(view) if view is not project else ""})
+                return
+            if path == "/api/timelines/csv":
+                # A timeline's clip list, written by the page as CSV, saved in the user's VizorPlay folder.
+                text = body.get("text")
+                if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > CLIP_LIST_LIMIT:
+                    raise ValueError("A clip list must be text under 900 KB.")
+                if not text.lstrip("\ufeff").startswith("number,"):
+                    raise ValueError("That is not a VizorPlay clip list.")
+                folder = Path(self.server.default_export_dir or self.store.data_dir / "exports")  # type: ignore[attr-defined]
+
+                def write(temporary: str) -> None:
+                    Path(temporary).write_text(text, encoding="utf-8-sig", newline="")
+
+                saved = save_to_user_folder(folder, str(body.get("name") or ""), ".csv", write,
+                                            fallback="VizorPlay clip list")
+                token = uuid.uuid4().hex
+                self.server.saved_clips[token] = saved  # type: ignore[attr-defined]
+                self.send_json(HTTPStatus.OK, {"saved": {"name": saved.name, "folder": str(saved.parent), "id": token}})
                 return
             if path == "/api/previews/render":
                 match = self.store.get(str(body.get("match_id") or "").strip())

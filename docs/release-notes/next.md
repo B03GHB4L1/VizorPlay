@@ -9,6 +9,11 @@
 - **Build reels from several searches.** With clips on the Filter timeline, change the filters and press **Add to timeline**: the new clips go after yours, and your trims, splits and order stay. Clips already on the timeline can be added again.
 - **Duplicate a clip** (`D`) to show a moment twice or cut it two ways.
 - **Find clips can be undone.** Starting a new timeline over an edited one shows **Undo new timeline**.
+- **Arrange the Filter timeline your way.** Drag clips into a new order (or `Alt`+arrow keys), sort by match time, player or action, remove repeated moments, and add or take seconds from every ticked clip at once. Choose whether added clips go at the end or after the clip in the player.
+- **Clips from any moment.** **New clip from a moment** makes a clip at a match time you type (such as 67:30 in the second half) or around the playhead, without needing an event.
+- **Name and effects for each clip.** Rename a clip and show the name on the video, play it at 0.75×, 0.5× or 0.25×, or hold a freeze frame. The player shows them as the export will.
+- **Title cards and fades.** Reels can open and close with a card (the teams and score in one click) and fade between clips.
+- **Several timelines per project.** Save the timeline under a name, then open it again or add it to another. Timelines can also be saved and opened as CSV clip lists to share or edit in a spreadsheet.
 - **Watch full screen.** Every player (Intake, Code, Filter, Analyst and Tactical) has a full-screen button, with its own controls along the bottom. `Esc` leaves; in Filter and Intake `F` toggles it.
 
 ## Fixes

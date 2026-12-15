@@ -155,13 +155,42 @@ th { background: var(--bg); }
 <li><b>Duplicate</b> puts a copy of the clip right after it, to show a moment twice or cut it two ways.</li>
 <li>To build a reel from several searches, change the filters and press <b>Add to timeline</b> (beside <b>Find clips</b>). The clips found go after the ones already there, which keep their trims and order. A moment already on the timeline is added again, and the note under the buttons says how many were. <b>Find clips</b> starts a new timeline instead; <b>Undo new timeline</b> brings the old one back.</li>
 <li>The full-screen button at the end of the play controls fills the screen with the video, with the controls underneath. They fade while it plays and come back when you move the mouse. Press <kbd>Esc</kbd> or the button again to leave. The Intake, Code, Analyst and Tactical players have the same button.</li>
-<li>Keys: <kbd>Space</kbd> play or pause, <kbd>F</kbd> full screen, <kbd>I</kbd> and <kbd>O</kbd> set start and end, <kbd>S</kbd> split at the playhead, <kbd>D</kbd> duplicate, arrows seek one second or move to the previous or next clip.</li>
+<li>Keys: <kbd>Space</kbd> play or pause, <kbd>F</kbd> full screen, <kbd>I</kbd> and <kbd>O</kbd> set start and end, <kbd>S</kbd> split at the playhead, <kbd>D</kbd> duplicate, arrows seek one second or move to the previous or next clip, <kbd>Alt</kbd>+&larr;/&rarr; move the selected clip one place.</li>
 <li>Tick clips to select them. <b>Select all</b> and <b>Select none</b> help. The timeline's zoom slider helps with long lists.</li>
+<li>Most changes to the timeline can be taken back once with the <b>Undo</b> button beside the clip count. Hover over it to see what it undoes.</li>
+</ul>
+<h3>Arrange the timeline</h3>
+<ul>
+<li><b>Change the order.</b> Drag a clip by its middle to a new place on the timeline, or select it and press <kbd>Alt</kbd>+&larr; or <kbd>Alt</kbd>+&rarr;.</li>
+<li>The <b>Arrange</b> menu above the timeline has the rest:
+  <ul>
+  <li><b>Sort</b> by match time, player or action.</li>
+  <li><b>Remove repeats</b> takes out clips that show exactly the same moment as an earlier one.</li>
+  <li><b>Change ticked clips</b> adds or takes seconds before and after every ticked clip at once (or every clip, if none is ticked). A negative number shortens.</li>
+  <li><b>Added clips go</b>: choose <b>At the end</b> of the timeline, or <b>After the clip in the player</b>. It applies to <b>Add to timeline</b> and to new clips.</li>
+  </ul></li>
+<li><b>New clip from a moment</b> adds a clip that is not tied to an event: choose the period, type the match time (such as 67:30), and how many seconds before and after. It uses the kick-off times and timing corrections, like the clips the filters find. <b>Use the playhead instead</b> makes the clip around the playhead.</li>
+</ul>
+<h3>Name and effects</h3>
+<p>Select a clip and press <b>Name &amp; effects</b>, above <b>Split</b> and <b>Duplicate</b>.</p>
+<ul>
+<li><b>Name</b> renames the clip on the timeline. Tick <b>Show the name on the video in the export</b> to put it on the picture as a caption.</li>
+<li><b>Speed</b> plays the clip at 0.75&times;, 0.5&times; or 0.25&times;. The clip becomes longer in the export, and its sound is slowed with it.</li>
+<li><b>Freeze at playhead</b> holds the picture there for the number of seconds you choose, in silence, then the clip plays on. <b>Remove</b> takes the hold away.</li>
+</ul>
+<p>The player shows the speed, the hold and the caption as the export will. A small note on the clip in the timeline lists its effects.</p>
+<h3>Saved timelines and clip lists</h3>
+<ul>
+<li><b>Timelines</b> above the timeline keeps several versions of the timeline in the project. Type a name and press <b>Save</b>. Saving with a name that is already there replaces that timeline.</li>
+<li><b>Open</b> puts a saved timeline in place of the current one (<b>Undo open</b> brings it back), <b>Add</b> puts its clips after the current ones, and <b>Delete</b> removes it (with an undo).</li>
+<li>Saved timelines stay with the project when you change the kick-off times or the video. Their clips keep the timing they were saved with, so check them after choosing a different recording.</li>
+<li><b>Save clip list</b> writes the timeline as a CSV file you can open in a spreadsheet or give to someone else with the same match. <b>Open a clip list</b> replaces the timeline with the clips in a file, and <b>Add a clip list</b> puts them after the current clips. Rows that are not clips are left out, and the note says how many.</li>
 </ul>
 <h3>Export</h3>
 <ol>
 <li>Choose <b>All clips</b> or <b>Selected</b>, and <b>One reel</b> (a single video) or <b>Separate files</b>.</li>
-<li>Open <b>File name, folder and quality</b> to set the output folder (Browse), reel name, format (MP4) , quality and encoder.</li>
+<li>Open <b>File name, folder, quality and title cards</b> to set the output folder (Browse), reel name, format (MP4), quality and encoder.</li>
+<li>In the same place you can add an <b>opening card</b> and a <b>closing card</b> to a reel: a title and a smaller line under it, shown on a dark background for the number of seconds you choose. <b>Fill in the teams and score</b> writes them from the match. <b>Fade between clips</b> fades each clip in and out. Cards are only added to a reel, not to separate files.</li>
 <li>Press <b>Export reel</b>. Progress is shown and you can cancel at any time. When finished the file is in your chosen folder.</li>
 </ol>
 <figure class="crop h4"><img src="img/14-export-settings.png"><figcaption>With the clips selected, the export settings expand below the timeline.</figcaption></figure>
@@ -260,7 +289,7 @@ th { background: var(--bg); }
 <table>
 <tr><th style="width:32%">Where</th><th>Keys</th></tr>
 <tr><td>Code</td><td>Letter on each button for codes and intervals; Shift+letter for tags; <kbd>H</kbd>/<kbd>A</kbd> team; <kbd>Space</kbd> play; arrows seek; <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo</td></tr>
-<tr><td>Filter clip review</td><td><kbd>Space</kbd> play or pause; <kbd>I</kbd>/<kbd>O</kbd> set start/end; &larr; &rarr; seek 1 s; &uarr; &darr; previous or next clip</td></tr>
+<tr><td>Filter clip review</td><td><kbd>Space</kbd> play or pause; <kbd>I</kbd>/<kbd>O</kbd> set start/end; &larr; &rarr; seek 1 s; &uarr; &darr; previous or next clip; <kbd>S</kbd> split; <kbd>D</kbd> duplicate; <kbd>F</kbd> full screen; <kbd>Alt</kbd>+&larr; &rarr; move the clip</td></tr>
 <tr><td>Annotate</td><td>Letter shortcut beside each tool</td></tr>
 </table>
 </section>

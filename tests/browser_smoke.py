@@ -447,6 +447,110 @@ def exercise_split_and_fullscreen(page, evidence):
     page.keyboard.press("f")
     expect(viewer).not_to_have_class(re.compile("is-player-fullscreen"))
     expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    exercise_timeline_tools(page, evidence)
+
+
+def exercise_timeline_tools(page, evidence):
+    """Name, slow down, move, save, reopen and export clips with a title card; leave one plain clip as found."""
+    stage("name a clip, show the name on the video and slow it down")
+    blocks = page.locator('.clip-block')
+    page.get_by_role("button", name="Play clip").focus()
+    page.keyboard.press("d")
+    expect(blocks).to_have_count(2)
+    page.get_by_role("button", name="Name & effects").click()
+    page.locator('[data-clip-title]').fill("Winning goal")
+    page.get_by_role("checkbox", name="Show the name on the video in the export").check()
+    page.locator('.clip-options label').filter(has_text="0.5×").click()
+    expect(page.locator('[data-viewer-caption]')).to_have_text("Winning goal")
+    expect(blocks.nth(1).locator('.clip-label')).to_have_text("Winning goal")
+    expect(blocks.nth(1).locator('.clip-length')).to_contain_text("0.5×")
+    assert page.locator('[data-editor-video]').evaluate("v => v.playbackRate") == 0.5
+    page.locator('[data-clip-options-close]').click()
+
+    stage("move a clip with Alt+Left and undo the move")
+    blocks.nth(1).locator('.clip-body').focus()
+    page.keyboard.press("Alt+ArrowLeft")
+    expect(blocks.nth(0).locator('.clip-label')).to_have_text("Winning goal")
+    page.get_by_role("button", name="Undo move").click()
+    expect(blocks.nth(1).locator('.clip-label')).to_have_text("Winning goal")
+
+    stage("save the timeline by name, change it, and open the saved one again after a reload")
+    page.locator('.timeline-tools [data-timelines-open]').click()
+    page.locator('[data-timeline-name]').fill("Two clips")
+    page.locator('[data-timeline-save]').click()
+    expect(page.locator('[data-timelines-status]')).to_have_text("Saved Two clips: 2 clips.")
+    page.locator('[data-timelines-dialog] [data-dialog-cancel]').click()
+    blocks.nth(1).locator('.clip-body').click()
+    page.get_by_role("button", name="Remove clip").click()
+    expect(blocks).to_have_count(1)
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    page.reload()
+    expect(blocks).to_have_count(1)
+    page.locator('.timeline-tools [data-timelines-open]').click()
+    saved = page.locator('.saved-timelines li').filter(has_text="Two clips")
+    expect(saved).to_contain_text("2 clips")
+    saved.get_by_role("button", name="Open").click()
+    expect(blocks).to_have_count(2)
+    expect(blocks.nth(1).locator('.clip-length')).to_contain_text("0.5×")
+
+    stage("save the timeline as a clip list and open it back")
+    page.locator('.timeline-tools [data-timelines-open]').click()
+    page.locator('[data-csv-save]').click()
+    expect(page.locator('[data-timelines-status]')).to_contain_text(".csv")
+    clip_list = Path(os.environ["VIZORPLAY_EXPORT_DIR"]) / page.locator('[data-timelines-status]').text_content().removeprefix("Saved ").removesuffix(".")
+    text = clip_list.read_text(encoding="utf-8-sig")
+    assert text.startswith("number,selected,") and "Winning goal" in text, text[:200]
+    with page.expect_file_chooser() as chooser:
+        page.locator('[data-csv-load="add"]').click()
+    chooser.value.set_files(str(clip_list))
+    expect(blocks).to_have_count(4)
+    page.get_by_role("button", name="Undo add").click()
+    expect(blocks).to_have_count(2)
+    page.locator(".saved-popup.is-visible").get_by_role("button", name="Close").click()
+
+    stage("add a clip at the playhead from New clip from a moment, then undo it")
+    page.get_by_role("button", name="Arrange").click()
+    page.locator('#arrange-menu [data-new-clip-open]').click()
+    page.locator('[data-new-clip-playhead]').click()
+    expect(blocks).to_have_count(3)
+    expect(blocks.nth(2).locator('.clip-label')).to_contain_text("in the video")  # added clips go at the end by default
+    page.get_by_role("button", name="Undo new clip").click()
+    expect(blocks).to_have_count(2)
+
+    stage("export a reel with an opening card, a fade and the slowed, named clip")
+    page.locator('#export-settings').evaluate("details => { details.open = true; }")
+    page.locator('[data-intro-title]').fill("Smoke reel")
+    page.locator('[data-intro-title]').press("Tab")
+    page.locator('[data-fade-seconds]').select_option("0.5")
+    page.locator('#export-settings').evaluate("details => { details.open = false; }")
+    page.get_by_role("button", name="Select all").click()
+    with page.expect_response(lambda response: urlparse(response.url).path == "/api/jobs"
+                              and response.request.method == "POST") as started:
+        page.get_by_role("button", name=re.compile(r"^Export reel")).click()
+    options = started.value.request.post_data_json["options"]
+    assert options["intro_card"]["title"] == "Smoke reel" and options["fade_seconds"] == 0.5, options
+    assert [window.get("speed") for window in options["clip_windows"]] == [None, 0.5], options["clip_windows"]
+    assert options["clip_windows"][1]["caption"] == "Winning goal", options["clip_windows"]
+    page.locator('[data-job-state]').filter(has_text="Export complete").wait_for(timeout=120000)
+    with page.expect_download() as download:
+        page.locator('[data-export-files] a').first.click()
+    exported = evidence / "export-effects.mp4"
+    download.value.save_as(str(exported))
+    decode(exported)
+    # A 3 s card, the 2.5 s clip, and the same clip at half speed (5 s).
+    assert abs(duration_of(exported) - 10.5) < 0.4, duration_of(exported)
+
+    stage("put the timeline back: one plain clip, no card, no fade, nothing ticked")
+    blocks.nth(1).locator('.clip-body').click()
+    page.get_by_role("button", name="Remove clip").click()
+    expect(blocks).to_have_count(1)
+    page.locator('#export-settings').evaluate("details => { details.open = true; }")
+    page.locator('[data-intro-title]').fill("")
+    page.locator('[data-intro-title]').press("Tab")
+    page.locator('[data-fade-seconds]').select_option("0")
+    page.locator('#export-settings').evaluate("details => { details.open = false; }")
+    page.get_by_role("button", name="Select none").click()
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
 
 
 def exercise_native_workspace(page, base, project_id, evidence, errors):

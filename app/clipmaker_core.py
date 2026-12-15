@@ -1042,6 +1042,7 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
         if cancelled():
             raise ClipMakerCancelled("Run stopped by user.")
 
+    effects_folder: list[str] = []  # the job's working folder for caption and card text, made when needed
     try:
         raise_if_cancelled()
         df = read_csv_safe(config["data_file"])
@@ -1179,6 +1180,7 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
         clip_numbers = list(range(1, len(windows) + 1))
         edited_windows = config.get("clip_windows") or []
         window_videos: list[str] = []  # per window, when a reel takes clips from several matches' videos
+        window_effects: list[dict] = []  # per window: caption, speed, freeze_at, freeze_hold
         if edited_windows:
             # A chosen set keeps each clip's timeline number for its file name.
             clip_numbers = [int(window.get("number") or index) for index, window in enumerate(edited_windows, 1)]
@@ -1192,6 +1194,9 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                 for window in edited_windows
             ]
             window_videos = [str(window.get("video") or "").strip() for window in edited_windows]
+            # Slow motion, a freeze frame and a caption, per clip (reel_effects; checked by the API).
+            window_effects = [{key: window[key] for key in ("caption", "speed", "freeze_at", "freeze_hold") if key in window}
+                              for window in edited_windows]
             log(f"Using {len(windows)} edited preview windows for export.")
         log(f"Found {len(df)} events -> {len(windows)} clips after merging.\n")
 
@@ -1227,6 +1232,7 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
         encoder_preset = str(config.get("encoder_preset", "veryfast") or "veryfast")
         audio_bitrate = str(config.get("audio_bitrate", "128k") or "128k")
         import video_encoder as _video_encoder
+        import reel_effects as _reel_effects
         encoder_state = {"name": _video_encoder.SOFTWARE}
         output_ext = str(config.get("output_format", ".mp4") or ".mp4").strip().lower()
         if output_ext not in {".mp4", ".mov", ".mkv"}:
@@ -1234,11 +1240,12 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
         if not output_ext.startswith("."):
             output_ext = f".{output_ext}"
 
-        def run_ffmpeg_cancellable(cmd, error_label):
+        def run_ffmpeg_cancellable(cmd, error_label, cwd=None):
             import subprocess, tempfile
             with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as stderr_file:
                 proc = subprocess.Popen(
                     cmd,
+                    cwd=cwd,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=stderr_file,
@@ -1264,8 +1271,11 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
             if proc.returncode != 0:
                 raise ValueError(f"{error_label}: {stderr[-500:]}")
 
-        def cut_clip_ffmpeg(ffmpeg_bin, src_path, start, end, out_path, encoder=None, target=None):
-            """`target`: the reel's picture (video_encoder.describe), so every part of one reel has one format."""
+        def cut_clip_ffmpeg(ffmpeg_bin, src_path, start, end, out_path, encoder=None, target=None,
+                            effects=None, fade=0.0, part=0):
+            """`target`: the reel's picture (video_encoder.describe), so every part of one reel has one format.
+            `effects` (reel_effects): slow motion, a freeze frame, a caption; `fade`: seconds to and from black;
+            `part`: names the part's caption file in the job's working folder."""
             raise_if_cancelled()
             encoder = encoder or encoder_state["name"]
             # 8-bit 4:2:0, SDR, progressive, constant frame rate, 48 kHz stereo (video_encoder.cut_args)
@@ -1273,6 +1283,49 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                                                                 src_path, target)
             duration = max(0.0, end - start)
             sound = _video_encoder.sound_map(ffmpeg_bin, src_path)
+            effects = effects or {}
+            if effects or fade > 0:
+                video_codec = list(video_codec)
+                picture = []
+                if "-vf" in video_codec:
+                    at = video_codec.index("-vf")
+                    picture = [video_codec[at + 1]]
+                    del video_codec[at:at + 2]
+                if "-pix_fmt" in video_codec:  # the graph ends in yuv420p itself
+                    at = video_codec.index("-pix_fmt")
+                    del video_codec[at:at + 2]
+                if "-hwaccel_output_format" in before_input:
+                    before_input = ["-hwaccel", "cuda"]  # the filters need the frames on the processor
+                rate = video_codec[video_codec.index("-r") + 1] if "-r" in video_codec else "0"
+                picture_size = target if target and target.get("height") else _video_encoder.describe(ffmpeg_bin, src_path)
+                caption_file = ""
+                if effects.get("caption"):
+                    caption_file = f"cap_{part:04d}.txt"
+                    size = _reel_effects.caption_size(picture_size.get("height") or 1080)
+                    with open(os.path.join(effects_dir(), caption_file), "w", encoding="utf-8") as handle:
+                        handle.write(_reel_effects.wrap_caption(effects["caption"], picture_size.get("width") or 1920, size))
+                graph, seconds = _reel_effects.part_graph(
+                    picture, duration, rate, effects, start=start, caption_file=caption_file, fade=fade,
+                    height=picture_size.get("height") or 1080, sound=bool(sound))
+                cmd = [
+                    ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+                    *before_input,
+                    "-ss", str(start), "-t", str(duration),
+                    "-i", os.path.abspath(src_path),  # ffmpeg runs in the working folder, for the caption file
+                    "-filter_complex", graph,
+                    "-map", "[v]", "-map", "[a]",
+                    *video_codec,
+                    "-c:a", "aac", "-b:a", audio_bitrate,
+                    "-t", f"{seconds:.3f}",
+                    os.path.abspath(out_path),
+                ]
+                try:
+                    run_ffmpeg_cancellable(cmd, "FFmpeg error cutting clip", cwd=effects_dir())
+                except ValueError as error:
+                    if encoder != _video_encoder.SOFTWARE:
+                        raise _video_encoder.HardwareEncodeError(str(error)) from error
+                    raise
+                return
             if sound:
                 cmd = [
                     ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
@@ -1312,6 +1365,45 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                     raise _video_encoder.HardwareEncodeError(str(error)) from error
                 raise
 
+        def make_card(ffmpeg_bin, card, out_path, encoder, target, part):
+            """A title card part: the reel's size, frame rate and encoder, so it joins the clips by stream copy."""
+            raise_if_cancelled()
+            width = int((target or {}).get("width") or 1920)
+            height = int((target or {}).get("height") or 1080)
+            rate = str((target or {}).get("play_rate") or "0")
+            rate = rate if rate != "0" else "25"
+            seconds = float(config.get("card_seconds") or 3.0)
+            fade = float(config.get("fade_seconds") or 0.0)
+            size = max(24, round(height * 0.075))
+            title_file = f"card_{part:04d}_title.txt"
+            with open(os.path.join(effects_dir(), title_file), "w", encoding="utf-8") as handle:
+                handle.write(_reel_effects.wrap_caption(card["title"], width, size))
+            subtitle_file = ""
+            if card.get("subtitle"):
+                subtitle_file = f"card_{part:04d}_subtitle.txt"
+                with open(os.path.join(effects_dir(), subtitle_file), "w", encoding="utf-8") as handle:
+                    handle.write(card["subtitle"])
+            _before, video = _video_encoder.video_args(encoder, ffmpeg_bin, int(video_crf), encoder_preset)
+            graph = _reel_effects.card_graph(card, seconds, width, height, fade, title_file, subtitle_file)
+            cmd = [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-f", "lavfi", "-i", f"color=c={_reel_effects.CARD_INK}:s={width}x{height}:r={rate}:d={seconds:.3f}",
+                "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                "-filter_complex", graph,
+                "-map", "[v]", "-map", "1:a",
+                *video,
+                "-fps_mode", "cfr", "-r", rate,
+                "-c:a", "aac", "-b:a", audio_bitrate, "-ac", "2", "-ar", "48000",
+                "-t", f"{seconds:.3f}",
+                os.path.abspath(out_path),
+            ]
+            try:
+                run_ffmpeg_cancellable(cmd, "FFmpeg error making a title card", cwd=effects_dir())
+            except ValueError as error:
+                if encoder != _video_encoder.SOFTWARE:
+                    raise _video_encoder.HardwareEncodeError(str(error)) from error
+                raise
+
         def switch_to_software(error):
             if encoder_state["name"] != _video_encoder.SOFTWARE:
                 encoder_state["name"] = _video_encoder.SOFTWARE
@@ -1332,20 +1424,24 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                 encoder = encoder_state["name"]  # one encoder for every part of the reel
                 # One picture size and frame rate for every part: the video most parts come from (the first
                 # half and second half can be separate files recorded differently).
-                sources = [src for src, _, _ in clip_specs]
+                sources = [spec[0] for spec in clip_specs if spec[0]]
                 main = max(dict.fromkeys(sources), key=sources.count)
                 target = _video_encoder.describe(ffmpeg_bin, main)
                 done = [0]
                 done_lock = threading.Lock()
 
                 def cut_part(index):
-                    src, start, end = clip_specs[index]
+                    src, start, end, extra = clip_specs[index]
                     raise_if_cancelled()
-                    if start is None and end is None:
+                    if extra.get("card"):
+                        make_card(ffmpeg_bin, extra["card"], tmp_files[index], encoder, target, index + 1)
+                    elif start is None and end is None:
                         import shutil as _shutil
                         _shutil.copy2(src, tmp_files[index])
                     else:
-                        cut_clip_ffmpeg(ffmpeg_bin, src, start, end, tmp_files[index], encoder=encoder, target=target)
+                        cut_clip_ffmpeg(ffmpeg_bin, src, start, end, tmp_files[index], encoder=encoder, target=target,
+                                        effects=extra.get("effects"), fade=float(config.get("fade_seconds") or 0.0),
+                                        part=index + 1)
                     with done_lock:
                         done[0] += 1
                         progress_queue.put({
@@ -1454,6 +1550,27 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
 
         own_durations: dict[str, float] = {}
 
+        def effects_dir():
+            if not effects_folder:
+                import tempfile
+                effects_folder.append(tempfile.mkdtemp(prefix="vizorplay-reel-"))
+            return effects_folder[0]
+
+        def effects_of(number):
+            return window_effects[number - 1] if number and number <= len(window_effects) else {}
+
+        # Captions and title cards are drawn with the app's font from a working folder of the job's own.
+        cards_wanted = not config["individual_clips"] and bool(config.get("intro_card") or config.get("outro_card"))
+        if any(effects.get("caption") for effects in window_effects) or cards_wanted:
+            if not _video_encoder.has_filter(ffmpeg_bin, "drawtext"):
+                raise ValueError("This FFmpeg cannot draw text, so captions and title cards cannot be made. "
+                                 "Turn them off, or reinstall VizorPlay.")
+            font = str(config.get("caption_font") or "")
+            if not font or not os.path.isfile(font):
+                raise ValueError("The caption font is missing, so captions and title cards cannot be made. Reinstall VizorPlay.")
+            import shutil as _shutil
+            _shutil.copy2(font, os.path.join(effects_dir(), _reel_effects.FONT_FILE))
+
         def get_src_and_duration(period, number=None):
             own = window_videos[number - 1] if number and number <= len(window_videos) else ""
             if own:
@@ -1488,7 +1605,7 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                 dominant = re.sub(r'[<>:"/\\|?*]+', "_", dominant).strip(" .") or "Clip"
                 filename = f"{clip_numbers[i - 1]:02d}_{dominant}{output_ext}"
                 filepath = os.path.join(out_dir, filename)
-                clip_specs_indiv.append((i, src, s, e, label, filepath))
+                clip_specs_indiv.append((i, src, s, e, label, filepath, effects_of(i)))
 
             saved = []
             failed = []
@@ -1496,12 +1613,13 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
 
             def _cut_one(spec):
                 raise_if_cancelled()
-                i, src, s, e, label, filepath = spec
+                i, src, s, e, label, filepath, effects = spec
                 try:
-                    cut_clip_ffmpeg(ffmpeg_bin, src, s, e, filepath)
+                    cut_clip_ffmpeg(ffmpeg_bin, src, s, e, filepath, effects=effects, part=i)
                 except _video_encoder.HardwareEncodeError as error:
                     switch_to_software(error)
-                    cut_clip_ffmpeg(ffmpeg_bin, src, s, e, filepath, encoder=_video_encoder.SOFTWARE)
+                    cut_clip_ffmpeg(ffmpeg_bin, src, s, e, filepath, encoder=_video_encoder.SOFTWARE,
+                                    effects=effects, part=i)
                 return spec
 
             total_individual = max(1, len(clip_specs_indiv))
@@ -1514,7 +1632,7 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                         executor.shutdown(wait=False, cancel_futures=True)
                         raise ClipMakerCancelled("Run stopped by user.")
                     spec = futures[fut]
-                    i, src, s, e, label, filepath = spec
+                    i, src, s, e, label, filepath, _effects = spec
                     try:
                         fut.result()
                     except ClipMakerCancelled:
@@ -1549,15 +1667,22 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                 if e <= s:
                     log(f"  SKIPPED clip {i:02d}: outside video duration {src_dur:.1f}s")
                     continue
-                clip_specs.append((src, s, e))
+                clip_specs.append((src, s, e, {"effects": effects_of(i)}))
 
             if not clip_specs:
                 log("\n[ERR] No matching events found â€” nothing to clip.")
                 progress_queue.put({"error": "No matching events found. Try a different filter or check your CSV data."})
                 return
 
-            total_dur = sum(e - s for _, s, e in clip_specs)
+            total_dur = sum(_reel_effects.output_seconds(e - s, extra["effects"]) for _, s, e, extra in clip_specs)
             log(f"Assembling {len(clip_specs)} clips ({total_dur:.1f}s)...")
+            # Title cards go first and last: parts of their own, made at the reel's size and rate.
+            if config.get("intro_card"):
+                clip_specs.insert(0, (None, None, None, {"card": config["intro_card"]}))
+                log("  With an opening title card.")
+            if config.get("outro_card"):
+                clip_specs.append((None, None, None, {"card": config["outro_card"]}))
+                log("  With a closing title card.")
             output_filename = str(config.get("output_filename") or "Highlights.mp4").strip().strip("\"'")
             output_filename = output_filename.replace("\\", "/").split("/")[-1] or "Highlights.mp4"
             if not os.path.splitext(output_filename)[1]:
@@ -1583,6 +1708,10 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
     except Exception as e:
         log(f"\n[ERR] ERROR: {e}")
         log_queue.put({"type": "error"})
+    finally:
+        for folder in effects_folder:
+            import shutil as _shutil
+            _shutil.rmtree(folder, ignore_errors=True)
 
 
 

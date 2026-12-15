@@ -114,6 +114,37 @@ def _same_or_under(path: str, folder: Path) -> str | None:
         return None
 
 
+MAX_SAVED_TIMELINES = 40
+MAX_TIMELINE_CLIPS = 2000
+
+
+def clean_saved_timelines(value: Any) -> list[dict[str, Any]]:
+    """A project's saved timelines ("Rogers reel", "Set pieces"): a name, the clips in order and the ticked ones.
+    Kept when kick-offs or videos change, as the user's own work; the clips are video times, as on the timeline."""
+    if not isinstance(value, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    names: set[str] = set()
+    for item in value[:MAX_SAVED_TIMELINES]:
+        if not isinstance(item, dict):
+            continue
+        name = " ".join(str(item.get("name") or "").split())[:80]
+        clips = item.get("clips")
+        if not name or name.lower() in names or not isinstance(clips, list):
+            continue
+        names.add(name.lower())
+        clips = [clip for clip in clips[:MAX_TIMELINE_CLIPS] if isinstance(clip, dict)]
+        selected = item.get("selected") if isinstance(item.get("selected"), list) else []
+        cleaned.append({
+            "id": str(item.get("id") or uuid.uuid4().hex)[:40],
+            "name": name,
+            "clips": clips,
+            "selected": [entry for entry in selected[:MAX_TIMELINE_CLIPS] if isinstance(entry, (int, str))],
+            "saved_at": str(item.get("saved_at") or datetime.now(timezone.utc).isoformat())[:40],
+        })
+    return cleaned
+
+
 class MatchStore:
     """Saved matches and projects, each in its own folder under the data directory.
 
@@ -353,6 +384,7 @@ class MatchStore:
             "filter_settings": project.get("filter_settings") if isinstance(project.get("filter_settings"), dict) else {},
             "preview_windows": project.get("preview_windows") if isinstance(project.get("preview_windows"), list) else [],
             "preview_range": project.get("preview_range") if isinstance(project.get("preview_range"), dict) else {},
+            "saved_timelines": clean_saved_timelines(project.get("saved_timelines")),
             "filter_snapshots": project.get("filter_snapshots") if isinstance(project.get("filter_snapshots"), dict) else {},
             "export_history": project.get("export_history") if isinstance(project.get("export_history"), list) else [],
             "analysis_state": clean_analysis_state(project.get("analysis_state")),
