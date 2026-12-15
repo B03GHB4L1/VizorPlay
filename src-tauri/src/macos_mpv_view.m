@@ -211,10 +211,16 @@ static void on_mpv_render_update(void *ctx) {
         fprintf(stderr, "GRAB_DEBUG: renderer=%s version=%s fb_status=0x%x err_before=0x%x\n",
                 (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION),
                 fbStatus, glGetError());
-        glViewport(0, 0, w, h);
-        glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
     }
+    // Reset the state Core Animation's own draw may have left on this shared context, and start
+    // from a known fill: without this the Apple Software Renderer grab came out solid white.
+    glViewport(0, 0, w, h);
+    if (debug) {
+        glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+    } else {
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    }
+    glClear(GL_COLOR_BUFFER_BIT);
 
     BOOL ok = NO;
     if (fbStatus == GL_FRAMEBUFFER_COMPLETE) {
