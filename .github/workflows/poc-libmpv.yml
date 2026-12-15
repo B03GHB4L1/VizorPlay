@@ -197,6 +197,122 @@ jobs:
           # Prove libmpv.2.dylib actually dlopens cleanly inside the bundle before uploading.
           python3 -c "import ctypes; lib = ctypes.CDLL('$APP/Contents/Frameworks/libmpv.2.dylib'); print('dlopen OK:', lib.mpv_client_api_version())"
 
+          # Prove macOS Grab Current Frame actually captures real colored video pixels (not black or white).
+          python3 - << 'PY'
+          W, H = 320, 180
+          y_row = bytes([81]*106 + [145]*108 + [41]*106)
+          u_row = bytes([90]*53 + [54]*54 + [240]*53)
+          v_row = bytes([240]*53 + [34]*54 + [110]*53)
+          frame = b"FRAME\n" + (y_row * H) + (u_row * (H // 2)) + (v_row * (H // 2))
+          with open("/tmp/test_bars.y4m", "wb") as f:
+              f.write(b"YUV4MPEG2 W320 H180 F25:1 Ip A1:1 C420jpeg\n")
+              for _ in range(5):
+                  f.write(frame)
+          PY
+          cat > /tmp/test_grab.m << 'OBJC'
+          #import <Cocoa/Cocoa.h>
+          #include <dlfcn.h>
+          #include <stdio.h>
+
+          typedef struct mpv_render_param { int type; void *data; } mpv_render_param;
+          typedef int (*fn_render_create)(void **, void *, mpv_render_param *);
+          typedef void (*fn_render_cb)(void *, void (*)(void *), void *);
+          typedef int (*fn_render_render)(void *, mpv_render_param *);
+          typedef void (*fn_render_free)(void *);
+          typedef struct VizorMpvRenderFns {
+              fn_render_create create;
+              fn_render_cb set_update_callback;
+              fn_render_render render;
+              fn_render_free free_ctx;
+          } VizorMpvRenderFns;
+
+          extern void *vizor_macos_create_mpv_view(void *win, void *mpv, const VizorMpvRenderFns *fns);
+          extern void vizor_macos_set_bounds(void *win, void *view, double x, double y, double w, double h);
+          extern int vizor_macos_grab_frame(void *view, const char *out_path, int w, int h);
+          extern void vizor_macos_destroy_mpv_view(void *view);
+
+          int main(int argc, char **argv) {
+              if (argc < 4) return 2;
+              @autoreleasepool {
+                  void *lib = dlopen(argv[1], RTLD_NOW);
+                  if (!lib) { fprintf(stderr, "dlopen failed: %s\n", dlerror()); return 3; }
+                  void *(*mpv_create)(void) = dlsym(lib, "mpv_create");
+                  int (*mpv_set_option_string)(void *, const char *, const char *) = dlsym(lib, "mpv_set_option_string");
+                  int (*mpv_initialize)(void *) = dlsym(lib, "mpv_initialize");
+                  int (*mpv_command)(void *, const char **) = dlsym(lib, "mpv_command");
+                  int (*mpv_get_property)(void *, const char *, int, void *) = dlsym(lib, "mpv_get_property");
+                  void (*mpv_terminate_destroy)(void *) = dlsym(lib, "mpv_terminate_destroy");
+                  VizorMpvRenderFns fns = {
+                      dlsym(lib, "mpv_render_context_create"),
+                      dlsym(lib, "mpv_render_context_set_update_callback"),
+                      dlsym(lib, "mpv_render_context_render"),
+                      dlsym(lib, "mpv_render_context_free"),
+                  };
+                  void *mpv = mpv_create();
+                  mpv_set_option_string(mpv, "vo", "libmpv");
+                  mpv_set_option_string(mpv, "hwdec", "no");
+                  mpv_set_option_string(mpv, "keep-open", "yes");
+                  mpv_set_option_string(mpv, "pause", "yes");
+                  mpv_set_option_string(mpv, "ao", "null");
+                  if (mpv_initialize(mpv) < 0) { fprintf(stderr, "mpv_initialize failed\n"); return 4; }
+
+                  [NSApplication sharedApplication];
+                  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+                  NSWindow *win = [[NSWindow alloc]
+                      initWithContentRect:NSMakeRect(40, 40, 320, 180)
+                                styleMask:NSWindowStyleMaskTitled
+                                  backing:NSBackingStoreBuffered
+                                    defer:NO];
+                  [win orderFrontRegardless];
+
+                  void *view = vizor_macos_create_mpv_view((__bridge void *)win, mpv, &fns);
+                  vizor_macos_set_bounds((__bridge void *)win, view, 0, 0, 320, 180);
+
+                  const char *cmd[] = { "loadfile", argv[2], NULL };
+                  mpv_command(mpv, cmd);
+
+                  int grabbed = 0;
+                  for (int i = 0; i < 60; i++) {
+                      [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+                      int64_t vw = 0;
+                      mpv_get_property(mpv, "video-params/w", 4, &vw); // MPV_FORMAT_INT64 = 4
+                      if (vw > 0 && vizor_macos_grab_frame(view, argv[3], 320, 180)) {
+                          grabbed = 1;
+                          break;
+                      }
+                  }
+                  vizor_macos_destroy_mpv_view(view);
+                  mpv_terminate_destroy(mpv);
+                  if (!grabbed) { fprintf(stderr, "vizor_macos_grab_frame never succeeded\n"); return 5; }
+
+                  NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[3]]];
+                  NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:data];
+                  if (!rep) { fprintf(stderr, "Failed to decode grabbed JPEG\n"); return 6; }
+                  NSColor *cL = [[rep colorAtX:50 y:90] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+                  NSColor *cM = [[rep colorAtX:160 y:90] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+                  NSColor *cR = [[rep colorAtX:270 y:90] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+                  int lr=(int)(cL.redComponent*255), lg=(int)(cL.greenComponent*255), lb=(int)(cL.blueComponent*255);
+                  int mr=(int)(cM.redComponent*255), mg=(int)(cM.greenComponent*255), mb=(int)(cM.blueComponent*255);
+                  int rr=(int)(cR.redComponent*255), rg=(int)(cR.greenComponent*255), rb=(int)(cR.blueComponent*255);
+                  printf("GRAB_CHECK: bytes=%lu %ldx%ld left=(%d,%d,%d) mid=(%d,%d,%d) right=(%d,%d,%d)\n",
+                         (unsigned long)data.length, (long)rep.pixelsWide, (long)rep.pixelsHigh,
+                         lr, lg, lb, mr, mg, mb, rr, rg, rb);
+                  if (!(lr > 150 && lg < 100 && lb < 100 &&
+                        mg > 150 && mr < 100 && mb < 100 &&
+                        rb > 150 && rr < 100 && rg < 100)) {
+                      fprintf(stderr, "GRAB_CHECK FAILED: expected red/green/blue bars\n");
+                      return 7;
+                  }
+                  printf("GRAB_CHECK PASSED!\n");
+              }
+              return 0;
+          }
+          OBJC
+          clang -fobjc-arc -Wno-deprecated-declarations /tmp/test_grab.m src-tauri/src/macos_mpv_view.m \
+            -framework Cocoa -framework OpenGL -framework QuartzCore -o /tmp/test_grab
+          /tmp/test_grab "$APP/Contents/Frameworks/libmpv.2.dylib" /tmp/test_bars.y4m /tmp/grab_out.jpg
+          rm -f /tmp/test_grab /tmp/test_grab.m /tmp/test_bars.y4m /tmp/grab_out.jpg
+
           APP_MB=$(du -sm "$APP" | awk '{print $1}')
           FW_MB=$(du -sm "$APP/Contents/Frameworks" | awk '{print $1}')
           ZIP_NAME="VizorPlay-libmpv-PoC-macos-${{ matrix.arch }}.zip"

@@ -171,15 +171,19 @@ static void on_mpv_render_update(void *ctx) {
     if (w > 1920) { h = (int)((double)h * 1920.0 / (double)w); w = 1920; }
     if (h > 1080) { w = (int)((double)w * 1080.0 / (double)h); h = 1080; }
 
-    size_t byteCount = (size_t)w * (size_t)h * 3;
-    unsigned char *pixels = (unsigned char *)malloc(byteCount);
-    if (!pixels) return NO;
+    size_t rgbaCount = (size_t)w * (size_t)h * 4;
+    size_t rgbCount = (size_t)w * (size_t)h * 3;
+    unsigned char *rgba = (unsigned char *)malloc(rgbaCount);
+    if (!rgba) return NO;
 
     CGLLockContext(self.savedGlCtx);
     CGLSetCurrentContext(self.savedGlCtx);
 
-    GLint prevFbo = 0;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    GLint prevReadFbo = 0, prevDrawFbo = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
+    GLint prevVp[4] = {0, 0, 0, 0};
+    glGetIntegerv(GL_VIEWPORT, prevVp);
 
     GLuint fbo = 0, tex = 0;
     glGenFramebuffers(1, &fbo);
@@ -202,23 +206,43 @@ static void on_mpv_render_update(void *ctx) {
         };
         if (self.fns.render(self.renderCtx, params) >= 0) {
             glFinish();
+            // mpv_render_context_render resets GL_FRAMEBUFFER_BINDING to 0 before returning,
+            // so we must re-bind our offscreen FBO before glReadPixels.
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, pixels);
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
             ok = YES;
         }
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prevReadFbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prevDrawFbo);
+    glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
     glDeleteTextures(1, &tex);
     glDeleteFramebuffers(1, &fbo);
     CGLUnlockContext(self.savedGlCtx);
 
     if (!ok) {
-        free(pixels);
+        free(rgba);
         return NO;
     }
 
-    unsigned char *planes[1] = { pixels };
+    // Strip alpha into packed 24-bit RGB so alpha=0 can never whiten the JPEG.
+    unsigned char *rgb = (unsigned char *)malloc(rgbCount);
+    if (!rgb) {
+        free(rgba);
+        return NO;
+    }
+    size_t pixelCount = (size_t)w * (size_t)h;
+    for (size_t i = 0; i < pixelCount; i++) {
+        rgb[i * 3 + 0] = rgba[i * 4 + 0];
+        rgb[i * 3 + 1] = rgba[i * 4 + 1];
+        rgb[i * 3 + 2] = rgba[i * 4 + 2];
+    }
+    free(rgba);
+
+    unsigned char *planes[1] = { rgb };
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
         initWithBitmapDataPlanes:planes
                       pixelsWide:w
@@ -233,7 +257,7 @@ static void on_mpv_render_update(void *ctx) {
     NSData *jpeg = [rep representationUsingType:NSBitmapImageFileTypeJPEG
                                      properties:@{ NSImageCompressionFactor: @(0.88) }];
     BOOL wrote = jpeg && [jpeg writeToFile:path atomically:YES];
-    free(pixels);
+    free(rgb);
     return wrote;
 }
 
