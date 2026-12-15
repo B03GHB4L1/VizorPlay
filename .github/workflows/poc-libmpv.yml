@@ -342,6 +342,16 @@ jobs:
                           }
                       }
                   }
+                  // Ground truth that skips OpenGL entirely: mpv's own CPU-side screenshot.
+                  const char *shot[] = { "screenshot-to-file", "/tmp/mpv_shot.png", "video", NULL };
+                  int shot_ret = mpv_command(mpv, shot);
+                  printf("MPV_SCREENSHOT: ret=%d ", shot_ret);
+                  fflush(stdout);
+                  if (shot_ret >= 0) {
+                      printf("%s\n", check_bars("/tmp/mpv_shot.png", 1) ? "bars OK" : "bars WRONG");
+                  } else {
+                      printf("\n");
+                  }
                   vizor_macos_destroy_mpv_view(view);
                   mpv_terminate_destroy(mpv);
                   if (!grabbed) {
@@ -361,8 +371,10 @@ jobs:
           OBJC
           clang -fobjc-arc -Wno-deprecated-declarations /tmp/test_grab.m src-tauri/src/macos_mpv_view.m \
             -framework Cocoa -framework OpenGL -framework QuartzCore -o /tmp/test_grab
-          /tmp/test_grab "$APP/Contents/Frameworks/libmpv.2.dylib" /tmp/test_bars.y4m /tmp/grab_out.jpg
-          rm -f /tmp/test_grab /tmp/test_grab.m /tmp/test_bars.y4m /tmp/grab_out.jpg
+          VIZOR_GRAB_DEBUG=1 /tmp/test_grab "$APP/Contents/Frameworks/libmpv.2.dylib" /tmp/test_bars.y4m /tmp/grab_out.jpg 2>&1 | awk '!/GRAB_DEBUG/ || n++ < 6'
+          rc=${PIPESTATUS[0]}
+          rm -f /tmp/test_grab /tmp/test_grab.m /tmp/test_bars.y4m /tmp/grab_out.jpg /tmp/mpv_shot.png
+          [ "$rc" -eq 0 ] || exit "$rc"
 
           APP_MB=$(du -sm "$APP" | awk '{print $1}')
           FW_MB=$(du -sm "$APP/Contents/Frameworks" | awk '{print $1}')

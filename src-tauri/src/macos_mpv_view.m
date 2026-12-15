@@ -203,8 +203,21 @@ static void on_mpv_render_update(void *ctx) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
 
+    // VIZOR_GRAB_DEBUG=1 pre-fills the target with magenta and logs GL state, so a CI run can tell
+    // "mpv never wrote here" (magenta) apart from "mpv drew the wrong thing".
+    BOOL debug = getenv("VIZOR_GRAB_DEBUG") != NULL;
+    GLenum fbStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (debug) {
+        fprintf(stderr, "GRAB_DEBUG: renderer=%s version=%s fb_status=0x%x err_before=0x%x\n",
+                (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION),
+                fbStatus, glGetError());
+        glViewport(0, 0, w, h);
+        glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+
     BOOL ok = NO;
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+    if (fbStatus == GL_FRAMEBUFFER_COMPLETE) {
         mpv_opengl_fbo fbo_param = { .fbo = (int)fbo, .w = w, .h = h, .internal_format = GL_RGBA8 };
         int flip_y = 0; // Top-down so NSBitmapImageRep matches right-side-up.
         mpv_render_param params[] = {
@@ -221,6 +234,19 @@ static void on_mpv_render_update(void *ctx) {
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
             glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
             ok = YES;
+            if (debug) {
+                GLint readFbo = 0;
+                glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFbo);
+                size_t row = (size_t)(h / 2) * (size_t)w * 4;
+                size_t xs[3] = { (size_t)(w * 50 / 320), (size_t)(w / 2), (size_t)(w * 270 / 320) };
+                fprintf(stderr, "GRAB_DEBUG: our_fbo=%u read_fbo=%d err_after=0x%x raw RGBA L=(%d,%d,%d,%d) M=(%d,%d,%d,%d) R=(%d,%d,%d,%d)\n",
+                        fbo, readFbo, glGetError(),
+                        rgba[row + xs[0]*4], rgba[row + xs[0]*4 + 1], rgba[row + xs[0]*4 + 2], rgba[row + xs[0]*4 + 3],
+                        rgba[row + xs[1]*4], rgba[row + xs[1]*4 + 1], rgba[row + xs[1]*4 + 2], rgba[row + xs[1]*4 + 3],
+                        rgba[row + xs[2]*4], rgba[row + xs[2]*4 + 1], rgba[row + xs[2]*4 + 2], rgba[row + xs[2]*4 + 3]);
+            }
+        } else if (debug) {
+            fprintf(stderr, "GRAB_DEBUG: mpv render returned an error, gl err=0x%x\n", glGetError());
         }
     }
 
