@@ -241,6 +241,7 @@ jobs:
                   int (*mpv_initialize)(void *) = dlsym(lib, "mpv_initialize");
                   int (*mpv_command)(void *, const char **) = dlsym(lib, "mpv_command");
                   int (*mpv_get_property)(void *, const char *, int, void *) = dlsym(lib, "mpv_get_property");
+                  void *(*mpv_wait_event)(void *, double) = dlsym(lib, "mpv_wait_event");
                   void (*mpv_terminate_destroy)(void *) = dlsym(lib, "mpv_terminate_destroy");
                   VizorMpvRenderFns fns = {
                       dlsym(lib, "mpv_render_context_create"),
@@ -257,13 +258,14 @@ jobs:
                   if (mpv_initialize(mpv) < 0) { fprintf(stderr, "mpv_initialize failed\n"); return 4; }
 
                   [NSApplication sharedApplication];
-                  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+                  [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+                  [NSApp finishLaunching];
                   NSWindow *win = [[NSWindow alloc]
                       initWithContentRect:NSMakeRect(40, 40, 320, 180)
                                 styleMask:NSWindowStyleMaskTitled
                                   backing:NSBackingStoreBuffered
                                     defer:NO];
-                  [win orderFrontRegardless];
+                  [win makeKeyAndOrderFront:nil];
 
                   void *view = vizor_macos_create_mpv_view((__bridge void *)win, mpv, &fns);
                   vizor_macos_set_bounds((__bridge void *)win, view, 0, 0, 320, 180);
@@ -272,18 +274,39 @@ jobs:
                   mpv_command(mpv, cmd);
 
                   int grabbed = 0;
-                  for (int i = 0; i < 60; i++) {
-                      [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+                  int64_t last_vw = 0;
+                  int last_ret = -1;
+                  for (int i = 0; i < 100; i++) {
+                      NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                                       untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]
+                                                          inMode:NSDefaultRunLoopMode
+                                                         dequeue:YES];
+                      if (ev) [NSApp sendEvent:ev];
+                      [win displayIfNeeded];
+                      if (mpv_wait_event) {
+                          for (int k = 0; k < 10; k++) {
+                              int *evt = (int *)mpv_wait_event(mpv, 0.0);
+                              if (!evt || *evt == 0) break;
+                          }
+                      }
                       int64_t vw = 0;
                       mpv_get_property(mpv, "video-params/w", 4, &vw); // MPV_FORMAT_INT64 = 4
-                      if (vw > 0 && vizor_macos_grab_frame(view, argv[3], 320, 180)) {
-                          grabbed = 1;
-                          break;
+                      last_vw = vw;
+                      if (vw > 0 && i >= 10) {
+                          last_ret = vizor_macos_grab_frame(view, argv[3], 320, 180);
+                          if (last_ret) {
+                              grabbed = 1;
+                              break;
+                          }
                       }
                   }
                   vizor_macos_destroy_mpv_view(view);
                   mpv_terminate_destroy(mpv);
-                  if (!grabbed) { fprintf(stderr, "vizor_macos_grab_frame never succeeded\n"); return 5; }
+                  if (!grabbed) {
+                      fprintf(stderr, "vizor_macos_grab_frame never succeeded (last_vw=%lld last_ret=%d)\n",
+                              (long long)last_vw, last_ret);
+                      return 5;
+                  }
 
                   NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[3]]];
                   NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:data];
