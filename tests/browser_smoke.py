@@ -241,7 +241,23 @@ def exercise_clip_editor(page, evidence):
     # wait for the same completion state a user sees after saving.
     expect(page.locator('[data-summary-note]')).to_have_text("1 clip ready to review.", timeout=30000)
     expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
-    page.reload()
+    stage("a read whose connection drops once is retried, so Filter still finds its engine")
+    dropped = []
+
+    def drop_first(route):
+        if not dropped and route.request.method == "GET":
+            dropped.append(route.request.url)
+            route.abort("connectionfailed")
+        else:
+            route.continue_()
+
+    page.route("**/api/snapshots", drop_first)
+    # Without the retry the page stops at the dropped read and never asks for the matches.
+    with page.expect_response(lambda response: response.url.endswith("/api/matches"), timeout=30000):
+        page.reload()
+    page.unroute("**/api/snapshots", drop_first)
+    assert dropped, "the dropped connection was not exercised"
+    expect(page.locator("[data-engine-state]")).to_have_text("Engine ready", timeout=30000)
     page.locator('[data-preview-count]').filter(has_text="1").wait_for()
     assert page.locator('input[name="action"][value="Goal"]').is_checked()
     expect(page.locator('[data-summary-note]')).to_have_text("1 clip ready to review.")

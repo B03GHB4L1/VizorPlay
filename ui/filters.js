@@ -97,13 +97,27 @@ const setExportBusy = (busy) => {
 const apiRequest = async (path, options = {}) => {
   // A video opened before the engine knows what the player decodes could be served in a form it cannot play.
   if (path.startsWith("/api/files/")) await window.vizorCodecsReady;
-  const response = await fetch(path, {
+  const request = () => fetch(path, {
     ...options,
     headers: {
       "Content-Type": "application/json",
       ...(options.headers || {}),
     },
   });
+  // A read whose connection fails before it reaches the engine (a dropped local connection, not an error reply)
+  // is tried again after a moment, so one hiccup does not leave the page without its engine. Writes are not
+  // repeated: they might have arrived.
+  const reading = !options.method || options.method.toUpperCase() === "GET";
+  let response;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      response = await request();
+      break;
+    } catch (error) {
+      if (!reading || attempt >= 2 || error?.name === "AbortError") throw error;
+      await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+    }
+  }
   const payload = await response.json();
   if (!response.ok) {
     throw new Error(payload.error || `Request failed (${response.status})`);
