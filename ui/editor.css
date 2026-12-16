@@ -266,8 +266,15 @@
 .transport .play-toggle { width: 44px; border-color: var(--cm-ink); background: var(--cm-ink); color: #fff; }
 .transport .play-toggle:hover:not(:disabled) { background: #2c2f29; }
 .transport svg { width: 14px; height: 14px; fill: currentColor; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
-.transport .frame-to-annotate, .transport .fullscreen-player-button { display: inline-flex; width: auto; padding: 0 10px; font: inherit; font-size: 11px; white-space: nowrap; }
-.transport .frame-to-annotate svg, .transport .fullscreen-player-button svg { fill: none; }
+.transport .frame-to-annotate, .transport .fullscreen-player-button, .transport .cover-toggle { display: inline-flex; width: auto; gap: 6px; padding: 0 10px; font: inherit; font-size: 11px; white-space: nowrap; }
+.transport .frame-to-annotate svg, .transport .fullscreen-player-button svg, .transport .cover-toggle svg { fill: none; }
+.transport .cover-toggle svg rect + rect { fill: currentColor; }
+/* A row short of room keeps every button on one line: the labelled ones show only their icons (still named). */
+.transport { container-type: inline-size; }
+@container (max-width: 760px) {
+  .transport .frame-to-annotate, .transport .cover-toggle { width: 36px; padding: 0; justify-content: center; }
+  .transport .frame-to-annotate span, .transport .cover-toggle span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .play-all { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 0 8px; font-size: 11px; color: var(--cm-muted); cursor: pointer; }
 .play-all input { width: 14px; height: 14px; min-height: 0; margin: 0; accent-color: var(--cm-ink); }
 .clip-clock { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }

@@ -293,3 +293,33 @@ input[type=file]::file-selector-button { background: #e9ede4; font: inherit; fon
 @media (prefers-reduced-motion: reduce) {
   .saved-popup { transform: none; transition-duration: 0.01s; }
 }
+
+/* Cover boxes over a player (ui/cover-boxes.js): Intake and Filter. */
+button.cover-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+button.cover-toggle svg { flex: none; }
+.cover-layer { position: absolute; z-index: 3; pointer-events: none; }
+.cover-layer.is-editing { pointer-events: auto; cursor: crosshair; touch-action: none; }
+.cover-box { position: absolute; box-sizing: border-box; }
+.cover-box[data-style="black"] { background: #000; }
+.cover-box[data-style="blur"] { -webkit-backdrop-filter: blur(var(--cover-blur, 12px)); backdrop-filter: blur(var(--cover-blur, 12px)); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .cover-box[data-style="blur"] { background: rgb(128 128 128 / 0.85); }
+}
+.cover-layer.is-editing .cover-box { outline: 1px dashed #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6); cursor: move; }
+.cover-layer.is-editing .cover-box.is-chosen { outline: 2px solid var(--cm-accent); }
+.cover-box:focus-visible { outline: 2px solid var(--cm-accent) !important; outline-offset: 2px; }
+.cover-handle { position: absolute; width: 10px; height: 10px; border: 1px solid #171817; border-radius: 2px; background: var(--cm-accent); }
+.cover-nw { top: -6px; left: -6px; cursor: nwse-resize; }
+.cover-ne { top: -6px; right: -6px; cursor: nesw-resize; }
+.cover-sw { bottom: -6px; left: -6px; cursor: nesw-resize; }
+.cover-se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+.cover-box:not(.is-chosen) .cover-handle { display: none; }
+.cover-bar { position: absolute; z-index: 4; bottom: 8px; left: 50%; display: flex; gap: 4px; padding: 4px; border-radius: 6px; background: var(--cm-paper); color: var(--cm-ink); box-shadow: 0 2px 10px rgb(0 0 0 / 0.35); transform: translateX(-50%); }
+.cover-bar.is-top { top: 8px; bottom: auto; }
+.cover-bar button { min-height: 28px; padding: 0 10px; border: 1px solid var(--cm-rule); border-radius: 4px; background: transparent; color: inherit; font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.cover-bar button:hover:not(:disabled) { border-color: var(--cm-ink); }
+.cover-bar button[aria-pressed="true"] { border-color: var(--cm-ink); background: var(--cm-accent); color: #171817; }
+.cover-bar button:disabled { opacity: 0.45; cursor: default; }
+.cover-bar .cover-done { border-color: var(--cm-ink); background: var(--cm-ink); color: var(--cm-paper); }
+.cover-bar button:focus-visible { outline: 2px solid var(--cm-accent); outline-offset: 1px; }
+.cover-toggle[aria-pressed="true"] { background: var(--cm-accent); color: #171817; }

@@ -1275,6 +1275,13 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
             if proc.returncode != 0:
                 raise ValueError(f"{error_label}: {stderr[-500:]}")
 
+        # Cover boxes of the match each video belongs to (cover_boxes), by video path.
+        covers = {os.path.normcase(os.path.abspath(str(path))): boxes
+                  for path, boxes in (config.get("cover_by_video") or {}).items()}
+
+        def cover_for(src_path):
+            return covers.get(os.path.normcase(os.path.abspath(str(src_path)))) or None
+
         def cut_clip_ffmpeg(ffmpeg_bin, src_path, start, end, out_path, encoder=None, target=None,
                             effects=None, fade=0.0, part=0):
             """`target`: the reel's picture (video_encoder.describe), so every part of one reel has one format.
@@ -1284,7 +1291,7 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
             encoder = encoder or encoder_state["name"]
             # 8-bit 4:2:0, SDR, progressive, constant frame rate, 48 kHz stereo (video_encoder.cut_args)
             before_input, video_codec = _video_encoder.cut_args(encoder, ffmpeg_bin, int(video_crf), encoder_preset,
-                                                                src_path, target)
+                                                                src_path, target, cover_for(src_path))
             duration = max(0.0, end - start)
             sound = _video_encoder.sound_map(ffmpeg_bin, src_path)
             effects = effects or {}

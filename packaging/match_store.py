@@ -89,12 +89,22 @@ PERIOD_KEYS = {"1H", "2H", "ET1", "ET2", "PEN"}
 
 
 
+def _clean_cover(value: Any) -> list[dict[str, Any]]:
+    try:
+        from cover_boxes import clean_boxes
+    except ImportError:  # run on its own: the app folder beside this one
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+        from cover_boxes import clean_boxes
+    return clean_boxes(value, strict=False)
+
+
 STORE_ID = re.compile(r"[a-zA-Z0-9_-]{1,160}")
 
 # A saved match (the library): its events, kick-offs and where its videos are.
 MATCH_KEYS = ("home_team", "away_team", "source_url", "scraped_url", "source", "event_count", "home_score", "away_score",
               "score_status", "video_name", "video_path", "csv_path", "feed_csv_path", "feed_source", "markers",
-              "period_videos", "had_extra_time", "had_penalties", "live_gaps")
+              "period_videos", "had_extra_time", "had_penalties", "live_gaps", "cover_boxes")
 # Changing these changes which moments of which video a clip window covers.
 ALIGNMENT_KEYS = ("markers", "csv_path", "video_path", "period_videos")
 # Files of a match that older versions kept inside the project folder.
@@ -261,7 +271,7 @@ class MatchStore:
                 "has_events": bool(match.get("csv_path")),
                 "has_video": bool(match.get("video_path") or any((match.get("period_videos") or {}).values())),
                 "kickoffs_set": bool(markers.get("1H")) and bool(markers.get("2H")),
-                "source_url": match.get("source_url") or ""}
+                "source_url": match.get("source_url") or "", "cover_boxes": match.get("cover_boxes") or []}
 
     def match_views(self, project_id: str) -> list[dict[str, Any]]:
         """The project as one flat dict per match it uses (what the clip engine reads for a single match)."""
@@ -361,6 +371,8 @@ class MatchStore:
             "feed_source": str(match.get("feed_source") or "").strip(),
             "markers": markers,
             "period_videos": match.get("period_videos") if isinstance(match.get("period_videos"), dict) else {},
+            # Parts of the picture hidden in every clip cut from this match (app/cover_boxes.py).
+            "cover_boxes": _clean_cover(match.get("cover_boxes")),
             "had_extra_time": bool(match.get("had_extra_time") or markers.get("ET1") or markers.get("ET2")),
             "had_penalties": bool(match.get("had_penalties") or markers.get("PEN")),
             # Breaks in a live recording (L1): at = seconds into the joined video, length = seconds lost.
@@ -487,6 +499,14 @@ class MatchStore:
             self._write_match(match_id, {})
             self._replace_active(project, match_id)
             return match_id
+
+    def set_cover(self, match_id: str, boxes: list[dict[str, Any]]) -> dict[str, Any]:
+        """Save a match's cover boxes (already checked); nothing else of the match changes."""
+        with self._lock:
+            self._ensure_migrated()
+            if self._read(self.match_path(match_id), "match") is None:
+                raise ValueError("That match is no longer saved.")
+            return self._write_match(match_id, {"cover_boxes": boxes})
 
     def use_match(self, project_id: str, match_id: str) -> dict[str, Any]:
         """Use a saved match in place of the project's current one; its other matches stay."""

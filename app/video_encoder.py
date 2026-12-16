@@ -189,9 +189,11 @@ def has_filter(ffmpeg: str, name: str) -> bool:
     return name in found
 
 
-def picture_filters(ffmpeg: str, info: dict, target: Optional[dict] = None) -> list[str]:
+def picture_filters(ffmpeg: str, info: dict, target: Optional[dict] = None,
+                    cover: Optional[list] = None) -> list[str]:
     """Filters that turn this picture into one every player shows: progressive, SDR, 8-bit 4:2:0, and (for the parts
-    of one reel) the reel's size. Empty for an ordinary 8-bit SDR progressive picture that already fits."""
+    of one reel) the reel's size. Empty for an ordinary 8-bit SDR progressive picture that already fits.
+    `cover`: the match's cover boxes (cover_boxes), drawn on the source picture before it is scaled."""
     chain = []
     if info.get("interlaced"):
         chain.append("bwdif=mode=send_frame:deint=interlaced")
@@ -201,6 +203,11 @@ def picture_filters(ffmpeg: str, info: dict, target: Optional[dict] = None) -> l
                          "zscale=t=bt709:m=bt709:r=tv")
         else:  # this FFmpeg cannot tone-map: the picture plays, but looks flat
             chain.append("colorspace=all=bt709:iall=bt2020:fast=1")
+    if cover:
+        import cover_boxes
+        boxes = cover_boxes.cover_filter(cover_boxes.clean_boxes(cover, strict=False), int(info.get("height") or 1080))
+        if boxes:
+            chain.append(boxes)
     if target and target.get("width") and (info.get("width"), info.get("height")) != (target["width"], target["height"]):
         width, height = target["width"], target["height"]
         chain.append(f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
@@ -211,15 +218,16 @@ def picture_filters(ffmpeg: str, info: dict, target: Optional[dict] = None) -> l
 
 
 def cut_args(encoder: str, ffmpeg: str, crf: int, preset: str, source: str | os.PathLike,
-             target: Optional[dict] = None) -> tuple[list[str], list[str]]:
+             target: Optional[dict] = None, cover: Optional[list] = None) -> tuple[list[str], list[str]]:
     """(arguments before -i, picture and sound output arguments) for one cut of `source`.
 
     Every cut comes out 8-bit 4:2:0 H.264 at a constant frame rate, with 48 kHz stereo sound, so any player opens
     it and the parts of a reel (perhaps from different files) join without a change of format part-way. `target`
-    is the reel's picture (`describe` of its main video); without one a cut keeps its own size and rate."""
+    is the reel's picture (`describe` of its main video); without one a cut keeps its own size and rate.
+    `cover`: the cover boxes of the match the footage belongs to (cover_boxes)."""
     info = describe(ffmpeg, source)
     before, video = video_args(encoder, ffmpeg, crf, preset)
-    chain = picture_filters(ffmpeg, info, target)
+    chain = picture_filters(ffmpeg, info, target, cover)
     if (chain or info.get("rotation")) and "-hwaccel_output_format" in before:
         before = ["-hwaccel", "cuda"]  # frames come back to the processor for the filters (and rotation)
     rate = (target or {}).get("play_rate") or info.get("play_rate") or "0"

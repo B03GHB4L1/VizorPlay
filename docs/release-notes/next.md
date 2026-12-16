@@ -15,6 +15,7 @@
 - **Title cards and fades.** Reels can open and close with a card (the teams and score in one click) and fade between clips.
 - **Several timelines per project.** Save the timeline under a name, then open it again or add it to another. Timelines can also be saved and opened as CSV clip lists to share or edit in a spreadsheet.
 - **Export clips as GIFs.** Choose **GIF** as the format to make a reel or each clip a GIF, at Small, Standard or High quality or your own size, frame rate and colours, looping or playing once. VizorPlay shows how big each GIF will be and how long it will take, warns about long or large GIFs, and asks before making a very heavy one. GIFs have no sound.
+- **Cover part of the picture.** **Cover** under the Intake and Filter players adds boxes that blur or black out part of the picture. Drag to move them, drag a corner to resize, and remove them with one click. They are kept with the match and applied to every clip, reel, GIF and preview cut from it.
 - **Watch full screen.** Every player (Intake, Code, Filter, Analyst and Tactical) has a full-screen button, with its own controls along the bottom. `Esc` leaves; in Filter and Intake `F` toggles it.
 
 ## Fixes

@@ -2,6 +2,7 @@ import { saveProject, flushProject, newProject, rememberProject, projectRequest,
 import { watchStalls, showProgress } from "./playback-guard.js";
 import { frameButton } from "./picture-to-annotate.js";
 import { fullscreenButton } from "./fullscreen-player.js";
+import { coverButton, coverLayer, saveCover } from "./cover-boxes.js";
 
 const body = document.body;
 const drawerButton = document.querySelector("[data-drawer-toggle]");
@@ -10,6 +11,7 @@ const overlay = document.querySelector("[data-drawer-overlay]");
 const toast = document.querySelector("[data-toast]");
 const engineState = document.querySelector("[data-engine-state]");
 let toastTimer;
+let cover = null; // the cover box layer over the player, made with the player below
 let apiAvailable = false;
 let activeMatch = {
   home_team: "", away_team: "", event_count: 0, markers: {},
@@ -308,6 +310,7 @@ document.querySelector("[data-add-saved]").addEventListener("change", (event) =>
 
 const renderMatch = (match) => {
   activeMatch = { ...match };
+  showCover(match.cover_boxes);
   if (match.id) rememberProject(match);
   if (match.matches) renderMatchTabs(match);
   document.querySelector("#match-url").value = match.source_url || "";
@@ -572,6 +575,21 @@ const intakeFullscreen = fullscreenButton(document.querySelector("[data-preview]
 intakeFullscreen.disabled = true; // until footage is loaded, like the other player controls
 document.querySelector("[data-player-controls]").append(intakeFullscreen);
 const matchFrame = document.querySelector(".match-frame");
+// Cover boxes: parts of the picture blurred or blacked out in every clip cut from this match (ui/cover-boxes.js).
+cover = coverLayer(matchFrame, matchVideo, {
+  onChange: (boxes) => {
+    const matchId = activeMatch.match_id;
+    saveCover(matchId, boxes)
+      .then((saved) => { if (activeMatch.match_id === matchId) activeMatch.cover_boxes = saved; })
+      .catch((error) => showToast(error.message));
+  },
+});
+cover.setBoxes(activeMatch.cover_boxes || []);
+{
+  const button = coverButton(cover, matchFrame);
+  button.disabled = true; // until footage is loaded, like the other player controls
+  document.querySelector("[data-player-controls]").append(button);
+}
 const previewName = document.querySelector(".preview-top span:first-child");
 const previewDuration = document.querySelector(".preview-top span:last-child");
 let videoUrl;
@@ -806,6 +824,13 @@ watchStalls(matchVideo, async (url) => {
     progress.clear();
   } catch (error) { progress.clear(); showToast(error.message); }
 });
+// Declared before the player (renderMatch can run first); the layer exists by the time a match opens.
+function showCover(boxes) {
+  if (!cover) return;
+  if (cover.editing) cover.edit(false);
+  cover.setBoxes(boxes || []);
+}
+
 const clearFootage = () => {
   showPrepareNote(false);
   document.querySelector("[data-file-row]").hidden = true;
@@ -1074,7 +1099,7 @@ new MutationObserver(renderTimelineMarkers).observe(
 );
 const setPlayerEnabled = (enabled) => {
   document
-    .querySelectorAll("[data-player-toggle], [data-step], [data-playback-rate], [data-mute], [data-set-marker], [data-player-controls] .frame-to-annotate, [data-player-controls] .fullscreen-player-button")
+    .querySelectorAll("[data-player-toggle], [data-step], [data-playback-rate], [data-mute], [data-set-marker], [data-player-controls] .frame-to-annotate, [data-player-controls] .fullscreen-player-button, [data-player-controls] .cover-toggle")
     .forEach((control) => {
       control.disabled = !enabled;
     });

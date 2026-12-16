@@ -190,6 +190,9 @@ def clean_client_project(
             raise ValueError("Event data is set by scraping, importing or coding a match.")
     if "live_gaps" in body and body.get("live_gaps") != existing.get("live_gaps", []):
         raise ValueError("Recording gaps are set by the live recorder.")
+    if "cover_boxes" in body:
+        from cover_boxes import clean_boxes
+        body["cover_boxes"] = clean_boxes(body.get("cover_boxes"))
 
     def video(value: Any, previous: Any) -> str:
         text = str(value or "").strip()
@@ -283,12 +286,14 @@ def analysis_reel(project, frames, events, kickoffs, corrections, before, after,
         try:
             for period, start, duration in windows:
                 parts.append(render_preview_clip(video_for_period(project, period), start, start + duration,
-                                                 folder, 23, "ultrafast", "128k", encoder, target=target))
+                                                 folder, 23, "ultrafast", "128k", encoder, target=target,
+                                                 cover=project.get("cover_boxes")))
         except encoders.HardwareEncodeError:
             for part in parts:  # joined by stream copy: never mix encoders
                 part.unlink(missing_ok=True)
             parts = [render_preview_clip(video_for_period(project, period), start, start + duration,
-                                         folder, 23, "ultrafast", "128k", encoders.SOFTWARE, target=target)
+                                         folder, 23, "ultrafast", "128k", encoders.SOFTWARE, target=target,
+                                         cover=project.get("cover_boxes"))
                      for period, start, duration in windows]
         if len(parts) == 1:
             return parts.pop()
@@ -952,6 +957,7 @@ def render_preview_clip(
     audio_bitrate: str,
     video_encoder: str = "auto",
     target: dict | None = None,
+    cover: list | None = None,
 ) -> Path:
     """Cut one clip. ``video_encoder`` is a setting ("auto"/"software"), which may
     fall back to x264, or an exact encoder name, which never changes (reels
@@ -977,7 +983,7 @@ def render_preview_clip(
 
     def run(chosen: str) -> subprocess.CompletedProcess:
         # 8-bit SDR progressive H.264 at a constant rate, 48 kHz stereo; `target` makes the pieces of one reel match
-        before, video = encoders.cut_args(chosen, ffmpeg, crf, encoder_preset, source, target)
+        before, video = encoders.cut_args(chosen, ffmpeg, crf, encoder_preset, source, target, cover)
         command = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-nostdin", *before,
                    "-ss", str(start), "-i", str(source), "-t", str(duration),
                    "-map", "0:v:0", *sound, *video, "-c:a", "aac", "-b:a", audio_bitrate,
@@ -1279,6 +1285,8 @@ def export_jobs(store: Any, jobs: Any, project: dict[str, Any], options: dict[st
         for item in config["clip_windows"]:
             view = views.get(item.get("match_id") or "") or first
             item["video"] = videos_of(item, view)
+        for view in views.values():
+            config["cover_by_video"].update(cover_by_video(view))
         config["export_label"] = export_label(project, label_source, config["clip_windows"])
         return config
 
@@ -1292,6 +1300,13 @@ def export_jobs(store: Any, jobs: Any, project: dict[str, Any], options: dict[st
         first_id = next(iter(groups), active["match_id"])
         started.append(jobs.start(configure(windows, views.get(first_id) or active, {})))
     return started
+
+
+def cover_by_video(match: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """{video path: the match's cover boxes} for each of the match's videos (none when it has no boxes)."""
+    boxes = match.get("cover_boxes") or []
+    videos = [match.get("video_path"), *(match.get("period_videos") or {}).values()]
+    return {os.path.normcase(os.path.abspath(str(path))): boxes for path in videos if path and boxes}
 
 
 def build_clip_config(match: dict[str, Any], options: dict[str, Any], data_dir: Path,
@@ -1374,6 +1389,7 @@ def build_clip_config(match: dict[str, Any], options: dict[str, Any], data_dir: 
         "export_label": export_label(match, options, clip_windows),
         "output_format": output_format,
         "gif": gif,
+        "cover_by_video": cover_by_video(match),
         "video_crf": max(16, min(30, int(options.get("video_crf", 20)))),
         "encoder_preset": encoder_preset,
         "audio_bitrate": audio_bitrate,
@@ -1892,7 +1908,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             duration = max(1.0, max(start, end_start + end_length) - start)
         # Same encoder settings as the classic Watch panel (libx264 ultrafast, default CRF).
         clip = render_preview_clip(video_for_period(project, period), start, start + duration,
-                                   folder, 23, "ultrafast", "128k")
+                                   folder, 23, "ultrafast", "128k", cover=project.get("cover_boxes"))
         return self.publish_clip(clip, f"{event['player']} {event['minute']}'.mp4", before, after, folder)
 
     def publish_clip(self, clip: Path, name: str, before: int, after: int, folder: Path) -> dict[str, Any]:
@@ -3208,6 +3224,12 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                         pass  # the project is saved; the copy goes at the next start
                 self.send_json(HTTPStatus.OK, {"project": saved})
                 return
+            cover_route = re.fullmatch(r"/api/matches/([A-Za-z0-9_-]{1,160})/cover", path)
+            if cover_route:
+                from cover_boxes import clean_boxes
+                saved = self.store.set_cover(cover_route.group(1), clean_boxes(body.get("cover_boxes")))
+                self.send_json(HTTPStatus.OK, {"cover_boxes": saved["cover_boxes"]})
+                return
             if path == "/api/matches":
                 with self.server._approval_lock:  # type: ignore[attr-defined]
                     approved_videos = set(self.server.approved_videos)  # type: ignore[attr-defined]
@@ -3500,6 +3522,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                     encoder_preset,
                     audio_bitrate,
                     video_encoder,
+                    cover=source.get("cover_boxes"),
                 )
                 prune_files(preview.parent, keep=20)
                 token = uuid.uuid4().hex

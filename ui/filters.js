@@ -9,6 +9,7 @@ import {
   playedDuration, repeatIds, restoreSelection, sortClips, splitClip, totalDuration, trimClip, withEffects,
 } from "./timeline.js";
 import { formatBytes, formatSeconds, gifPlan, gifSettings } from "./gif-estimate.js";
+import { coverButton, coverLayer, saveCover } from "./cover-boxes.js";
 
 const form = document.querySelector("[data-filter-form]");
 const toast = document.querySelector("[data-toast]");
@@ -39,6 +40,26 @@ const fullscreenToggle = fullscreenButton(document.querySelector(".viewer"), {
   fill: ".viewer-frame", keep: [".transport"], video, shortcut: "F", compact: true,
 });
 document.querySelector(".viewer .transport").append(fullscreenToggle);
+// Cover boxes of the match the clip on show comes from: blurred or black in every clip cut from it.
+const viewerFrame = document.querySelector(".viewer-frame");
+let coverMatch = "";
+const matchEntry = (id) => (activeMatch?.matches || []).find((match) => match.id === id);
+const cover = coverLayer(viewerFrame, video, {
+  onChange: (boxes) => {
+    const matchId = coverMatch;
+    saveCover(matchId, boxes)
+      .then((saved) => { const entry = matchEntry(matchId); if (entry) entry.cover_boxes = saved; })
+      .catch((error) => showToast(error.message));
+  },
+});
+const showCoverFor = (clip) => {
+  const matchId = clip?.match_id || activeMatch?.match_id || "";
+  if (matchId === coverMatch) return;
+  coverMatch = matchId;
+  if (cover.editing) cover.edit(false);
+  cover.setBoxes(matchEntry(matchId)?.cover_boxes || []);
+};
+document.querySelector(".viewer .transport").insertBefore(coverButton(cover, viewerFrame), fullscreenToggle);
 const track = document.querySelector("[data-clip-list]");
 const snapshotStorageKey = "clipmaker.filter-snapshots.v1";
 const PERIOD_KEYS = { 1: "1H", 2: "2H", 3: "ET1", 4: "ET2", 5: "PEN" };
@@ -835,6 +856,7 @@ const showClip = async (index, { play = false, at } = {}) => {
     if (generation !== previewRevision || clip !== focused()) return;
     await loadSource(url);
     video.dataset.period = sourceKey(clip);
+    showCoverFor(clip);
     if (clip !== focused()) return;
     if (!draggingEdge) renderTrimPanel(); // the footage length now bounds the trim bar
     video.currentTime = at ?? clip.start;
@@ -1729,6 +1751,7 @@ const loadMatch = async (matchId) => {
   });
   if (revision !== previewRevision) return;
   activeMatch = result.match;
+  coverMatch = ""; // the next clip on show reads its match's boxes afresh
   filterMetadata = result;
   savedTimelines = Array.isArray(activeMatch.saved_timelines) ? structuredClone(activeMatch.saved_timelines) : [];
   sessionStorage.setItem("clipmaker.active-match", activeMatch.id);

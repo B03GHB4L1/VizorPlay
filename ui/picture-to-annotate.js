@@ -3,6 +3,8 @@
 // never names a path. The engine keeps PNG, JPEG and WebP; anything else the browser can show (GIF, BMP, AVIF...) is
 // drawn here and sent as a PNG, and a picture over 4096 pixels on a side is made smaller first.
 
+import { paintCover } from "./cover-boxes.js";
+
 const MAX_SIDE = 4096; // app/telestration/pictures.py
 const MAX_BYTES = 20_000_000;
 const KEPT = new Set(["image/png", "image/jpeg", "image/webp"]);
@@ -15,7 +17,10 @@ export const encodeFrame = async (source, width, height) => {
   if (!width || !height) throw new Error("There is no picture on show yet. Wait for the video to load, then try again.");
   const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
   const canvas = Object.assign(document.createElement("canvas"), { width: Math.round(width * scale), height: Math.round(height * scale) });
-  canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
+  const context = canvas.getContext("2d");
+  context.drawImage(source, 0, 0, canvas.width, canvas.height);
+  // A frame from a player keeps its match's cover boxes, as an exported clip does (ui/cover-boxes.js).
+  if (source.coverBoxes?.length) paintCover(context, source.coverBoxes, canvas.width, canvas.height);
   const png = await toBlob(canvas);
   return png.size <= MAX_BYTES ? png : toBlob(canvas, "image/jpeg", 0.95);
 };

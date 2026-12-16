@@ -1455,6 +1455,57 @@
 :root[data-theme="dark"] .saved-popup-actions button:focus-visible {
   outline: 2px solid var(--cm-accent);
 }
+:root[data-theme="dark"] .cover-box[data-style="black"] {
+  background: #ebebeb;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+:root[data-theme="dark"] .cover-box[data-style="blur"] {
+  background: rgba(150,150,150,0.85);
+}
+}
+:root[data-theme="dark"] .cover-layer.is-editing .cover-box {
+  outline: 1px dashed #2f2f2f;
+}
+:root[data-theme="dark"] .cover-layer.is-editing .cover-box.is-chosen {
+  outline: 2px solid var(--cm-accent);
+}
+:root[data-theme="dark"] .cover-box:focus-visible {
+  outline: 2px solid var(--cm-accent) !important;
+}
+:root[data-theme="dark"] .cover-handle {
+  border: 1px solid #e9eae9;
+  color: #171817;
+  background: var(--cm-accent);
+}
+:root[data-theme="dark"] .cover-bar {
+  background: var(--cm-paper);
+  color: var(--cm-ink);
+}
+:root[data-theme="dark"] .cover-bar button {
+  border: 1px solid var(--cm-rule);
+  background: transparent;
+  color: inherit;
+}
+:root[data-theme="dark"] .cover-bar button:hover:not(:disabled) {
+  border-color: var(--cm-ink);
+}
+:root[data-theme="dark"] .cover-bar button[aria-pressed="true"] {
+  border-color: var(--cm-ink);
+  color: #171817;
+  background: var(--cm-accent);
+}
+:root[data-theme="dark"] .cover-bar .cover-done {
+  border-color: var(--cm-ink);
+  background: var(--cm-ink);
+  color: var(--cm-paper);
+}
+:root[data-theme="dark"] .cover-bar button:focus-visible {
+  outline: 2px solid var(--cm-accent);
+}
+:root[data-theme="dark"] .cover-toggle[aria-pressed="true"] {
+  color: #171817;
+  background: var(--cm-accent);
+}
 
 /* editor.css */
 @media (max-width: 1100px) {
