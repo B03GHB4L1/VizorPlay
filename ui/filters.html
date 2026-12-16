@@ -11,10 +11,10 @@
     <link rel="stylesheet" href="filters.css?v=4" />
     <link rel="stylesheet" href="compact.css?v=15" />
     <link rel="stylesheet" href="design.css?v=6" />
-    <link rel="stylesheet" href="editor.css?v=20" />
+    <link rel="stylesheet" href="editor.css?v=23" />
     <link rel="stylesheet" href="theme-dark.css?v=1" /><link rel="stylesheet" href="theme.css?v=1" />
     <link rel="preload" href="assets/fonts/GeistMono-Variable.ttf" as="font" type="font/ttf" crossorigin />
-    <script type="module" src="filters.js?v=27"></script>
+    <script type="module" src="filters.js?v=30"></script>
     <script type="module" src="update.js?v=1"></script>
     <script type="module" src="audio-warm.js?v=2"></script>
   </head>
@@ -312,6 +312,17 @@
               </div>
             </form>
           </dialog>
+          <dialog class="editor-dialog" data-gif-dialog aria-labelledby="gif-dialog-title">
+            <form method="dialog">
+              <h2 id="gif-dialog-title">Make <span data-gif-dialog-what>this GIF</span>?</h2>
+              <p class="dialog-hint" data-gif-dialog-estimate></p>
+              <ul class="gif-warnings" data-gif-dialog-warnings></ul>
+              <div class="dialog-actions">
+                <button type="button" data-dialog-cancel>Cancel</button>
+                <button type="submit" value="make" class="primary-button">Make anyway</button>
+              </div>
+            </form>
+          </dialog>
           <dialog class="editor-dialog timelines-dialog" data-timelines-dialog aria-labelledby="timelines-title">
             <div class="dialog-body">
               <h2 id="timelines-title">Saved timelines</h2>
@@ -511,6 +522,7 @@
                       <option value=".mp4">MP4 (.mp4)</option>
                       <option value=".mov">MOV (.mov)</option>
                       <option value=".mkv">MKV (.mkv)</option>
+                      <option value=".gif">GIF (.gif, no sound)</option>
                     </select></label>
                     <label><span>Quality</span><select data-quality>
                       <option value="balanced">Balanced (recommended)</option>
@@ -540,6 +552,26 @@
                       <option>256k</option>
                     </select></label>
                   </div>
+                  <fieldset class="reel-cards gif-options" data-gif-options hidden>
+                    <legend>GIF <span>(no sound)</span></legend>
+                    <div class="control-grid four-up export-grid">
+                      <label><span>GIF quality</span><select data-gif-quality>
+                        <option value="small">Small: 360 px, 10 fps, 64 colours</option>
+                        <option value="standard" selected>Standard: 480 px, 12 fps, 128 colours</option>
+                        <option value="high">High: 720 px, 15 fps, 256 colours</option>
+                        <option value="custom">Custom</option>
+                      </select></label>
+                      <label><span>Playback</span><select data-gif-loop>
+                        <option value="loop" selected>Loop forever</option>
+                        <option value="once">Play once</option>
+                      </select></label>
+                      <label data-gif-custom hidden><span>Width at most (px)</span><input type="number" min="160" max="1280" value="480" required data-gif-width /></label>
+                      <label data-gif-custom hidden><span>Frames a second</span><input type="number" min="5" max="25" value="12" required data-gif-fps /></label>
+                      <label data-gif-custom hidden><span>Colours</span><input type="number" min="16" max="256" value="128" required data-gif-colors /></label>
+                    </div>
+                    <p class="gif-estimate" data-gif-estimate aria-live="polite"></p>
+                    <ul class="gif-warnings" data-gif-warnings></ul>
+                  </fieldset>
                   <fieldset class="reel-cards">
                     <legend>Title cards and fades <span>(one reel)</span></legend>
                     <div class="control-grid four-up export-grid">
@@ -565,6 +597,8 @@
                   </fieldset>
                 </div>
               </details>
+
+              <p class="gif-summary" data-gif-summary hidden aria-live="polite"></p>
 
               <section class="export-job" data-plan-output data-job-status="queued" hidden aria-label="Export progress">
                 <div class="export-job-head">

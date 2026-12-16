@@ -2043,11 +2043,29 @@
 :root[data-theme="dark"] .reel-cards legend span {
   color: var(--cm-muted);
 }
+:root[data-theme="dark"] .export-bar .reel-cards legend {
+  color: var(--cm-ink);
+}
 :root[data-theme="dark"] .reel-cards > .text-button {
   border: 0;
   background: none;
   color: var(--cm-ink);
   text-decoration: underline;
+}
+:root[data-theme="dark"] .gif-estimate {
+  color: var(--cm-muted);
+}
+:root[data-theme="dark"] .gif-warnings li {
+  border: 1px solid var(--cm-ink);
+  color: var(--cm-ink);
+}
+:root[data-theme="dark"] .gif-summary {
+  color: var(--cm-muted);
+}
+:root[data-theme="dark"] .gif-summary[data-level="warn"],
+:root[data-theme="dark"] .gif-summary[data-level="heavy"],
+:root[data-theme="dark"] .gif-summary[data-level="blocked"] {
+  color: var(--cm-ink);
 }
 :root[data-theme="dark"][data-theme="dark"] .clip-fx {
   color: rgba(167,206,91,0.5);

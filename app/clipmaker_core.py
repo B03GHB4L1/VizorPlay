@@ -1235,10 +1235,14 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
         import reel_effects as _reel_effects
         encoder_state = {"name": _video_encoder.SOFTWARE}
         output_ext = str(config.get("output_format", ".mp4") or ".mp4").strip().lower()
-        if output_ext not in {".mp4", ".mov", ".mkv"}:
-            output_ext = ".mp4"
         if not output_ext.startswith("."):
             output_ext = f".{output_ext}"
+        if output_ext not in {".mp4", ".mov", ".mkv", ".gif"}:
+            output_ext = ".mp4"
+        # A GIF is made from a finished MP4 (gif_export), cut first into the job's working folder.
+        import gif_export as _gif_export
+        gif_options = (_gif_export.clean_gif_options(config.get("gif")) if output_ext == ".gif" else None)
+        cut_ext = ".mp4" if gif_options else output_ext
 
         def run_ffmpeg_cancellable(cmd, error_label, cwd=None):
             import subprocess, tempfile
@@ -1591,6 +1595,41 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
 
         out_dir = config["output_dir"]
         os.makedirs(out_dir, exist_ok=True)
+        cut_dir = out_dir
+        if gif_options:
+            # Refuse a GIF that would run too long before any cutting starts.
+            lengths = [_reel_effects.output_seconds(max(0.0, end - start), effects_of(i))
+                       for i, (start, end, _label, _period) in enumerate(windows, 1)]
+            if config["individual_clips"]:
+                for number, seconds in enumerate(lengths, 1):
+                    _gif_export.check_length(seconds, f"Clip {clip_numbers[number - 1]:02d}")
+            else:
+                cards = sum(1 for key in ("intro_card", "outro_card") if config.get(key))
+                _gif_export.check_length(sum(lengths) + cards * float(config.get("card_seconds") or 3), "This reel")
+            cut_dir = effects_dir()
+            log(f"GIF: {gif_options['width']} px wide at most, {gif_options['fps']} frames a second, "
+                f"{gif_options['colors']} colours, {'loops' if gif_options['loop'] else 'plays once'}; no sound.")
+
+        def make_gifs(paths):
+            """Turn the finished MP4s into GIFs in the export folder; returns the GIFs written."""
+            made = []
+            begun = time.time()
+            for number, path in enumerate(paths, 1):
+                raise_if_cancelled()
+                final = os.path.join(out_dir, os.path.splitext(os.path.basename(path))[0] + ".gif")
+                partial = final + ".part"
+                prog(number - 1, len(paths), time.time() - begun, "gif")
+                log(f"  Making GIF {number}/{len(paths)}: {os.path.basename(final)}")
+                try:
+                    run_ffmpeg_cancellable(_gif_export.gif_command(ffmpeg_bin, path, partial, gif_options),
+                                           "FFmpeg error making a GIF")
+                    os.replace(partial, final)
+                finally:
+                    if os.path.exists(partial):
+                        os.remove(partial)
+                made.append(final)
+                prog(number, len(paths), time.time() - begun, "gif")
+            return made
 
         total_clips = len(windows)
         start_time = time.time()
@@ -1609,8 +1648,8 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                 actions = [pt.split(" @")[0].strip() for pt in label.split(" + ")]
                 dominant = max(set(actions), key=actions.count).replace(" ", "_")
                 dominant = re.sub(r'[<>:"/\\|?*]+', "_", dominant).strip(" .") or "Clip"
-                filename = f"{clip_numbers[i - 1]:02d}_{dominant}{output_ext}"
-                filepath = os.path.join(out_dir, filename)
+                filename = f"{clip_numbers[i - 1]:02d}_{dominant}{cut_ext}"
+                filepath = os.path.join(cut_dir, filename)
                 clip_specs_indiv.append((i, src, s, e, label, filepath, effects_of(i)))
 
             saved = []
@@ -1663,7 +1702,9 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                 progress_queue.put({"error": message})
                 log_queue.put({"type": "error"})
                 return
-            written = sorted(saved)
+            written = make_gifs(sorted(saved)) if gif_options else sorted(saved)
+            if gif_options:
+                log(f"\n\u2713 {len(written)} GIFs saved to: {os.path.abspath(out_dir)}/")
         else:
             clip_specs = []
             for i, (start, end, label, period) in enumerate(windows, 1):
@@ -1693,7 +1734,9 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
             output_filename = output_filename.replace("\\", "/").split("/")[-1] or "Highlights.mp4"
             if not os.path.splitext(output_filename)[1]:
                 output_filename = f"{output_filename}{output_ext}"
-            out_path = os.path.join(out_dir, output_filename)
+            if gif_options:
+                output_filename = os.path.splitext(output_filename)[0] + cut_ext
+            out_path = os.path.join(cut_dir, output_filename)
 
             assembly_start = time.time()
             try:
@@ -1702,8 +1745,8 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                 # Parts are joined by stream copy, so a reel never mixes encoders: redo all parts.
                 switch_to_software(error)
                 cut_and_concat_ffmpeg(ffmpeg_bin, clip_specs, out_path, progress_queue, assembly_start)
-            log(f"\n\u2713 Saved to: {out_path}")
-            written = [out_path]
+            written = make_gifs([out_path]) if gif_options else [out_path]
+            log(f"\n\u2713 Saved to: {written[0]}")
 
         # Report exactly what this run wrote; the folder may hold older exports.
         log_queue.put({"type": "done", "files": written})

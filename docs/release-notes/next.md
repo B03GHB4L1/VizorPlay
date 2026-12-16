@@ -14,9 +14,11 @@
 - **Name and effects for each clip.** Rename a clip and show the name on the video, play it at 0.75×, 0.5× or 0.25×, or hold a freeze frame. The player shows them as the export will.
 - **Title cards and fades.** Reels can open and close with a card (the teams and score in one click) and fade between clips.
 - **Several timelines per project.** Save the timeline under a name, then open it again or add it to another. Timelines can also be saved and opened as CSV clip lists to share or edit in a spreadsheet.
+- **Export clips as GIFs.** Choose **GIF** as the format to make a reel or each clip a GIF, at Small, Standard or High quality or your own size, frame rate and colours, looping or playing once. VizorPlay shows how big each GIF will be and how long it will take, warns about long or large GIFs, and asks before making a very heavy one. GIFs have no sound.
 - **Watch full screen.** Every player (Intake, Code, Filter, Analyst and Tactical) has a full-screen button, with its own controls along the bottom. `Esc` leaves; in Filter and Intake `F` toggles it.
 
 ## Fixes
 
+- Filter: the title cards settings sit in rows again instead of being squeezed into narrow columns.
 - Clicking a clip on the Filter timeline after lengthening or shortening it now plays that clip, not the first clip.
 - Linux: captions and title cards are drawn with the system's FFmpeg, which the .deb now installs, because the FFmpeg bundled for Linux cannot draw text.

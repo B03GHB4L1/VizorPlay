@@ -6,8 +6,9 @@ import { fullscreenButton } from "./fullscreen-player.js";
 import {
   MAX_CLIP, MAX_HOLD, MIN_CLIP, MIN_HOLD, adjustClips, appendClips, clipName, clipsToCsv, duplicateClip, duration,
   exportWindows, formatClock, freezeInside, isTrimmed, moveClip, nextClipId, normaliseClips, parseClipCsv, parseClock,
-  repeatIds, restoreSelection, sortClips, splitClip, totalDuration, trimClip, withEffects,
+  playedDuration, repeatIds, restoreSelection, sortClips, splitClip, totalDuration, trimClip, withEffects,
 } from "./timeline.js";
+import { formatBytes, formatSeconds, gifPlan, gifSettings } from "./gif-estimate.js";
 
 const form = document.querySelector("[data-filter-form]");
 const toast = document.querySelector("[data-toast]");
@@ -451,6 +452,15 @@ const encodingSettings = () => ({
 });
 
 const exportScope = () => document.querySelector('input[name="export-scope"]:checked')?.value || "all";
+const exportingGif = () => field("output-format").value === ".gif";
+// The GIF choices as sent to the engine (app/gif_export.py checks them again).
+const gifChoice = () => ({
+  quality: field("gif-quality").value,
+  width: Number(field("gif-width").value),
+  fps: Number(field("gif-fps").value),
+  colors: Number(field("gif-colors").value),
+  loop: field("gif-loop").value !== "once",
+});
 const exportAs = () => document.querySelector('input[name="export-as"]:checked')?.value || "reel";
 
 // A title card of the reel, or null without a title.
@@ -483,6 +493,7 @@ const collectOptions = (dryRun) => {
     timeline_corrections: structuredClone(corrections),
     output_dir: field("output-dir").value.trim(),
     output_format: field("output-format").value,
+    gif: gifChoice(),
     ...encodingSettings(),
     intro_card: cardFrom("intro"),
     outro_card: cardFrom("outro"),
@@ -552,7 +563,12 @@ const applyOptions = (options = {}) => {
     "[data-min-gap]": options.min_gap ?? 6,
     "[data-output-name]": options.output_filename || "Highlights.mp4",
     "[data-output-dir]": options.output_dir || "",
-    "[data-output-format]": options.output_format || ".mp4",
+    "[data-output-format]": [".mp4", ".mov", ".mkv", ".gif"].includes(options.output_format) ? options.output_format : ".mp4",
+    "[data-gif-quality]": ["small", "standard", "high", "custom"].includes(options.gif?.quality) ? options.gif.quality : "standard",
+    "[data-gif-loop]": options.gif?.loop === false ? "once" : "loop",
+    "[data-gif-width]": options.gif?.width ?? 480,
+    "[data-gif-fps]": options.gif?.fps ?? 12,
+    "[data-gif-colors]": options.gif?.colors ?? 128,
     "[data-video-crf]": options.video_crf ?? 20,
     "[data-encoder-preset]": options.encoder_preset || "veryfast",
     "[data-video-encoder]": options.video_encoder === "software" ? "software" : "auto",
@@ -573,6 +589,7 @@ const applyOptions = (options = {}) => {
   renderCorrections();
   field("quality").value = "custom";
   updateSummary();
+  refreshExportState();
 };
 
 const presets = {
@@ -1180,6 +1197,66 @@ const showRailActions = () => {
     : "Put every clip these filters find on the timeline";
 };
 
+// How long each GIF of this export plays: one per clip, one reel, or one reel per match (with its cards).
+const gifLengths = () => {
+  const chosen = exportScope() === "selected" ? clips.filter((clip) => selected.has(clip.id)) : clips;
+  if (exportAs() === "files") return chosen.map(playedDuration);
+  const cards = ["intro", "outro"].filter((which) => field(`${which}-title`).value.trim()).length
+    * (Number(field("card-seconds").value) || 3);
+  if (exportAs() === "per-match") {
+    const byMatch = new Map();
+    chosen.forEach((clip) => byMatch.set(clip.match_id || "", [...(byMatch.get(clip.match_id || "") || []), clip]));
+    return [...byMatch.values()].map((group) => totalDuration(group) + cards);
+  }
+  return chosen.length ? [totalDuration(chosen) + cards] : [];
+};
+
+// The GIF settings, estimate and warnings; null when exporting video.
+const refreshGif = () => {
+  const gif = exportingGif();
+  field("gif-options").hidden = !gif;
+  document.querySelectorAll("[data-gif-custom]").forEach((label) => { label.hidden = field("gif-quality").value !== "custom"; });
+  const summary = field("gif-summary");
+  if (!gif) {
+    summary.hidden = true;
+    return null;
+  }
+  const lengths = gifLengths();
+  const settings = gifSettings(gifChoice());
+  const plan = gifPlan(lengths, settings);
+  // A custom number outside its range is refused here, as the engine would.
+  if (field("gif-quality").value === "custom") {
+    const wrong = [["gif-width", "width in pixels"], ["gif-fps", "number of frames a second"], ["gif-colors", "number of colours"]]
+      .find(([name]) => field(name).value === "" || !field(name).checkValidity());
+    if (wrong) {
+      const input = field(wrong[0]);
+      plan.level = "blocked";
+      plan.warnings = [`Enter a GIF ${wrong[1]} from ${input.min} to ${input.max}.`];
+    }
+  }
+  const what = plan.count === 1 ? "One GIF" : `${plan.count} GIFs`;
+  const estimate = lengths.length
+    ? `${what} · about ${formatBytes(plan.total.bytes)} in all · about ${formatSeconds(plan.total.makeSeconds)} to make after cutting.`
+    : "Find clips to see how big the GIF will be.";
+  field("gif-estimate").textContent = `${settings.width} px wide at most, ${settings.fps} frames a second, ${settings.colors} colours. ${estimate} A rough guide: busy footage makes bigger GIFs.`;
+  field("gif-warnings").replaceChildren(...plan.warnings.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
+  summary.hidden = !lengths.length;
+  summary.dataset.level = plan.level;
+  summary.textContent = `GIF, no sound · ${plan.warnings[0] || `about ${formatBytes(plan.total.bytes)}`}`;
+  return plan;
+};
+
+// A GIF that is very long, large or slow to make is only made after asking.
+const gifDialog = field("gif-dialog");
+const confirmHeavyGif = (plan) => new Promise((resolve) => {
+  field("gif-dialog-what").textContent = plan.count === 1 ? "this GIF" : `these ${plan.count} GIFs`;
+  field("gif-dialog-estimate").textContent = `About ${formatBytes(plan.total.bytes)} in all, and about ${formatSeconds(plan.total.makeSeconds)} to make after the clips are cut.`;
+  field("gif-dialog-warnings").replaceChildren(...plan.warnings.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
+  gifDialog.returnValue = "";
+  gifDialog.addEventListener("close", () => resolve(gifDialog.returnValue === "make"), { once: true });
+  gifDialog.showModal();
+});
+
 const refreshExportState = () => {
   const scope = exportScope();
   const count = scope === "selected" ? selected.size : clips.length;
@@ -1195,11 +1272,14 @@ const refreshExportState = () => {
   document.querySelector('input[name="export-scope"][value="selected"]').disabled = !selected.size;
   field("selection-count").textContent = `${selected.size} selected`;
   const files = exportAs() === "files";
+  const gif = exportingGif();
   exportButton.textContent = files
-    ? `Export ${count} clip${count === 1 ? "" : "s"}`
-    : scope === "selected" ? `Export reel of ${count}` : "Export reel";
-  exportButton.disabled = !clips.length || !count || Boolean(activeJobId) || !hasFootage();
-  exportButton.title = hasFootage() ? "" : "Add match footage in Intake before exporting.";
+    ? `Export ${count} ${gif ? "GIF" : "clip"}${count === 1 ? "" : "s"}`
+    : `Export reel${scope === "selected" ? ` of ${count}` : ""}${gif ? " as GIF" : ""}`;
+  const plan = refreshGif();
+  exportButton.disabled = !clips.length || !count || Boolean(activeJobId) || !hasFootage() || plan?.level === "blocked";
+  exportButton.title = !hasFootage() ? "Add match footage in Intake before exporting."
+    : plan?.level === "blocked" ? plan.warnings[0] : "";
   annotateButton.disabled = !clips.length || !hasFootage();
   setAnnotateLabel();
 };
@@ -1305,6 +1385,7 @@ const exportStage = (progress) => {
   const clipTotal = progress.clip_total;
   if (progress.phase === "clips" && clipTotal) return `Cut ${Math.min(progress.current, clipTotal)} of ${clipTotal} clip${clipTotal === 1 ? "" : "s"}`;
   if (progress.phase === "files" && progress.total) return `Saved ${progress.current} of ${progress.total} clip${progress.total === 1 ? "" : "s"}`;
+  if (progress.phase === "gif" && progress.total) return progress.total === 1 ? "Making the GIF" : `Making GIF ${Math.min(progress.current + 1, progress.total)} of ${progress.total}`;
   if (progress.phase === "concat") return "Joining the clips into one reel";
   if (progress.phase === "assembly") return "Building the reel";
   if (progress.phase === "done") return "Finishing up";
@@ -1527,6 +1608,12 @@ const startExport = async () => {
     showToast("Tick the clips to export first.");
     return;
   }
+  const gif = refreshGif();
+  if (gif?.level === "blocked") {
+    showToast(gif.warnings[0]);
+    return;
+  }
+  if (gif?.level === "heavy" && !(await confirmHeavyGif(gif))) return;
   video.pause();
   planOutput.hidden = false;
   setExportBusy(true);
@@ -2728,6 +2815,12 @@ field("quality").onchange = () => {
   field(key).addEventListener("change", () => (field("quality").value = "custom")),
 );
 document.querySelector(".export-settings").addEventListener("change", persistFilters);
+["input", "change"].forEach((type) => document.querySelector(".export-settings").addEventListener(type, refreshExportState));
+// The reel name follows the chosen format: Highlights.mp4 becomes Highlights.gif.
+field("output-format").addEventListener("change", () => {
+  const name = field("output-name");
+  name.value = name.value.replace(/\.(mp4|mov|mkv|gif)$/i, "") + field("output-format").value;
+});
 
 form.addEventListener("change", persistFilters);
 form.addEventListener("input", persistSoon);

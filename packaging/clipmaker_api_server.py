@@ -756,7 +756,7 @@ class JobManager:
                 outputs = sorted(directory.glob("*"))
             else:
                 outputs = [directory / config["output_filename"]]
-            files = [{"path": str(path), "name": path.name, "size": path.stat().st_size} for path in outputs if path.is_file() and path.stat().st_size > 0 and path.suffix.lower() in {".mp4", ".mov", ".mkv"}]
+            files = [{"path": str(path), "name": path.name, "size": path.stat().st_size} for path in outputs if path.is_file() and path.stat().st_size > 0 and path.suffix.lower() in {".mp4", ".mov", ".mkv", ".gif"}]
             if not files:
                 terminal_status = "failed"
                 self._append_log(job_id, "The export finished without a readable output file.")
@@ -1315,8 +1315,10 @@ def build_clip_config(match: dict[str, Any], options: dict[str, Any], data_dir: 
     output_format = str(options.get("output_format") or ".mp4").strip().lower()
     if not output_format.startswith("."):
         output_format = f".{output_format}"
-    if output_format not in {".mp4", ".mov", ".mkv"}:
-        raise ValueError("Export format must be MP4, MOV, or MKV.")
+    if output_format not in {".mp4", ".mov", ".mkv", ".gif"}:
+        raise ValueError("Export format must be MP4, MOV, MKV or GIF.")
+    from gif_export import clean_gif_options
+    gif = clean_gif_options(options.get("gif")) if output_format == ".gif" else None
     encoder_preset = str(options.get("encoder_preset") or "veryfast").strip()
     if encoder_preset not in {
         "ultrafast",
@@ -1371,6 +1373,7 @@ def build_clip_config(match: dict[str, Any], options: dict[str, Any], data_dir: 
         # Names the folder a set of separate clips is saved in.
         "export_label": export_label(match, options, clip_windows),
         "output_format": output_format,
+        "gif": gif,
         "video_crf": max(16, min(30, int(options.get("video_crf", 20)))),
         "encoder_preset": encoder_preset,
         "audio_bitrate": audio_bitrate,

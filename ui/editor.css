@@ -861,7 +861,19 @@
 .reel-cards { display: grid; gap: 10px; margin: 14px 0 0; padding: 12px 0 0; border: 0; border-top: 1px solid var(--cm-rule); }
 .reel-cards legend { float: left; width: 100%; margin-bottom: 10px; padding: 0; font-size: 12px; font-weight: 600; }
 .reel-cards legend span { color: var(--cm-muted); font-weight: 400; }
+/* These sit in the export bar, whose fieldsets are single rows: keep them stacked. */
+.export-bar .reel-cards { display: grid; align-items: stretch; margin: 14px 0 0; padding: 12px 0 0; }
+.export-bar .reel-cards legend { float: left; width: 100%; margin-bottom: 10px; color: var(--cm-ink); font-size: 12px; font-weight: 600; }
 .reel-cards > .text-button { justify-self: start; min-height: 0; padding: 0; border: 0; background: none; color: var(--cm-ink); font-size: 11px; text-decoration: underline; text-underline-offset: 3px; }
+/* GIF export: the estimate, and warnings when a GIF will be long, large or slow to make. */
+.gif-estimate { margin: 0; color: var(--cm-muted); font-size: 11px; line-height: 1.5; }
+.gif-warnings { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.gif-warnings:empty { display: none; }
+.gif-warnings li { position: relative; padding: 6px 8px 6px 22px; border: 1px solid var(--cm-ink); border-radius: 4px; color: var(--cm-ink); font-size: 11px; line-height: 1.45; }
+.gif-warnings li::before { content: "!"; position: absolute; left: 8px; top: 6px; font-weight: 700; }
+.gif-summary { margin: 6px 0 0; color: var(--cm-muted); font-size: 11px; line-height: 1.45; }
+.gif-summary[data-level="warn"], .gif-summary[data-level="heavy"], .gif-summary[data-level="blocked"] { color: var(--cm-ink); }
+.gif-summary[data-level="heavy"], .gif-summary[data-level="blocked"] { font-weight: 600; }
 
 :root[data-theme="dark"] .clip-fx { color: #b3cd88; }
 :root[data-theme="dark"] .clip-block.drop-before::before, :root[data-theme="dark"] .clip-block.drop-after::before { background: #c8f135; }
