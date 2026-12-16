@@ -116,7 +116,7 @@ class RenderTests(unittest.TestCase):
     def probe(self, path):
         text = subprocess.run([self.ffmpeg, "-i", str(path), "-f", "null", "-"], capture_output=True, text=True,
                               timeout=60).stderr
-        size = tuple(int(x) for x in __import__("re").search(r"gif.*?(\d{2,4})x(\d{2,4})", text).groups())
+        size = tuple(int(x) for x in __import__("re").search(r"Video: gif\b[^\n]*?(\d{2,4})x(\d{2,4})", text).groups())
         frames = int(__import__("re").findall(r"frame=\s*(\d+)", text)[-1])
         return size, frames
 

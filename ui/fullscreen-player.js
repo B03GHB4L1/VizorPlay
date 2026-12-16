@@ -93,6 +93,9 @@ const mark = (player, on) => {
   }
 };
 
+// The window leaving full screen after the player did: entering again waits for it (a quick Esc then F).
+let leaving = Promise.resolve();
+
 export const exitPlayerFullscreen = async ({ restoreWindow = true } = {}) => {
   if (!active) return;
   const player = active;
@@ -103,17 +106,21 @@ export const exitPlayerFullscreen = async ({ restoreWindow = true } = {}) => {
   document.documentElement.classList.remove("has-player-fullscreen");
   mark(player, false);
   showButton(player, false);
-  if (restoreWindow && !player.windowWasFull) await setWindowFull(false);
+  if (restoreWindow && !player.windowWasFull) {
+    leaving = setWindowFull(false).catch(() => {});
+    await leaving;
+  }
   player.button?.focus({ preventScroll: true });
 };
 
 export const enterPlayerFullscreen = async (player) => {
   if (active) await exitPlayerFullscreen();
+  await leaving;
   addStyle();
   // Asked first: in a browser, filling the screen must start while the click still counts as the user's.
   const windowWasFull = windowFull();
   const filling = windowWasFull ? Promise.resolve() : setWindowFull(true);
-  active = { ...player, windowWasFull, idleTimer: 0 };
+  active = { ...player, windowWasFull, idleTimer: 0, entering: true };
   // A page that redraws the player (Analyst's "Clear preview") takes it away: leave, or the page stays locked.
   const stage = active.stage;
   active.watcher = new MutationObserver(() => { if (active?.stage === stage && !stage.isConnected) exitPlayerFullscreen(); });
@@ -123,7 +130,8 @@ export const enterPlayerFullscreen = async (player) => {
   document.documentElement.classList.add("has-player-fullscreen");
   showButton(player, true);
   wake();
-  await filling;
+  const entered = active;
+  try { await filling; } finally { entered.entering = false; }
 };
 
 // Listening starts with the first button, so pages (and tests) that only import this module are left alone.
@@ -148,7 +156,7 @@ const listen = () => {
   document.addEventListener("pause", wake, true);
   // In a browser, Esc ends the page's full screen before any key event: leave the player's too, the window is back already.
   document.addEventListener("fullscreenchange", () => {
-    if (active && !window.__TAURI__ && !document.fullscreenElement && !active.windowWasFull) exitPlayerFullscreen({ restoreWindow: false });
+    if (active && !active.entering && !window.__TAURI__ && !document.fullscreenElement && !active.windowWasFull) exitPlayerFullscreen({ restoreWindow: false });
   });
 };
 
