@@ -169,7 +169,7 @@ def make_playable(source: Path, target: Path, ffmpeg: str, seconds: float = 0.0,
         command += ["-vf", ",".join(chain), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
         rate = picture.get("play_rate") or "0"
         if rate != "0":
-            command += ["-fps_mode", "cfr", "-r", rate]
+            command += video_encoder.constant_rate_args(ffmpeg, rate)
     # Sound stays as it is only when it is stereo AAC; anything else becomes stereo AAC (a surround track can be
     # silent on a Mac, and an AAC track with no stated layout cannot be re-encoded without choosing channels).
     keep = audio and audio.get("codec") == "aac" and audio.get("layout") in ("mono", "stereo")

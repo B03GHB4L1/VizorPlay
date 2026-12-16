@@ -1392,7 +1392,7 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                 "-filter_complex", graph,
                 "-map", "[v]", "-map", "1:a",
                 *video,
-                "-fps_mode", "cfr", "-r", rate,
+                *_video_encoder.constant_rate_args(ffmpeg_bin, rate),
                 "-c:a", "aac", "-b:a", audio_bitrate, "-ac", "2", "-ar", "48000",
                 "-t", f"{seconds:.3f}",
                 os.path.abspath(out_path),

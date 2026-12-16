@@ -151,6 +151,28 @@ def frame_rate_varies(ffmpeg: str, source: str | os.PathLike, timeout: float = 6
     return uneven > len(gaps) * 0.02
 
 
+_fps_mode_cache: dict[str, bool] = {}
+
+
+def constant_rate_args(ffmpeg: str, rate: str) -> list[str]:
+    """Output options for a constant frame rate. FFmpeg 5.1 renamed -vsync to -fps_mode; the system FFmpeg of
+    Ubuntu 22.04 (4.4), used on Linux for captions and title cards, knows only -vsync."""
+    key = os.path.abspath(ffmpeg)
+    with _lock:
+        known = _fps_mode_cache.get(key)
+    if known is None:
+        try:
+            text = subprocess.run([ffmpeg, "-hide_banner", "-h", "long"], capture_output=True, text=True, timeout=30,
+                                  errors="replace", creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0).stdout
+        except (OSError, subprocess.SubprocessError):
+            text = ""
+        # An FFmpeg whose help cannot be read is assumed current, as the bundled builds are.
+        known = "-fps_mode" in text or not text
+        with _lock:
+            _fps_mode_cache[key] = known
+    return ["-fps_mode" if known else "-vsync", "cfr", "-r", rate]
+
+
 def has_filter(ffmpeg: str, name: str) -> bool:
     key = os.path.abspath(ffmpeg)
     with _lock:
@@ -207,7 +229,7 @@ def cut_args(encoder: str, ffmpeg: str, crf: int, preset: str, source: str | os.
     elif encoder == SOFTWARE:
         output += ["-pix_fmt", "yuv420p"]
     if rate != "0":
-        output += ["-fps_mode", "cfr", "-r", rate]
+        output += constant_rate_args(ffmpeg, rate)
     return before, output + ["-ac", "2", "-ar", "48000"]
 
 

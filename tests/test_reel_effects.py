@@ -13,6 +13,7 @@ import threading
 import unittest
 from pathlib import Path
 from urllib.error import HTTPError
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.request import Request, urlopen
 
@@ -245,6 +246,30 @@ class TextFfmpegTests(unittest.TestCase):
             self.assertIn("sudo apt install ffmpeg", ve.no_text_ffmpeg_message())
         with patch.object(ve.sys, "platform", "win32"):
             self.assertIn("reinstall VizorPlay", ve.no_text_ffmpeg_message())
+
+
+class ConstantRateTests(unittest.TestCase):
+    """FFmpeg 5.1 renamed -vsync to -fps_mode; Ubuntu 22.04's FFmpeg 4.4 (used on Linux for text) knows only -vsync."""
+
+    def args_for(self, help_text):
+        ve._fps_mode_cache.clear()
+        self.addCleanup(ve._fps_mode_cache.clear)
+        with patch.object(ve.subprocess, "run", return_value=SimpleNamespace(stdout=help_text)):
+            return ve.constant_rate_args("ffmpeg-under-test", "25/1")
+
+    def test_current_ffmpeg_gets_fps_mode(self):
+        self.assertEqual(self.args_for("-fps_mode    set framerate mode\n-vsync  deprecated"),
+                         ["-fps_mode", "cfr", "-r", "25/1"])
+
+    def test_ffmpeg_4_gets_vsync(self):
+        self.assertEqual(self.args_for("-vsync  video sync method\n"), ["-vsync", "cfr", "-r", "25/1"])
+
+    def test_real_ffmpeg_accepts_its_own_answer(self):
+        ve._fps_mode_cache.clear()
+        ffmpeg = ve.find_ffmpeg()
+        result = subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=30:duration=0.2",
+                                 *ve.constant_rate_args(ffmpeg, "25"), "-f", "null", "-"], capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class SavedTimelineTests(unittest.TestCase):
