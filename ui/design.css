@@ -323,3 +323,9 @@ button.cover-toggle svg { flex: none; }
 .cover-bar .cover-done { border-color: var(--cm-ink); background: var(--cm-ink); color: var(--cm-paper); }
 .cover-bar button:focus-visible { outline: 2px solid var(--cm-accent); outline-offset: 1px; }
 .cover-toggle[aria-pressed="true"] { background: var(--cm-accent); color: #171817; }
+/* Intake's player row keeps one line when short of room: Frame to Annotate and Cover show only their icons (still named). */
+.player-controls { container-type: inline-size; }
+@container (max-width: 820px) {
+  .player-controls :is(.frame-to-annotate, .cover-toggle) { min-width: 36px; padding: 0; }
+  .player-controls :is(.frame-to-annotate, .cover-toggle) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
