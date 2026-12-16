@@ -1562,9 +1562,15 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
         # Captions and title cards are drawn with the app's font from a working folder of the job's own.
         cards_wanted = not config["individual_clips"] and bool(config.get("intro_card") or config.get("outro_card"))
         if any(effects.get("caption") for effects in window_effects) or cards_wanted:
-            if not _video_encoder.has_filter(ffmpeg_bin, "drawtext"):
-                raise ValueError("This FFmpeg cannot draw text, so captions and title cards cannot be made. "
-                                 "Turn them off, or reinstall VizorPlay.")
+            text_ffmpeg = _video_encoder.find_text_ffmpeg(ffmpeg_bin)
+            if not text_ffmpeg:
+                raise ValueError(_video_encoder.no_text_ffmpeg_message())
+            if text_ffmpeg != ffmpeg_bin:
+                # Every part of the job comes from the one FFmpeg that can draw the text, with its own encoder.
+                ffmpeg_bin = text_ffmpeg
+                encoder_state["name"] = _video_encoder.resolve(str(config.get("video_encoder") or "auto"), ffmpeg_bin)
+                log(f"Captions and title cards use the system FFmpeg; encoding with "
+                    f"{_video_encoder.label(encoder_state['name'])}.")
             font = str(config.get("caption_font") or "")
             if not font or not os.path.isfile(font):
                 raise ValueError("The caption font is missing, so captions and title cards cannot be made. Reinstall VizorPlay.")

@@ -452,6 +452,8 @@ class AutomationContracts(unittest.TestCase):
         dependencies = config["bundle"]["linux"]["deb"]["depends"]
         self.assertIn("gstreamer1.0-plugins-good", dependencies)
         self.assertIn("gstreamer1.0-libav", dependencies)
+        # The Linux FFmpeg bundled by imageio-ffmpeg has no drawtext; captions and title cards use the system one.
+        self.assertIn("ffmpeg", dependencies)
 
     def test_full_workflow_is_read_only_and_covers_all_os(self):
         # PyYAML is a CI-only dependency; source guards still run locally without it.

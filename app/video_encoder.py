@@ -229,6 +229,26 @@ def find_ffmpeg() -> str:
     raise ValueError("FFmpeg not found. Reinstall VizorPlay, or install FFmpeg.")
 
 
+def find_text_ffmpeg(preferred: str) -> Optional[str]:
+    """An FFmpeg that can draw captions and title cards (the drawtext filter), or None.
+
+    The bundled build is kept when it can. The Linux build imageio-ffmpeg ships has no drawtext, so there the
+    system FFmpeg (a dependency of the .deb) is used for jobs with text."""
+    if has_filter(preferred, "drawtext"):
+        return preferred
+    found = shutil.which("ffmpeg")
+    if found and os.path.abspath(found) != os.path.abspath(preferred) and has_filter(found, "drawtext"):
+        return found
+    return None
+
+
+def no_text_ffmpeg_message() -> str:
+    if sys.platform.startswith("linux"):
+        return ("This FFmpeg cannot draw text, so captions and title cards cannot be made. Turn them off, or install "
+                "your system's FFmpeg (on Ubuntu: sudo apt install ffmpeg).")
+    return "This FFmpeg cannot draw text, so captions and title cards cannot be made. Turn them off, or reinstall VizorPlay."
+
+
 def _quiet(command: list[str], timeout: float = 30) -> bool:
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:

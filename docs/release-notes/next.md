@@ -19,3 +19,4 @@
 ## Fixes
 
 - Clicking a clip on the Filter timeline after lengthening or shortening it now plays that clip, not the first clip.
+- Linux: captions and title cards are drawn with the system's FFmpeg, which the .deb now installs, because the FFmpeg bundled for Linux cannot draw text.

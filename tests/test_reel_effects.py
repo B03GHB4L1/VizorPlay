@@ -13,6 +13,7 @@ import threading
 import unittest
 from pathlib import Path
 from urllib.error import HTTPError
+from unittest.mock import patch
 from urllib.request import Request, urlopen
 
 import numpy as np
@@ -202,10 +203,48 @@ class RenderTests(unittest.TestCase):
                             "files", individual=True, intro_card={"title": "Ignored for files"})
         self.assertEqual([round(self.probe(path)[0]) for path in files], [4, 2])
 
+    def test_caption_job_without_an_ffmpeg_that_draws_text_is_refused_plainly(self):
+        config = build_clip_config(
+            {"id": "m", "csv_path": str(self.csv), "video_path": str(self.video), "markers": {"1H": "00:00:00", "2H": "00:00:00"}},
+            {"dry_run": False, "individual_clips": False, "video_encoder": "software", "output_dir": str(self.root / "notext"),
+             "output_filename": "Reel", "clip_windows": [{"start": 2, "end": 4, "period": 1, "caption": "Hi"}]}, self.root)
+        messages, progress = queue.Queue(), queue.Queue()
+        with patch.object(ve, "find_text_ffmpeg", return_value=None), patch.object(ve.sys, "platform", "linux"):
+            core.run_clip_maker(config, messages, progress)
+        kinds = [m.get("type") for m in messages.queue if m.get("type") in {"done", "error"}]
+        logs = "\n".join(str(m.get("msg", "")) for m in messages.queue)
+        self.assertEqual(kinds, ["error"], logs)
+        self.assertIn("sudo apt install ffmpeg", logs)
+
     def test_working_folder_is_removed(self):
         before = set(Path(tempfile.gettempdir()).glob("vizorplay-reel-*"))
         self.export([{"start": 2, "end": 4, "period": 1, "caption": "Gone after"}], "cleanup")
         self.assertEqual(set(Path(tempfile.gettempdir()).glob("vizorplay-reel-*")), before)
+
+
+class TextFfmpegTests(unittest.TestCase):
+    """Captions and title cards need drawtext; the Linux build of the bundled FFmpeg has none."""
+
+    def filters(self, table):
+        return lambda path, name: table.get(path, set()) >= {name}
+
+    def test_bundled_ffmpeg_that_draws_text_is_kept(self):
+        with patch.object(ve, "has_filter", self.filters({"bundled": {"drawtext"}, "/usr/bin/ffmpeg": {"drawtext"}})), \
+                patch.object(ve.shutil, "which", return_value="/usr/bin/ffmpeg"):
+            self.assertEqual(ve.find_text_ffmpeg("bundled"), "bundled")
+
+    def test_system_ffmpeg_is_used_when_the_bundled_one_cannot_draw_text(self):
+        with patch.object(ve, "has_filter", self.filters({"bundled": set(), "/usr/bin/ffmpeg": {"drawtext"}})), \
+                patch.object(ve.shutil, "which", return_value="/usr/bin/ffmpeg"):
+            self.assertEqual(ve.find_text_ffmpeg("bundled"), "/usr/bin/ffmpeg")
+
+    def test_no_ffmpeg_that_draws_text_is_none_with_a_clear_message(self):
+        with patch.object(ve, "has_filter", self.filters({})), patch.object(ve.shutil, "which", return_value=None):
+            self.assertIsNone(ve.find_text_ffmpeg("bundled"))
+        with patch.object(ve.sys, "platform", "linux"):
+            self.assertIn("sudo apt install ffmpeg", ve.no_text_ffmpeg_message())
+        with patch.object(ve.sys, "platform", "win32"):
+            self.assertIn("reinstall VizorPlay", ve.no_text_ffmpeg_message())
 
 
 class SavedTimelineTests(unittest.TestCase):
@@ -299,7 +338,8 @@ class TimelineApiTests(unittest.TestCase):
         self.assertNotEqual(first["name"], second["name"])  # never replaces a file
         for saved in (first, second):
             path = Path(saved["folder"]) / saved["name"]
-            self.assertEqual(path.parent, (self.root / "exports").resolve())
+            # Resolve both sides: the temp folder has two spellings (Windows short names, macOS /var -> /private/var).
+            self.assertEqual(path.parent.resolve(), (self.root / "exports").resolve())
             self.assertTrue(path.name.endswith(".csv"))
             self.assertEqual(path.read_bytes(), b"\xef\xbb\xbf" + text.encode())
         self.assertIn("not a VizorPlay clip list", self.refused("/api/timelines/csv", {"name": "x", "text": "hello"}))
