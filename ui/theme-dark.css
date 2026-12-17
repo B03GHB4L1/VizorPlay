@@ -1620,8 +1620,12 @@
   stroke-linejoin: round;
 }
 :root[data-theme="dark"] .transport .frame-to-annotate svg,
-:root[data-theme="dark"] .transport .fullscreen-player-button svg {
+:root[data-theme="dark"] .transport .fullscreen-player-button svg,
+:root[data-theme="dark"] .transport .cover-toggle svg {
   fill: none;
+}
+:root[data-theme="dark"] .transport .cover-toggle svg rect + rect {
+  fill: currentColor;
 }
 :root[data-theme="dark"] .play-all {
   color: var(--cm-muted);
@@ -2347,6 +2351,10 @@
 }
 :root[data-theme="dark"] .native-moment-line.is-in-reel .native-reel-check {
   background: #272824;
+}
+:root[data-theme="dark"] .native-reel-joined {
+  border: 1px solid #9dba63;
+  color: #b2ce87;
 }
 :root[data-theme="dark"] .native-reel-bar {
   border: 1px solid var(--cm-rule);

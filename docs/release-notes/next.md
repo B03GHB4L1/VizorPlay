@@ -20,6 +20,7 @@
 
 ## Fixes
 
+- Tactical Lab Video Lab: reel moments whose clips overlap, such as two events in the same second, play once as one clip instead of repeating the same footage. The list marks them and the reel length counts them once.
 - Filter: the title cards settings sit in rows again instead of being squeezed into narrow columns.
 - Clicking a clip on the Filter timeline after lengthening or shortening it now plays that clip, not the first clip.
 - Linux: captions and title cards are drawn with the system's FFmpeg, which the .deb now installs, because the FFmpeg bundled for Linux cannot draw text.
