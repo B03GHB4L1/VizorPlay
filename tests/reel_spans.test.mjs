@@ -28,3 +28,9 @@ test("clips never start before the video", () => {
   assert.deepEqual([clip.start, clip.end], [0, 17]);
   assert.deepEqual(reelClips([], 8, 14), []);
 });
+
+test("moments without a clock each stay their own clip", () => {
+  const clips = reelClips([{ pick: "a" }, { pick: "b", at: null }, row("c", "0-1", 100)], 8, 14);
+  assert.equal(clips.length, 3);
+  assert.equal(reelSeconds(clips), 66);
+});

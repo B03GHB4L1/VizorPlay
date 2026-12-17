@@ -4,16 +4,18 @@
 // rows: moment rows with {pick, part, at}; returns clips in play order, each
 // {start, end, picks} in match seconds.
 export function reelClips(rows, before, after) {
+  const timed = (row) => row.at !== null && row.at !== "" && Number.isFinite(Number(row.at));
+  // A moment without a clock is its own clip, never joined and never dropped.
+  const clips = rows.filter((row) => !timed(row)).map((row) => ({ part: null, start: 0, end: before + after, picks: [row.pick] }));
   const ordered = rows
-    .filter((row) => Number.isFinite(Number(row.at)))
+    .filter(timed)
     .map((row, index) => ({ row, index }))
     .sort((a, b) => String(a.row.part).localeCompare(String(b.row.part)) || a.row.at - b.row.at || a.index - b.index);
-  const clips = [];
   for (const { row } of ordered) {
     const start = Math.max(0, row.at - before);
     const end = row.at + after;
     const last = clips[clips.length - 1];
-    if (last && last.part === String(row.part) && start <= last.end) {
+    if (last && last.part !== null && last.part === String(row.part) && start <= last.end) {
       last.end = Math.max(last.end, end);
       last.picks.push(row.pick);
     } else {
