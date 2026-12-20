@@ -113,7 +113,7 @@ fi
 # mpv as libmpv only, -Dgpl=false: LGPL 2.1+. Everything the app does not use is off.
 if [ "$OS" = macos ]; then
   MPV_SYSTEM=(-Dcoreaudio=enabled -Daudiounit=disabled -Davfoundation=disabled
-              -Dgl=enabled -Dplain-gl=enabled -Dgl-cocoa=disabled -Dcocoa=disabled
+              -Dgl=enabled -Dplain-gl=enabled -Dgl-cocoa=enabled -Dcocoa=enabled
               -Dvideotoolbox-gl=enabled -Dvideotoolbox-pl=disabled -Diconv=enabled
               -Dmacos-cocoa-cb=disabled -Dmacos-media-player=disabled -Dmacos-touchbar=disabled
               -Dswift-build=disabled)
