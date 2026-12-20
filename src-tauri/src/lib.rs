@@ -72,6 +72,8 @@ fn window_fullscreen(window: tauri::Window, full: Option<bool>) -> Result<bool, 
 }
 
 #[cfg(windows)]
+mod player;
+
 mod folder_window {
     use std::ffi::c_void;
     use std::time::Duration;
@@ -576,8 +578,21 @@ const ENGINE_LAUNCHER: Option<&str> = option_env!("VIZORPLAY_ENGINE_LAUNCHER");
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![allow_foreground, raise_folder_window, window_fullscreen])
+        .invoke_handler(tauri::generate_handler![
+            allow_foreground,
+            raise_folder_window,
+            window_fullscreen,
+            player::player_open,
+            player::player_load,
+            player::player_set,
+            player::player_seek,
+            player::player_step,
+            player::player_bounds,
+            player::player_stop,
+            player::player_frame
+        ])
         .manage(BackendProcess(Mutex::new(None)))
+        .manage(player::Players::new())
         .manage(UpdateState(Mutex::new(UpdateStatus {
             state: String::new(),
             detail: String::new(),
@@ -642,6 +657,10 @@ pub fn run() {
                 use std::os::windows::process::CommandExt;
                 command.creation_flags(0x08000000);
             }
+            // The engine tells only this side (never a page) which file a media link stands for.
+            let secret = player::EngineLink::new_secret();
+            command.env("VIZORPLAY_APP_SECRET", &secret);
+            app.manage(player::EngineLink { port, secret });
             let child = command
                 .env("VIZORPLAY_OWNER_PID", std::process::id().to_string())
                 .stdin(Stdio::null())
@@ -668,6 +687,10 @@ pub fn run() {
                 .maximized(cfg!(windows) || config.maximized)
                 .visible(false)
                 .on_page_load(move |window, payload| {
+                    if matches!(payload.event(), PageLoadEvent::Started) {
+                        // The page that showed a video is going: hide and stop it.
+                        player::page_changed(&window);
+                    }
                     if matches!(payload.event(), PageLoadEvent::Finished) && payload.url().port() == Some(port) {
                         reveal(&window);
                         let active = page_load_handle
@@ -765,6 +788,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
+            app_handle.state::<player::Players>().shutdown();
             stop_backend(app_handle);
         }
     });

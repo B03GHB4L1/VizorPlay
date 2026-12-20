@@ -109,14 +109,20 @@ class SharedUiTests(unittest.TestCase):
         # Explorer opens on the engine's behalf; the app lets it take the foreground first.
         shell = (UI.parent / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
         self.assertIn("AllowSetForegroundWindow(ASFW_ANY)", shell)
-        self.assertIn("generate_handler![allow_foreground, raise_folder_window, window_fullscreen]", shell)
+        handler = re.search(r"generate_handler!\[(.*?)\]", shell, re.S).group(1)
+        registered = [name.strip().split("::")[-1] for name in handler.split(",") if name.strip()]
         # Explorer can still open behind; the app (in front) raises the window for that folder.
         self.assertIn('"CabinetWClass"', shell)
         self.assertIn("SetForegroundWindow(search.found)", shell)
         # Without an app manifest and a grant, Tauri refused the pages' calls
         # ("Command allow_foreground not allowed by ACL"), so nothing came to the front.
         build = (UI.parent / "src-tauri/build.rs").read_text(encoding="utf-8")
-        self.assertIn('commands(&["allow_foreground", "raise_folder_window", "window_fullscreen"])', build)
+        self.assertIn("commands(COMMANDS)", build)
+        commands = re.findall(r'"(\w+)"', re.search(r"const COMMANDS: &\[&str\] = &\[(.*?)\];", build, re.S).group(1))
+        self.assertEqual(commands[:3], ["allow_foreground", "raise_folder_window", "window_fullscreen"])
+        self.assertEqual(registered, commands)  # every command the app registers is checked, and no other
+        # The player asks the engine for file paths with a secret only the app holds.
+        self.assertIn('command.env("VIZORPLAY_APP_SECRET", &secret)', shell)
         config = json.loads((UI.parent / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
         self.assertTrue(config["app"]["withGlobalTauri"])
         capability = json.loads((UI.parent / "src-tauri/capabilities/engine-pages.json").read_text(encoding="utf-8"))
@@ -124,8 +130,7 @@ class SharedUiTests(unittest.TestCase):
         self.assertEqual(capability["remote"]["urls"], ["http://127.0.0.1:*/*"])  # the local engine only
         self.assertNotIn("core:default", capability["permissions"])  # no window or webview APIs
         self.assertEqual(capability["permissions"],
-                         ["core:app:allow-version", "allow-allow-foreground", "allow-raise-folder-window",
-                          "allow-window-fullscreen"])
+                         ["core:app:allow-version", *(f"allow-{name.replace('_', '-')}" for name in commands)])
         helper = (UI / "save-clip.js").read_text(encoding="utf-8")
         self.assertIn('invoke("allow_foreground")', helper)
         self.assertRegex(helper, r"await allowForeground\(\);\s*const \{ folder \} = await post\(apiPath\);")

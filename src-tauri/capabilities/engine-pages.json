@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "engine-pages",
-  "description": "The VizorPlay pages the local engine serves may call the app's own window commands (allow_foreground, raise_folder_window, window_fullscreen) and nothing else from Tauri's core.",
+  "description": "The VizorPlay pages the local engine serves may call the app's own window commands (allow_foreground, raise_folder_window, window_fullscreen), its video player (player_*, which opens only the engine's own media links) and nothing else from Tauri's core.",
   "windows": [
     "main"
   ],
@@ -14,6 +14,14 @@
     "core:app:allow-version",
     "allow-allow-foreground",
     "allow-raise-folder-window",
-    "allow-window-fullscreen"
+    "allow-window-fullscreen",
+    "allow-player-open",
+    "allow-player-load",
+    "allow-player-set",
+    "allow-player-seek",
+    "allow-player-step",
+    "allow-player-bounds",
+    "allow-player-stop",
+    "allow-player-frame"
   ]
 }
