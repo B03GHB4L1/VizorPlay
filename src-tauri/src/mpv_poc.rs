@@ -789,6 +789,8 @@ pub struct MpvStatus {
     pixel_format: String,
     fps: f64,
     file_size: i64,
+    interlaced: bool,
+    deinterlace_active: bool,
 }
 
 #[derive(Serialize)]
@@ -1017,7 +1019,7 @@ pub fn mpv_set_overlay_visible(visible: bool, state: tauri::State<'_, MpvState>)
     Ok(inst.sync_overlay())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mpv_load(
     path: String,
     lean: bool,
@@ -1053,7 +1055,7 @@ pub fn mpv_load(
 }
 
 /// Stage-by-stage timing of the last file opened.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mpv_open_report(state: tauri::State<'_, MpvState>) -> Result<OpenReport, String> {
     let guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
     let inst = guard.as_ref().ok_or_else(|| "mpv is not initialised".to_string())?;
@@ -1074,26 +1076,48 @@ pub struct StepTiming {
     to: f64,
 }
 
-/// Step one frame and time it. The caller pauses first.
-#[tauri::command]
-pub fn mpv_step_timed(forward: bool, state: tauri::State<'_, MpvState>) -> Result<StepTiming, String> {
+/// Run `f` on the mpv instance under the lock, releasing it straight after.
+fn with_inst<T>(state: &tauri::State<'_, MpvState>, f: impl FnOnce(&MpvInstance) -> T) -> Result<T, String> {
     let guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
     let inst = guard.as_ref().ok_or_else(|| "mpv is not initialised".to_string())?;
-    let from = inst.get_double("time-pos").unwrap_or(-1.0);
-    let started = Instant::now();
-    inst.command(&[if forward { "frame-step" } else { "frame-back-step" }])?;
+    Ok(f(inst))
+}
+
+/// Step one frame and time it. The caller pauses first. Runs off the main thread and holds the
+/// mpv lock only briefly while polling, so drawing and other commands are not held up.
+/// `framedrop: Some(false)` turns off hr-seek frame dropping for this step only.
+#[tauri::command(async)]
+pub fn mpv_step_timed(
+    forward: bool,
+    framedrop: Option<bool>,
+    state: tauri::State<'_, MpvState>,
+) -> Result<StepTiming, String> {
+    let no_drop = framedrop == Some(false);
+    let (from, started) = with_inst(&state, |inst| {
+        if no_drop {
+            let _ = inst.set_prop_str("hr-seek-framedrop", "no");
+        }
+        let from = inst.get_double("time-pos").unwrap_or(-1.0);
+        let started = Instant::now();
+        inst.command(&[if forward { "frame-step" } else { "frame-back-step" }]).map(|_| (from, started))
+    })??;
+    let mut result = StepTiming { ms: None, from, to: from };
     while started.elapsed().as_secs_f64() < 3.0 {
         thread::sleep(std::time::Duration::from_millis(2));
-        let to = inst.get_double("time-pos").unwrap_or(from);
-        if (to - from).abs() > 1e-6 && !inst.get_flag("seeking") {
-            return Ok(StepTiming {
-                ms: Some(started.elapsed().as_secs_f64() * 1000.0),
-                from,
-                to,
-            });
+        let (to, seeking) =
+            with_inst(&state, |inst| (inst.get_double("time-pos").unwrap_or(from), inst.get_flag("seeking")))?;
+        result.to = to;
+        if (to - from).abs() > 1e-6 && !seeking {
+            result.ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+            break;
         }
     }
-    Ok(StepTiming { ms: None, from, to: inst.get_double("time-pos").unwrap_or(from) })
+    if no_drop {
+        with_inst(&state, |inst| {
+            let _ = inst.set_prop_str("hr-seek-framedrop", "yes");
+        })?;
+    }
+    Ok(result)
 }
 
 /// A report file name: letters, digits, dot, dash and underscore only, ending in .txt.
@@ -1105,7 +1129,7 @@ pub(crate) fn valid_report_name(name: &str) -> bool {
 }
 
 /// Save the test report to the Downloads folder and return its path.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mpv_save_report(app: tauri::AppHandle, name: String, text: String) -> Result<String, String> {
     if !valid_report_name(&name) {
         return Err("Invalid report name".to_string());
@@ -1127,7 +1151,7 @@ pub fn mpv_save_report(app: tauri::AppHandle, name: String, text: String) -> Res
     Ok(target.to_string_lossy().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mpv_seek(seconds: f64, exact: bool, state: tauri::State<'_, MpvState>) -> Result<(), String> {
     let guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
     let inst = guard.as_ref().ok_or_else(|| "mpv is not initialised".to_string())?;
@@ -1138,28 +1162,28 @@ pub fn mpv_seek(seconds: f64, exact: bool, state: tauri::State<'_, MpvState>) ->
     inst.command(&["seek", &format!("{seconds:.3}"), mode])
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mpv_step(forward: bool, state: tauri::State<'_, MpvState>) -> Result<(), String> {
     let guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
     let inst = guard.as_ref().ok_or_else(|| "mpv is not initialised".to_string())?;
     inst.command(&[if forward { "frame-step" } else { "frame-back-step" }])
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mpv_set_pause(paused: bool, state: tauri::State<'_, MpvState>) -> Result<(), String> {
     let guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
     let inst = guard.as_ref().ok_or_else(|| "mpv is not initialised".to_string())?;
     inst.set_prop_str("pause", if paused { "yes" } else { "no" })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mpv_set_speed(speed: f64, state: tauri::State<'_, MpvState>) -> Result<(), String> {
     let guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
     let inst = guard.as_ref().ok_or_else(|| "mpv is not initialised".to_string())?;
     inst.set_prop_str("speed", &format!("{:.2}", speed.clamp(0.1, 8.0)))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mpv_status(state: tauri::State<'_, MpvState>) -> Result<MpvStatus, String> {
     let guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
     let Some(inst) = guard.as_ref() else {
@@ -1186,6 +1210,8 @@ pub fn mpv_status(state: tauri::State<'_, MpvState>) -> Result<MpvStatus, String
             pixel_format: String::new(),
             fps: 0.0,
             file_size: 0,
+            interlaced: false,
+            deinterlace_active: false,
         });
     };
     let (last_seek_ms, seek_count, opening) = inst
@@ -1216,6 +1242,8 @@ pub fn mpv_status(state: tauri::State<'_, MpvState>) -> Result<MpvStatus, String
         pixel_format: inst.get_string("video-params/pixelformat"),
         fps: inst.get_double("container-fps").unwrap_or(0.0),
         file_size: inst.get_i64("file-size").unwrap_or(0),
+        interlaced: inst.get_flag("video-frame-info/interlaced"),
+        deinterlace_active: inst.get_flag("deinterlace-active"),
     })
 }
 

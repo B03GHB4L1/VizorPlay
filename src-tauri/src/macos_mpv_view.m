@@ -6,6 +6,7 @@
 #import <OpenGL/gl3.h>
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -54,18 +55,24 @@ static void *gl_get_proc_address(void *ctx, const char *name) {
     return dlsym(gl_handle ? gl_handle : RTLD_DEFAULT, name);
 }
 
-@interface VizorMpvLayer : CAOpenGLLayer
+@interface VizorMpvLayer : CAOpenGLLayer {
+@public
+    // Set by mpv's update callback (any thread), cleared when the frame is drawn.
+    _Atomic int needsRender;
+}
 @property (nonatomic, assign) void *mpvHandle;
 @property (nonatomic, assign) void *renderCtx;
 @property (nonatomic, assign) CGLContextObj savedGlCtx;
 @property (nonatomic, assign) VizorMpvRenderFns fns;
 @end
 
+// mpv waits (up to about 200 ms) for each new frame to be drawn before it reports a seek as
+// done. Drawing therefore must not depend on the app's main thread, which runs the web view and
+// may be busy: the layer is asynchronous, so Core Animation asks on its own display thread at
+// every screen refresh whether to draw, and this callback only raises a flag.
 static void on_mpv_render_update(void *ctx) {
     VizorMpvLayer *layer = (__bridge VizorMpvLayer *)ctx;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [layer setNeedsDisplay];
-    });
+    atomic_store(&layer->needsRender, 1);
 }
 
 @implementation VizorMpvLayer
@@ -73,11 +80,26 @@ static void on_mpv_render_update(void *ctx) {
 - (instancetype)init {
     self = [super init];
     if (self) {
-        self.asynchronous = NO;
+        atomic_store(&needsRender, 1);
+        self.asynchronous = YES;
+        self.needsDisplayOnBoundsChange = YES;
         self.opaque = YES;
         self.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
     }
     return self;
+}
+
+- (BOOL)canDrawInCGLContext:(CGLContextObj)ctx
+                pixelFormat:(CGLPixelFormatObj)pf
+               forLayerTime:(CFTimeInterval)t
+                displayTime:(const CVTimeStamp *)ts {
+    (void)ctx; (void)pf; (void)t; (void)ts;
+    return atomic_load(&needsRender) != 0;
+}
+
+- (void)setNeedsDisplay {
+    atomic_store(&needsRender, 1);
+    [super setNeedsDisplay];
 }
 
 - (CGLPixelFormatObj)copyCGLPixelFormatForDisplayMask:(uint32_t)mask {
@@ -142,6 +164,7 @@ static void on_mpv_render_update(void *ctx) {
             forLayerTime:(CFTimeInterval)t
              displayTime:(const CVTimeStamp *)ts {
     (void)pf; (void)t; (void)ts;
+    atomic_store(&needsRender, 0);
     CGLLockContext(ctx);
     CGLSetCurrentContext(ctx);
     if (self.renderCtx && self.fns.render && ctx == self.savedGlCtx) {

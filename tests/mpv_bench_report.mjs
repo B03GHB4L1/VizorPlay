@@ -24,7 +24,7 @@ export const tableRow = (d) =>
   `${ms(d.keyframe?.median)} / ${ms(d.keyframe?.max)} | ${ms(d.exact?.median)} / ${ms(d.exact?.max)} | ` +
   `${ms(d.stepBack?.median)} | ${verdict(d.exact).split(":")[0]} |`;
 
-const VARIANTS = ["standard", "software", "no-framedrop", "reverse"];
+const VARIANTS = ["standard", "software", "no-framedrop", "reverse", "deinterlaced", "deinterlaced-no-framedrop"];
 
 /** Median back step per option; "!" marks an option where a step did not move exactly one frame. */
 export const backStepRow = (d) => {

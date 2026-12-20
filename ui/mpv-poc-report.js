@@ -107,6 +107,9 @@ export const formatReport = (d) => {
     `Video:    ${(st.video_codec || "?").trim()} · ${st.width}×${st.height} · ${st.pixel_format || "?"} · ` +
       `${st.fps ? st.fps.toFixed(2) + " fps" : "fps ?"} · decoding ${st.hwdec ? "hardware (" + st.hwdec + ")" : "software"}`,
   );
+  if (st.interlaced || st.deinterlace_active) {
+    lines.push(`Fields:   interlaced${st.deinterlace_active ? ", deinterlacing on" : ", deinterlacing off"}`);
+  }
   lines.push(`Audio:    ${(st.audio_codec || "none").trim()}`);
   lines.push(`libmpv:   ${st.dll || "?"}`);
   lines.push(`System:   ${d.system || "?"}`);

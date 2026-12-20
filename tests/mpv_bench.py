@@ -246,6 +246,8 @@ class Mpv:
             "file_size": self.int64("file-size"),
             "frame_drops": self.int64("frame-drop-count"),
             "decoder_drops": self.int64("decoder-frame-drop-count"),
+            "interlaced": self.flag("video-frame-info/interlaced"),
+            "deinterlace_active": self.flag("deinterlace-active"),
         }
 
     def close(self) -> None:
@@ -259,6 +261,10 @@ BACK_STEP_VARIANTS = {
     "software": {"hwdec": "no"},
     "no-framedrop": {"hr-seek-framedrop": "no"},
     "reverse": {"hwdec": "no", "cache": "yes", "demuxer-max-back-bytes": "512MiB"},
+    # Interlaced broadcasts: mpv's manual warns frame dropping during the seek can break back
+    # steps when deinterlacing is on.
+    "deinterlaced": {"deinterlace": "yes"},
+    "deinterlaced-no-framedrop": {"deinterlace": "yes", "hr-seek-framedrop": "no"},
 }
 
 
