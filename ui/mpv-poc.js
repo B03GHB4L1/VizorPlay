@@ -377,6 +377,47 @@ const reopen = async (lean) => {
   throw new Error("The file did not open within 60 s");
 };
 
+// Play 30 s at 1× from a quarter of the way in and measure what happened.
+const playFor30s = async (dur) => {
+  const playFrom = await timedSeek(dur * 0.25, true);
+  const start = await invoke("mpv_status");
+  await invoke("mpv_set_pause", { paused: false });
+  const t0 = performance.now();
+  let worst = 0;
+  let st = start;
+  // Every reading where the position went backwards or ran ahead of the clock, to find what
+  // moves it (two reports showed it about 1426 s behind where playback started).
+  const jumps = [];
+  let prev = { at: 0, pos: start.time_pos };
+  try {
+    while (performance.now() - t0 < 30000) {
+      await sleep(250);
+      st = await invoke("mpv_status");
+      const at = (performance.now() - t0) / 1000;
+      if (Number.isFinite(st.avsync)) worst = Math.max(worst, Math.abs(st.avsync));
+      const step = st.time_pos - prev.pos;
+      if (jumps.length < 8 && (step < -0.05 || step > at - prev.at + 1)) {
+        jumps.push({ at, from: prev.pos, to: st.time_pos, seeking: st.seeking, paused: st.paused, seeks: st.seek_count - start.seek_count });
+      }
+      prev = { at, pos: st.time_pos };
+    }
+  } finally {
+    await invoke("mpv_set_pause", { paused: true });
+  }
+  return {
+    wall: (performance.now() - t0) / 1000,
+    target: dur * 0.25,
+    landed: playFrom.landed,
+    from: start.time_pos,
+    to: st.time_pos,
+    advanced: st.time_pos - start.time_pos,
+    jumps,
+    worstAvsync: worst,
+    drops: st.frame_drops - start.frame_drops,
+    decoderDrops: st.decoder_drops - start.decoder_drops,
+  };
+};
+
 const runFullTest = async () => {
   if (!loaded || fullTestRunning || stressRunning || !currentPath) return;
   fullTestRunning = true;
@@ -484,40 +525,25 @@ const runFullTest = async () => {
     }
 
     say("playing 30 s…");
-    const playFrom = await timedSeek(dur * 0.25, true);
-    const start = await invoke("mpv_status");
-    await invoke("mpv_set_pause", { paused: false });
-    const t0 = performance.now();
-    let worst = 0;
-    let st = start;
-    // Every reading where the position went backwards or ran ahead of the clock, to find what
-    // moves it (two reports showed it about 1426 s behind where playback started).
-    const jumps = [];
-    let prev = { at: 0, pos: start.time_pos };
-    while (performance.now() - t0 < 30000) {
-      await sleep(250);
-      st = await invoke("mpv_status");
-      const at = (performance.now() - t0) / 1000;
-      if (Number.isFinite(st.avsync)) worst = Math.max(worst, Math.abs(st.avsync));
-      const step = st.time_pos - prev.pos;
-      if (jumps.length < 8 && (step < -0.05 || step > at - prev.at + 1)) {
-        jumps.push({ at, from: prev.pos, to: st.time_pos, seeking: st.seeking, paused: st.paused, seeks: st.seek_count - start.seek_count });
+    data.playback = await playFor30s(dur);
+    // The same 30 s with software decoding: seeking in software was ten times faster on the M4
+    // (55 ms against 559 ms with VideoToolbox), so this shows whether playback keeps up too.
+    if (data.software && !data.software.error) {
+      say("playing 30 s with software decoding…");
+      try {
+        const on = await invoke("mpv_set_software_decoding", { on: true });
+        if (on.hwdec !== "no") throw new Error(`mpv kept decoding with ${on.hwdec}`);
+        data.software.playback = await playFor30s(dur);
+      } catch (e) {
+        data.software.playbackError = String(e);
+      } finally {
+        try {
+          await invoke("mpv_set_software_decoding", { on: false });
+        } catch (e) {
+          data.software.playbackError = [data.software.playbackError, `switching back: ${e}`].filter(Boolean).join("; ");
+        }
       }
-      prev = { at, pos: st.time_pos };
     }
-    await invoke("mpv_set_pause", { paused: true });
-    data.playback = {
-      wall: (performance.now() - t0) / 1000,
-      target: dur * 0.25,
-      landed: playFrom.landed,
-      from: start.time_pos,
-      to: st.time_pos,
-      advanced: st.time_pos - start.time_pos,
-      jumps,
-      worstAvsync: worst,
-      drops: st.frame_drops - start.frame_drops,
-      decoderDrops: st.decoder_drops - start.decoder_drops,
-    };
     say("done. Save or copy the report.");
   } catch (e) {
     data.errors.push(String(e));

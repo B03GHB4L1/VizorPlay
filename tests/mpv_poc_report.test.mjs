@@ -158,3 +158,14 @@ test("the software-decoding pass is reported next to the hardware result", async
   assert.ok(stuck.some((l) => /ERROR mpv kept decoding/.test(l)));
   assert.equal(formatReport({ when: "t", fileName: "f" }).includes("Software decoding"), false);
 });
+
+test("the software playback check is reported after the hardware one", () => {
+  const p = (drops) => ({ wall: 30.1, advanced: 30.1, worstAvsync: 0.02, drops, decoderDrops: 0, jumps: [] });
+  const text = formatReport({ when: "t", fileName: "f", playback: p(0), software: { hardware: "videotoolbox", playback: p(37) } });
+  assert.match(text, /\nPlayback \(30\.1 s at 1×\)\n  Position moved 30\.1 s[^\n]*\n  Dropped frames: 0 shown/);
+  assert.match(text, /\n\nPlayback with software decoding \(30\.1 s at 1×\)\n  Position moved 30\.1 s[^\n]*\n  Dropped frames: 37 shown/);
+  assert.match(
+    formatReport({ when: "t", fileName: "f", software: { hardware: "videotoolbox", playbackError: "mpv kept decoding with videotoolbox" } }),
+    /Playback with software decoding: ERROR mpv kept decoding/,
+  );
+});

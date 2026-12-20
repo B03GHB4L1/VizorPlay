@@ -143,6 +143,22 @@ export const softwareLines = (sw, hardwareExact) => {
   return lines;
 };
 
+/** One 30 s playback check: how far it got, A/V offset, dropped frames and any jump. */
+export const playbackLines = (title, p) => {
+  const lines = [`${title} (${sec(p.wall)} at 1×)`];
+  lines.push(`  Position moved ${sec(p.advanced)} · worst A/V offset ${ms(p.worstAvsync * 1000)}`);
+  if (Number.isFinite(p.from) && Number.isFinite(p.target) && Math.abs(p.from - p.target) > 1) {
+    const seek = Number.isFinite(p.landed) ? `the seek reported ${clock(p.landed)}` : "the seek did not report back";
+    lines.push(`  Started at ${clock(p.from)}, not ${clock(p.target)} (${seek})`);
+  }
+  for (const j of p.jumps ?? []) {
+    const how = [j.seeking ? "seeking" : "", j.paused ? "paused" : "", j.seeks ? `${j.seeks} seek(s) since the start` : ""].filter(Boolean).join(", ");
+    lines.push(`  Jumped ${clock(j.from)} → ${clock(j.to)} at ${sec(j.at)}${how ? ` (${how})` : ""}`);
+  }
+  lines.push(`  Dropped frames: ${p.drops} shown, ${p.decoderDrops} by the decoder`);
+  return lines;
+};
+
 /** The plain-text report the user saves or copies. */
 export const formatReport = (d) => {
   const st = d.status || {};
@@ -211,20 +227,9 @@ export const formatReport = (d) => {
     lines.push(...softwareLines(d.software, d.exact));
     lines.push("");
   }
-  if (d.playback) {
-    const p = d.playback;
-    lines.push(`Playback (${sec(p.wall)} at 1×)`);
-    lines.push(`  Position moved ${sec(p.advanced)} · worst A/V offset ${ms(p.worstAvsync * 1000)}`);
-    if (Number.isFinite(p.from) && Number.isFinite(p.target) && Math.abs(p.from - p.target) > 1) {
-      const seek = Number.isFinite(p.landed) ? `the seek reported ${clock(p.landed)}` : "the seek did not report back";
-      lines.push(`  Started at ${clock(p.from)}, not ${clock(p.target)} (${seek})`);
-    }
-    for (const j of p.jumps ?? []) {
-      const how = [j.seeking ? "seeking" : "", j.paused ? "paused" : "", j.seeks ? `${j.seeks} seek(s) since the start` : ""].filter(Boolean).join(", ");
-      lines.push(`  Jumped ${clock(j.from)} → ${clock(j.to)} at ${sec(j.at)}${how ? ` (${how})` : ""}`);
-    }
-    lines.push(`  Dropped frames: ${p.drops} shown, ${p.decoderDrops} by the decoder`);
-  }
+  if (d.playback) lines.push(...playbackLines("Playback", d.playback));
+  if (d.software?.playback) lines.push("", ...playbackLines("Playback with software decoding", d.software.playback));
+  if (d.software?.playbackError) lines.push("", `Playback with software decoding: ERROR ${d.software.playbackError}`);
   if (d.errors?.length) {
     lines.push("");
     lines.push("Errors");
