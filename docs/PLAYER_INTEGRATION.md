@@ -107,7 +107,7 @@ Mac, not just written.
 | Packaging | libmpv, its DLLs and licence notices in the Windows installer | Built (`packaging/libmpv/stage.py`, `src-tauri/libmpv-windows.json`); launch test plays and steps a frame with it; CI result pending |
 | Packaging | libmpv and licence notices in the Mac app (Apple Silicon and Intel) | Built (`Contents/Frameworks`, notices in `Contents/Resources/libmpv`); launch test checks the page reports the app's player; CI result pending |
 | Packaging | Homebrew app (built from source on the user's Mac) | Not started: it has no libmpv, so it plays with the web view's player and says so |
-| Licence | VizorPlay's licence allows what the LGPL requires (modifying libmpv, reverse engineering to debug it) | Needs the owner's decision: `LICENSE.txt` does not say so yet |
+| Licence | VizorPlay's licence allows what the LGPL requires (modifying libmpv, reverse engineering to debug it) | Done: an exception from B4L1 in `LICENSE` (above the unchanged PolyForm text), covering every VizorPlay licence; tested |
 | Packaging | Packaged-app launch tests on Windows and macOS play a file | Not started |
 
 ## Where it stands (20 December 2026)
