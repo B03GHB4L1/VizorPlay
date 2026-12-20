@@ -18,16 +18,19 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$(mkdir -p "${1:?usage: build.sh OUT_DIR}" && cd "$1" && pwd)"
-WORK="${LIBMPV_WORK:-$(mktemp -d)}"
-PREFIX="$WORK/prefix"
-SRC="$WORK/src"
-mkdir -p "$PREFIX/lib/pkgconfig" "$SRC"
-
 case "$(uname -s)" in
   Darwin) OS=macos ;;
   MINGW*|MSYS*) OS=windows ;;
   *) echo "unsupported system $(uname -s)" >&2; exit 1 ;;
 esac
+
+WORK="${LIBMPV_WORK:-$(mktemp -d)}"
+# On Windows the paths written into .pc files reach the MinGW linker, which cannot read MSYS
+# paths such as /tmp/...: use the Windows form (D:/...) everywhere.
+if [ "$OS" = windows ]; then WORK="$(cygpath -m "$WORK")"; fi
+PREFIX="$WORK/prefix"
+SRC="$WORK/src"
+mkdir -p "$PREFIX/lib/pkgconfig" "$SRC"
 ARCH="$(uname -m)"
 JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 
