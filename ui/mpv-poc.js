@@ -1,5 +1,6 @@
 import {
   formatReport,
+  landing,
   keyframeGap,
   reportName,
   seekTargets,
@@ -420,6 +421,7 @@ const runFullTest = async () => {
       ex.push(await timedSeek(t, true));
     }
     data.exact = summarize(ex.map((r) => r.ms));
+    data.exactLanding = landing(ex, data.status.fps);
 
     say("frame steps…");
     await timedSeek(dur / 2, true);

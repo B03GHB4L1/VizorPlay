@@ -460,6 +460,9 @@ pub struct OpenReport {
 /// Seek and open timing, filled in by the event thread. Opening a file is not a seek.
 struct SeekTiming {
     started: Option<Instant>,
+    /// mpv has reported the timed seek as begun. A playback restart counts as its end only
+    /// after this: a late restart left over from an earlier seek or back step comes first.
+    seek_began: bool,
     last_ms: Option<f64>,
     seek_count: u64,
     /// Every playback restart, timed or not (back steps are seeks and restart too).
@@ -473,6 +476,7 @@ impl SeekTiming {
     fn new() -> Self {
         Self {
             started: None,
+            seek_began: false,
             last_ms: None,
             seek_count: 0,
             restarts: 0,
@@ -526,12 +530,17 @@ fn spawn_event_thread(api: Arc<MpvApi>, ctx: *mut c_void, timing: Arc<Mutex<Seek
         if event_id == MPV_EVENT_SHUTDOWN {
             break;
         }
-        if event_id == MPV_EVENT_NONE || event_id == MPV_EVENT_SEEK {
+        if event_id == MPV_EVENT_NONE {
             continue;
         }
         let Ok(mut t) = timing.lock() else { continue };
         let open_ms = t.open_elapsed_ms();
         match event_id {
+            MPV_EVENT_SEEK => {
+                if t.started.is_some() {
+                    t.seek_began = true;
+                }
+            }
             MPV_EVENT_LOG_MESSAGE => {
                 if let (Some(ms), false) = (open_ms, data.is_null()) {
                     if t.open_log.len() < OPEN_LOG_LIMIT {
@@ -582,9 +591,12 @@ fn spawn_event_thread(api: Arc<MpvApi>, ctx: *mut c_void, timing: Arc<Mutex<Seek
                     t.open_started = None;
                     let off = CString::new("no").unwrap();
                     unsafe { (api.mpv_request_log_messages)(ctx as *mut c_void, off.as_ptr()) };
-                } else if let Some(started) = t.started.take() {
-                    t.last_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
-                    t.seek_count += 1;
+                } else if t.seek_began {
+                    if let Some(started) = t.started.take() {
+                        t.last_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+                        t.seek_count += 1;
+                    }
+                    t.seek_began = false;
                 }
             }
             _ => {}
@@ -1066,6 +1078,7 @@ pub fn mpv_load(
     if let Ok(mut t) = inst.timing.lock() {
         // Opening is timed on its own; it is not counted as a seek.
         t.started = None;
+        t.seek_began = false;
         t.last_ms = None;
         t.open_log.clear();
         t.open = OpenReport {
@@ -1195,6 +1208,7 @@ pub fn mpv_seek(seconds: f64, exact: bool, state: tauri::State<'_, MpvState>) ->
     let inst = guard.as_ref().ok_or_else(|| "mpv is not initialised".to_string())?;
     if let Ok(mut t) = inst.timing.lock() {
         t.started = Some(Instant::now());
+        t.seek_began = false;
     }
     let mode = if exact { "absolute+exact" } else { "absolute+keyframes" };
     inst.command(&["seek", &format!("{seconds:.3}"), mode])

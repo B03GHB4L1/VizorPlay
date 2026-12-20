@@ -28,7 +28,13 @@ EV_END_FILE = 7
 EV_FILE_LOADED = 8
 EV_VIDEO_RECONFIG = 17
 EV_AUDIO_RECONFIG = 18
+EV_SEEK = 20
 EV_PLAYBACK_RESTART = 21
+
+
+def demuxer_offset_for(file_format: str) -> str:
+    """Same rule as the app (mpv_poc.rs): MPEG-TS has no index, so demuxer seeks start 3 s early."""
+    return "3" if file_format == "mpegts" else "0"
 
 SEEK_TIMEOUT_S = 15.0
 OPEN_TIMEOUT_S = 60.0
@@ -98,7 +104,8 @@ class Mpv:
             ("video-sync", "audio"),
         ):
             self.option(key, value, required=True)
-        for key, value in (extra or {}).items():
+        self.extra = dict(extra or {})
+        for key, value in self.extra.items():
             self.option(key, value, required=True)
         for key in UNUSED_SCRIPTS:
             self.option(key, "no")
@@ -153,11 +160,16 @@ class Mpv:
         for _ in self.events(0.0):
             pass
 
-    def wait_restart(self, timeout: float) -> bool:
+    def wait_restart(self, timeout: float, after_seek: bool = False) -> bool:
+        """Wait for a playback restart. With after_seek, only one after mpv reports the seek as
+        begun counts, so a late restart left over from an earlier step cannot end it."""
         end = time.perf_counter() + timeout
+        began = not after_seek
         while time.perf_counter() < end:
             for ev in self.events(0.05):
-                if ev.event_id == EV_PLAYBACK_RESTART:
+                if ev.event_id == EV_SEEK:
+                    began = True
+                elif ev.event_id == EV_PLAYBACK_RESTART and began:
                     return True
                 if ev.event_id == EV_END_FILE and ev.error < 0:
                     return False
@@ -180,6 +192,8 @@ class Mpv:
                     m = ctypes.cast(ev.data, ctypes.POINTER(LogMessage)).contents
                     log.append((ms, f"[{(m.prefix or b'').decode()}] {(m.text or b'').decode('utf-8', 'replace').rstrip()}"))
                 elif ev.event_id == EV_FILE_LOADED:
+                    if "hr-seek-demuxer-offset" not in self.extra:
+                        self.set("hr-seek-demuxer-offset", demuxer_offset_for(self.string("file-format")))
                     stages["file_loaded_ms"] = ms
                     log.append((ms, "(file loaded)"))
                 elif ev.event_id == EV_VIDEO_RECONFIG and "video_ready_ms" not in stages:
@@ -214,7 +228,7 @@ class Mpv:
         self.drain()
         t0 = time.perf_counter()
         self.command("seek", f"{target:.3f}", "absolute+exact" if exact else "absolute+keyframes")
-        ok = self.wait_restart(SEEK_TIMEOUT_S)
+        ok = self.wait_restart(SEEK_TIMEOUT_S, after_seek=True)
         ms = (time.perf_counter() - t0) * 1000.0 if ok else None
         return {"target": target, "ms": ms, "landed": self.double("time-pos")}
 
@@ -248,6 +262,7 @@ class Mpv:
             "decoder_drops": self.int64("decoder-frame-drop-count"),
             "interlaced": self.flag("video-frame-info/interlaced"),
             "deinterlace_active": self.flag("deinterlace-active"),
+            "demuxer_offset": self.double("hr-seek-demuxer-offset") or 0.0,
         }
 
     def close(self) -> None:
@@ -261,7 +276,8 @@ BACK_STEP_VARIANTS = {
     "software": {"hwdec": "no"},
     "no-framedrop": {"hr-seek-framedrop": "no"},
     "reverse": {"hwdec": "no", "cache": "yes", "demuxer-max-back-bytes": "512MiB"},
-    # What the app now does for MPEG-TS: start demuxer seeks 3 s before the target.
+    # "standard" is the app's setting: MPEG-TS starts demuxer seeks 3 s early, others do not.
+    # This forces the 3 s offset on every container, to show what it would cost them.
     "demuxer-offset": {"hr-seek-demuxer-offset": "3"},
 }
 

@@ -14,6 +14,17 @@ import mpv_bench  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 
 
+class DemuxerOffsetTest(unittest.TestCase):
+    def test_only_mpeg_ts_seeks_the_demuxer_early(self):
+        self.assertEqual(mpv_bench.demuxer_offset_for("mpegts"), "3")
+        for fmt in ("mkv", "mov,mp4,m4a,3gp,3g2,mj2", ""):
+            self.assertEqual(mpv_bench.demuxer_offset_for(fmt), "0")
+
+    def test_same_rule_as_the_app(self):
+        rust = (ROOT / "src-tauri" / "src" / "mpv_poc.rs").read_text(encoding="utf-8")
+        self.assertIn('"mpegts" => "3"', rust)
+
+
 class SlowStepsTest(unittest.TestCase):
     def test_longest_pauses_first(self):
         log = [(0.0, "a"), (20.0, "b"), (420.0, "c"), (560.0, "d"), (3400.0, "(first picture shown)")]

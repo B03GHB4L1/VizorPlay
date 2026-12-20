@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { seekTargets, percentile, summarize, verdict, keyframeGap, formatReport, reportName, openLine } = await import(
+const { seekTargets, percentile, summarize, verdict, keyframeGap, formatReport, reportName, openLine, landing } = await import(
   "../ui/mpv-poc-report.js"
 );
 
@@ -94,4 +94,19 @@ test("back-step options report speed and whether each step moved exactly one fra
   assert.match(backStepLine("x", { ms: [], frames: [], error: "boom" }), /no steps landed · ERROR boom/);
   const text = formatReport({ when: "t", fileName: "f", backStepVariants: { standard: { ms: [500], frames: [1] } } });
   assert.match(text, /Back-step options[^\n]*\n  standard\s+median 500 ms/);
+});
+
+test("an exact seek that lands more than one frame off fails, however fast it was", () => {
+  // At 25 fps a frame lasts 40 ms. Seeks on a TS without the demuxer offset landed up to 1.85 s late.
+  const seeks = [
+    { target: 100, ms: 20, landed: 100.03 },
+    { target: 200, ms: 22, landed: 201.849 },
+    { target: 300, ms: null, landed: 290 },
+  ];
+  const l = landing(seeks, 25);
+  assert.deepEqual([l.count, l.within, Math.round(l.furthestMs)], [2, 1, 1849]);
+  const fast = summarize([20, 22]);
+  assert.match(verdict(fast, l), /^FAIL: 1 of 2 exact seeks landed more than one frame off/);
+  assert.match(verdict(fast, landing(seeks.slice(0, 1), 25)), /^PASS/);
+  assert.match(verdict(fast, null), /^PASS/);
 });

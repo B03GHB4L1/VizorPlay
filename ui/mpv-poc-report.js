@@ -64,9 +64,27 @@ export const openLine = (label, r) => {
 };
 
 /** Seek results against the 0.3 s goal: the typical seek and the slowest one. */
-export const verdict = (exact) => {
+/**
+ * Where exact seeks landed against their targets. An exact seek should show the frame at the
+ * target, so it lands at most one frame duration away (plus a little rounding).
+ */
+export const landing = (seeks, fps) => {
+  const frame = 1 / (fps > 0 ? fps : 25);
+  const offs = seeks.filter((r) => r.ms != null && r.landed != null).map((r) => r.landed - r.target);
+  if (!offs.length) return null;
+  return {
+    count: offs.length,
+    within: offs.filter((o) => Math.abs(o) <= frame + 0.002).length,
+    furthestMs: Math.max(...offs.map((o) => Math.abs(o))) * 1000,
+  };
+};
+
+export const verdict = (exact, land) => {
   if (!exact || !exact.done) return "NO RESULT: no exact seek finished.";
   if (exact.done < exact.count) return `FAIL: ${exact.count - exact.done} exact seeks did not finish.`;
+  if (land && land.within < land.count) {
+    return `FAIL: ${land.count - land.within} of ${land.count} exact seeks landed more than one frame off (furthest ${ms(land.furthestMs)}).`;
+  }
   if (exact.median > SEEK_TARGET_MS) return `FAIL: the typical exact seek takes ${ms(exact.median)} (goal ${SEEK_TARGET_MS} ms).`;
   if (exact.max > 2 * SEEK_TARGET_MS) {
     return `PARTLY: typical exact seek ${ms(exact.median)}, but the slowest takes ${ms(exact.max)}.`;
@@ -117,7 +135,7 @@ export const formatReport = (d) => {
   lines.push(`libmpv:   ${st.dll || "?"}`);
   lines.push(`System:   ${d.system || "?"}`);
   lines.push("");
-  lines.push(`Result:   ${verdict(d.exact)}`);
+  lines.push(`Result:   ${verdict(d.exact, d.exactLanding)}`);
   lines.push("");
   lines.push("Opening (loadfile until the first picture)");
   const opens = [["First open this session", d.openFirst]];
@@ -135,6 +153,10 @@ export const formatReport = (d) => {
   lines.push(`Seeking (${d.keyframe?.count ?? 0} jumps each, paused, same positions on every run)`);
   if (d.keyframe) lines.push(summaryLine("Keyframe", d.keyframe));
   if (d.exact) lines.push(summaryLine("Exact", d.exact));
+  if (d.exactLanding) {
+    const l = d.exactLanding;
+    lines.push(`  Exact landing: ${l.within}/${l.count} within one frame of the target · furthest ${ms(l.furthestMs)} off`);
+  }
   if (d.exact) lines.push(`  First exact seek after opening: ${ms(d.exact.first)}`);
   if (d.keyframeGap) {
     lines.push(

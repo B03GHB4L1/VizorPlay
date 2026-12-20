@@ -5,13 +5,14 @@
 // Writes RESULTS_DIR/<video>.txt for each <video>.json and prints a Markdown table.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { formatReport, keyframeGap, summarize, verdict } from "../ui/mpv-poc-report.js";
+import { formatReport, keyframeGap, landing, summarize, verdict } from "../ui/mpv-poc-report.js";
 
 export const toReportData = (raw) => ({
   ...raw,
   keyframe: raw.kf ? summarize(raw.kf.map((r) => r.ms)) : null,
   keyframeGap: raw.kf ? keyframeGap(raw.kf) : null,
   exact: raw.ex ? summarize(raw.ex.map((r) => r.ms)) : null,
+  exactLanding: raw.ex ? landing(raw.ex, raw.status?.fps) : null,
   stepForward: raw.fwd ? summarize(raw.fwd, 100) : null,
   stepBack: raw.back ? summarize(raw.back) : null,
 });
@@ -22,7 +23,7 @@ export const tableRow = (d) =>
   `| ${d.fileName} | ${d.status?.hwdec || "software"} | ${ms(d.openFirst?.first_frame_ms)} | ` +
   `${ms(d.reopens?.find((r) => !r.lean)?.first_frame_ms)} / ${ms(d.reopens?.find((r) => r.lean)?.first_frame_ms)} | ` +
   `${ms(d.keyframe?.median)} / ${ms(d.keyframe?.max)} | ${ms(d.exact?.median)} / ${ms(d.exact?.max)} | ` +
-  `${ms(d.stepBack?.median)} | ${verdict(d.exact).split(":")[0]} |`;
+  `${ms(d.stepBack?.median)} | ${verdict(d.exact, d.exactLanding).split(":")[0]} |`;
 
 const VARIANTS = ["standard", "software", "no-framedrop", "reverse", "demuxer-offset"];
 
