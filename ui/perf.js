@@ -151,7 +151,7 @@ const gpu = () => {
 const engineFacts = async () => {
   const [health, system] = await Promise.all(["/api/health", "/api/system"].map((url) =>
     fetch(url, { cache: "no-store" }).then((response) => (response.ok ? response.json() : {})).catch(() => ({}))));
-  const codecs = await import("./codecs.js?v=2").then((module) => module.detect()).catch(() => ({}));
+  const codecs = await import("./codecs.js?v=3").then((module) => module.detect()).catch(() => ({}));
   return { version: health.version || "", ...system, codecs };
 };
 

@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+// ui/player.js against a fake Tauri bridge and a fake <video> element.
+
+const TOKEN = "0123456789abcdef0123456789abcdef";
+
+const fakePage = (openAnswer) => {
+  const calls = [];
+  let channel = null;
+  const notices = [];
+  const frames = [];
+  globalThis.location = { href: "http://127.0.0.1:5000/index.html", origin: "http://127.0.0.1:5000" };
+  globalThis.requestAnimationFrame = (callback) => frames.push(callback);
+  globalThis.getComputedStyle = () => ({ visibility: "visible" });
+  globalThis.window = {
+    devicePixelRatio: 1.5,
+    __TAURI__: {
+      core: {
+        Channel: class { constructor() { channel = this; } },
+        invoke: async (command, args) => {
+          calls.push([command, args]);
+          if (command === "player_open") return openAnswer;
+          if (command === "player_frame") return new ArrayBuffer(4);
+          return null;
+        },
+      },
+    },
+  };
+  globalThis.document = {
+    visibilityState: "visible",
+    querySelector: () => null,
+    createElement: () => ({ dataset: {}, setAttribute() {}, append() {}, addEventListener() {} }),
+    body: { prepend: (element) => notices.push(element) },
+  };
+  const video = new EventTarget();
+  const attributes = new Map();
+  Object.assign(video, {
+    autoplay: false,
+    isConnected: true,
+    offsetParent: {},
+    getAttribute: (name) => attributes.get(name) ?? null,
+    setAttribute: (name, value) => attributes.set(name, String(value)),
+    removeAttribute: (name) => attributes.delete(name),
+    hasAttribute: (name) => attributes.has(name),
+    load() {},
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 640, height: 360 }),
+  });
+  const events = [];
+  for (const type of ["loadstart", "loadedmetadata", "loadeddata", "canplay", "timeupdate", "play", "pause",
+    "seeking", "seeked", "emptied", "ended", "error", "durationchange", "volumechange"]) {
+    video.addEventListener(type, () => events.push(type));
+  }
+  const send = (event) => channel.onmessage(event);
+  const drawFrame = () => frames.splice(0).forEach((callback) => callback());
+  return { calls, video, events, send, notices, drawFrame };
+};
+
+let fresh = 0;
+const load = () => import(`../ui/player.js?case=${fresh++}`);
+
+test("Linux keeps the web view's player, with no message", async () => {
+  const page = fakePage({ available: false, reason: "" });
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  assert.equal(video, page.video);
+  assert.equal(video.player.native, false);
+  assert.equal(page.notices.length, 0);
+  assert.equal(Object.getOwnPropertyDescriptor(video, "currentTime"), undefined); // the element is untouched
+});
+
+test("a player that cannot start says so instead of falling back silently", async () => {
+  const page = fakePage({ available: false, reason: "The video player library (libmpv) is not installed with VizorPlay." });
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  assert.equal(video.player.native, false);
+  assert.equal(page.notices.length, 1);
+});
+
+test("the element's media interface drives libmpv and libmpv's events reach the page", async () => {
+  const page = fakePage({ available: true, library: "libmpv-2.dll" });
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  assert.equal(video.player.native, true);
+
+  video.src = `/api/media/${TOKEN}`;
+  assert.deepEqual(page.calls.at(-1), ["player_load", { url: `http://127.0.0.1:5000/api/media/${TOKEN}`, start: null, paused: true }]);
+  assert.equal(video.src, `http://127.0.0.1:5000/api/media/${TOKEN}`);
+  assert.equal(video.readyState, 0);
+
+  page.send({ type: "loaded" });
+  page.send({ type: "property", name: "duration", value: 5400 });
+  page.send({ type: "seeked" }); // the first picture of the opened file, not a seek
+  assert.equal(video.readyState, 4);
+  assert.equal(video.duration, 5400);
+  assert.deepEqual(page.events.slice(0, 5), ["loadstart", "loadedmetadata", "durationchange", "loadeddata", "canplay"]);
+  assert.ok(!page.events.includes("seeked"));
+
+  page.send({ type: "property", name: "time-pos", value: 12.5 });
+  assert.equal(video.currentTime, 12.5);
+  assert.ok(page.events.includes("timeupdate"));
+
+  page.send({ type: "property", name: "pause", value: false });
+  assert.equal(video.paused, false);
+  assert.ok(page.events.includes("play"));
+  assert.ok(video.currentTime >= 12.5 && video.currentTime <= 12.75); // moves on between reports, at most 0.25 s
+
+  video.currentTime = 600;
+  assert.deepEqual(page.calls.at(-1), ["player_seek", { seconds: 600, exact: true }]);
+  assert.equal(video.seeking, true);
+  assert.equal(video.currentTime, 600);
+  page.send({ type: "seeked" });
+  assert.equal(video.seeking, false);
+  assert.equal(page.events.at(-2), "seeked");
+
+  video.fastSeek(30);
+  assert.deepEqual(page.calls.at(-1), ["player_seek", { seconds: 30, exact: false }]);
+  video.volume = 0.5;
+  assert.deepEqual(page.calls.at(-1), ["player_set", { name: "volume", value: 0.5 }]);
+  video.playbackRate = 2;
+  assert.deepEqual(page.calls.at(-1), ["player_set", { name: "speed", value: 2 }]);
+  video.muted = true;
+  assert.deepEqual(page.calls.at(-1), ["player_set", { name: "mute", value: true }]);
+  page.send({ type: "property", name: "volume", value: 50 });
+  assert.equal(video.volume, 0.5);
+  video.pause();
+  assert.deepEqual(page.calls.at(-1), ["player_set", { name: "pause", value: true }]);
+  await video.player.step(false);
+  assert.deepEqual(page.calls.at(-1), ["player_step", { forward: false }]);
+
+  page.send({ type: "property", name: "eof-reached", value: true });
+  assert.equal(video.ended, true);
+  assert.ok(page.events.includes("ended"));
+
+  video.removeAttribute("src");
+  assert.equal(page.calls.at(-1)[0], "player_stop");
+  assert.equal(page.events.at(-1), "emptied");
+  assert.equal(video.src, "");
+});
+
+test("the picture is placed over the element once it has a first frame, and hidden when covered", async () => {
+  const page = fakePage({ available: true });
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  const bounds = () => page.calls.filter(([command]) => command === "player_bounds").map(([, args]) => args);
+  page.drawFrame();
+  assert.equal(bounds().at(-1).visible, false); // no video yet
+  video.src = `/api/media/${TOKEN}`;
+  page.drawFrame();
+  assert.equal(bounds().at(-1).visible, false); // opening: the page's loading note shows instead
+  page.send({ type: "loaded" });
+  page.send({ type: "seeked" });
+  page.drawFrame();
+  assert.deepEqual(bounds().at(-1), { x: 10, y: 20, width: 640, height: 360, scale: 1.5, visible: true });
+  const count = bounds().length;
+  page.drawFrame();
+  assert.equal(bounds().length, count); // unchanged placement is not sent again
+  video.player.cover(true);
+  page.drawFrame();
+  assert.equal(bounds().at(-1).visible, false);
+});
+
+test("frame callbacks fire with the shown frame's time", async () => {
+  const page = fakePage({ available: true });
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  const seen = [];
+  video.requestVideoFrameCallback((_now, metadata) => seen.push(metadata.mediaTime));
+  const dropped = video.requestVideoFrameCallback(() => seen.push("cancelled"));
+  video.cancelVideoFrameCallback(dropped);
+  page.send({ type: "property", name: "time-pos", value: 1.04 });
+  page.send({ type: "property", name: "time-pos", value: 1.08 }); // one call per request
+  assert.deepEqual(seen, [1.04]);
+});
+
+test("only the engine's own video links count as playable by the app player", async () => {
+  const page = fakePage({ available: true });
+  const { createPlayer } = await load();
+  const { player } = await createPlayer(page.video);
+  assert.equal(player.engineLink(`/api/media/${TOKEN}`), true);
+  assert.equal(player.engineLink(`/api/hls/${TOKEN}/index.m3u8`), true);
+  assert.equal(player.engineLink("blob:http://127.0.0.1:5000/x"), false);
+  assert.equal(player.engineLink(`http://example.com/api/media/${TOKEN}`), false);
+  assert.equal(player.engineLink("/api/media/../secret"), false);
+});

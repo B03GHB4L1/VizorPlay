@@ -60,16 +60,22 @@ export const showAdvice = (text) => {
 };
 
 let reported = null;
-/** Ask the player once and tell the engine; resolves when the engine has the answer (or could not be reached). */
+/** Ask the player once and tell the engine; resolves when the engine has the answer (or could not be reached).
+ * With the app's own player (ui/player.js) every video opens as it is: the engine converts nothing. */
 export const report = () => {
   if (!reported) {
-    const support = detect();
-    reported = fetch("/api/playback/support", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(support),
-    }).catch(() => {}).then(() => support);
-    const advise = () => showAdvice(missingAdvice(support));
-    if (document.body) advise();
-    else document.addEventListener("DOMContentLoaded", advise, { once: true });
+    reported = import("./player.js?v=1")
+      .then((module) => module.nativePlayer())
+      .catch(() => ({ available: false }))
+      .then((status) => {
+        const support = { ...detect(), native: Boolean(status.available) };
+        const advise = () => showAdvice(support.native ? "" : missingAdvice(support));
+        if (document.body) advise();
+        else document.addEventListener("DOMContentLoaded", advise, { once: true });
+        return fetch("/api/playback/support", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(support),
+        }).catch(() => {}).then(() => support);
+      });
   }
   return reported;
 };

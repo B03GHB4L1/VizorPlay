@@ -1,0 +1,313 @@
+// The app's own video player (libmpv, src-tauri/src/player.rs) on Windows and macOS, behind the
+// <video> element's own interface. createPlayer(video) keeps the element in the page as the
+// placeholder the picture is drawn over, and points its media properties, methods and events at
+// libmpv, so screen code that reads video.currentTime or listens for "timeupdate" is unchanged.
+//
+// Linux keeps the web view's <video>: createPlayer returns the element as it is. Where libmpv
+// should work but cannot start, a message says so and the element plays as before.
+//
+// One native player per window, shown for one element at a time.
+
+const core = () => window.__TAURI__?.core;
+const call = (command, args) => core().invoke(command, args);
+
+// The window's player, opened once per page. Events go to the element it is bound to.
+let opened = null;
+let bound = null;
+const open = () => {
+  if (!opened) {
+    if (!core()?.invoke || !core()?.Channel) {
+      opened = Promise.resolve({ available: false, reason: "" });
+    } else {
+      const channel = new (core().Channel)();
+      channel.onmessage = (event) => bound?.receive(event);
+      opened = call("player_open", { events: channel }).catch((error) => ({ available: false, reason: String(error) }));
+    }
+  }
+  return opened;
+};
+
+/** Whether this window plays with the app's own player: {available, reason, library}. */
+export const nativePlayer = open;
+
+const failureNotice = (video, reason) => {
+  if (!reason || document.querySelector("[data-player-failure]")) return;
+  const bar = document.createElement("div");
+  bar.className = "codec-advice";
+  bar.setAttribute("role", "alert");
+  bar.dataset.playerFailure = "";
+  const message = document.createElement("p");
+  message.textContent = `VizorPlay's video player could not start, so videos play in the slower built-in player. ${reason}`;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.textContent = "Hide";
+  close.addEventListener("click", () => bar.remove());
+  bar.append(message, close);
+  document.body.prepend(bar);
+};
+
+/** Is this media link one the app's player opens (the engine's own video links)? */
+const engineLink = (url) => {
+  try {
+    const parsed = new URL(url, location.href);
+    return parsed.origin === location.origin && /^\/api\/(media\/[0-9a-f]{32}$|hls\/[0-9a-f]{32}\/)/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+};
+
+const ranges = (end) => ({ length: end > 0 ? 1 : 0, start: () => 0, end: () => end });
+
+class NativeVideo {
+  constructor(video) {
+    this.video = video;
+    this.src = "";
+    this.state = { time: 0, stamp: 0, duration: NaN, paused: true, speed: 1, muted: false, volume: 1,
+      ended: false, seeking: false, width: 0, height: 0, fps: 0, readyState: 0, error: null };
+    this.defaultRate = 1;
+    this.autoplay = video.autoplay;
+    this.frameCallbacks = new Map();
+    this.nextCallback = 1;
+    this.lastTimeupdate = 0;
+    this.covered = false;
+    this.placed = "";
+    this.place = this.place.bind(this);
+  }
+
+  emit(type) {
+    this.video.dispatchEvent(new Event(type));
+  }
+
+  /** Where the picture is now: the last reported time, moved on by the time since while playing. */
+  get currentTime() {
+    const s = this.state;
+    if (s.paused || s.seeking || s.ended || !s.stamp) return s.time;
+    const ahead = Math.min(0.25, ((performance.now() - s.stamp) / 1000) * s.speed);
+    return Number.isFinite(s.duration) ? Math.min(s.time + ahead, s.duration) : s.time + ahead;
+  }
+
+  seek(seconds, exact = true) {
+    const target = Math.max(0, Number(seconds) || 0);
+    Object.assign(this.state, { time: target, stamp: performance.now(), seeking: true, ended: false });
+    this.emit("seeking");
+    call("player_seek", { seconds: target, exact }).catch((error) => this.fail(error));
+  }
+
+  setSource(url) {
+    const value = String(url || "");
+    this.src = value ? new URL(value, location.href).href : "";
+    Object.assign(this.state, { time: 0, stamp: 0, duration: NaN, ended: false, seeking: false, readyState: 0,
+      width: 0, height: 0, error: null });
+    this.placed = "";
+    if (!this.src) {
+      call("player_stop").catch(() => {});
+      this.emit("emptied");
+      return;
+    }
+    this.emit("loadstart");
+    call("player_load", { url: this.src, start: null, paused: !this.autoplay }).catch((error) => this.fail(error));
+  }
+
+  fail(error) {
+    this.state.error = { code: 4, message: String(error?.message || error) };
+    this.emit("error");
+  }
+
+  receive(event) {
+    const s = this.state;
+    if (event.type === "property") {
+      const { name, value } = event;
+      if (name === "time-pos" && typeof value === "number") {
+        s.time = value;
+        s.stamp = performance.now();
+        this.frame(value);
+        const now = performance.now();
+        if (now - this.lastTimeupdate > 200 || s.paused) {
+          this.lastTimeupdate = now;
+          this.emit("timeupdate");
+        }
+      } else if (name === "duration") {
+        s.duration = typeof value === "number" ? value : NaN;
+        this.emit("durationchange");
+      } else if (name === "pause") {
+        if (s.paused === Boolean(value)) return;
+        s.paused = Boolean(value);
+        s.stamp = performance.now();
+        if (s.paused) this.emit("pause");
+        else {
+          this.emit("play");
+          this.emit("playing");
+        }
+      } else if (name === "speed" && typeof value === "number") {
+        s.speed = value;
+        this.emit("ratechange");
+      } else if (name === "mute" || name === "volume") {
+        if (name === "mute") s.muted = Boolean(value);
+        else if (typeof value === "number") s.volume = value / 100;
+        this.emit("volumechange");
+      } else if (name === "eof-reached") {
+        s.ended = Boolean(value);
+        if (s.ended) {
+          s.paused = true;
+          this.emit("pause");
+          this.emit("ended");
+        }
+      } else if (name === "width" || name === "height") {
+        s[name] = Number(value) || 0;
+        if (s.width && s.height) this.emit("resize");
+      } else if (name === "container-fps") {
+        s.fps = Number(value) || 0;
+      }
+    } else if (event.type === "loaded") {
+      s.readyState = 1;
+      this.emit("loadedmetadata");
+    } else if (event.type === "seeking") {
+      if (!s.seeking && s.readyState >= 2) {
+        s.seeking = true;
+        this.emit("seeking");
+      }
+    } else if (event.type === "seeked") {
+      if (s.readyState < 2) {
+        // The first picture of a newly opened video.
+        s.readyState = 4;
+        s.seeking = false;
+        for (const type of ["loadeddata", "canplay", "canplaythrough"]) this.emit(type);
+        return;
+      }
+      s.seeking = false;
+      this.emit("seeked");
+      this.emit("timeupdate");
+    } else if (event.type === "error") {
+      this.fail(event.message);
+    }
+  }
+
+  frame(mediaTime) {
+    if (!this.frameCallbacks.size) return;
+    const callbacks = [...this.frameCallbacks.values()];
+    this.frameCallbacks.clear();
+    const now = performance.now();
+    const metadata = { mediaTime, presentationTime: now, expectedDisplayTime: now, width: this.state.width,
+      height: this.state.height, presentedFrames: 0 };
+    for (const callback of callbacks) {
+      try {
+        callback(now, metadata);
+      } catch (error) {
+        console.error(error);
+      }
+    }
+  }
+
+  /** Keep the native picture over the element, every frame (layout can change at any time). */
+  place() {
+    if (bound !== this) return;
+    requestAnimationFrame(this.place);
+    const box = this.video.getBoundingClientRect();
+    // Shown from the first picture on: until then the page's loading note shows in its place.
+    const shown = Boolean(this.src) && this.state.readyState >= 2 && !this.covered && this.video.isConnected && document.visibilityState === "visible"
+      && box.width >= 1 && box.height >= 1 && this.video.offsetParent !== null
+      && getComputedStyle(this.video).visibility !== "hidden";
+    const scale = window.devicePixelRatio || 1;
+    const key = shown ? [box.left, box.top, box.width, box.height, scale].map((v) => v.toFixed(1)).join() : "hidden";
+    if (key === this.placed) return;
+    this.placed = key;
+    call("player_bounds", { x: box.left, y: box.top, width: box.width, height: box.height, scale, visible: shown })
+      .catch(() => {});
+  }
+}
+
+const define = (video, native) => {
+  const s = native.state;
+  const property = (name, get, set) =>
+    Object.defineProperty(video, name, { configurable: true, get, ...(set ? { set } : {}) });
+  property("src", () => native.src, (url) => native.setSource(url));
+  property("currentSrc", () => native.src);
+  property("currentTime", () => native.currentTime, (seconds) => native.seek(seconds, true));
+  property("duration", () => s.duration);
+  property("paused", () => s.paused);
+  property("ended", () => s.ended);
+  property("seeking", () => s.seeking);
+  property("readyState", () => s.readyState);
+  property("networkState", () => (native.src ? 1 : 0));
+  property("error", () => s.error);
+  property("videoWidth", () => s.width);
+  property("videoHeight", () => s.height);
+  property("buffered", () => ranges(s.duration));
+  property("seekable", () => ranges(s.duration));
+  property("autoplay", () => native.autoplay, (value) => { native.autoplay = Boolean(value); });
+  property("playbackRate", () => s.speed, (rate) => {
+    if (Number.isFinite(Number(rate))) call("player_set", { name: "speed", value: Number(rate) }).catch(() => {});
+  });
+  property("defaultPlaybackRate", () => native.defaultRate, (rate) => { native.defaultRate = Number(rate) || 1; });
+  property("muted", () => s.muted, (value) => { call("player_set", { name: "mute", value: Boolean(value) }).catch(() => {}); });
+  property("volume", () => s.volume, (value) => {
+    if (Number.isFinite(Number(value))) call("player_set", { name: "volume", value: Number(value) }).catch(() => {});
+  });
+  video.play = () => {
+    if (s.ended) native.seek(0);
+    return call("player_set", { name: "pause", value: false }).then(() => undefined);
+  };
+  video.pause = () => { call("player_set", { name: "pause", value: true }).catch(() => {}); };
+  video.load = () => native.setSource(native.src);
+  video.fastSeek = (seconds) => native.seek(seconds, false);
+  video.canPlayType = () => "probably"; // libmpv decodes every format the engine hands it
+  video.requestVideoFrameCallback = (callback) => {
+    const id = native.nextCallback++;
+    native.frameCallbacks.set(id, callback);
+    return id;
+  };
+  video.cancelVideoFrameCallback = (id) => native.frameCallbacks.delete(id);
+  const removeAttribute = video.removeAttribute.bind(video);
+  video.removeAttribute = (name) => (String(name).toLowerCase() === "src" ? native.setSource("") : removeAttribute(name));
+  const setAttribute = video.setAttribute.bind(video);
+  video.setAttribute = (name, value) => (String(name).toLowerCase() === "src" ? native.setSource(value) : setAttribute(name, value));
+  const getAttribute = video.getAttribute.bind(video);
+  video.getAttribute = (name) => (String(name).toLowerCase() === "src" ? native.src || null : getAttribute(name));
+  video.hasAttribute = ((has) => (name) => (String(name).toLowerCase() === "src" ? Boolean(native.src) : has(name)))(
+    video.hasAttribute.bind(video));
+};
+
+/**
+ * Play `video` with the app's own player where there is one. Returns the same element; on the app
+ * player it also has `player`: {native: true, step(forward), grabFrame(), cover(on)}.
+ */
+export const createPlayer = async (video) => {
+  if (video.player) return video;
+  const status = await open();
+  if (!status.available) {
+    failureNotice(video, status.reason);
+    video.player = { native: false };
+    return video;
+  }
+  if (bound && bound.video !== video && bound.video.isConnected) {
+    throw new Error("This window's video player is already showing another video.");
+  }
+  const existing = video.getAttribute("src");
+  video.removeAttribute("src"); // the element stays empty: it only holds the place
+  video.load();
+  const native = new NativeVideo(video);
+  define(video, native);
+  bound = native;
+  video.player = {
+    native: true,
+    /** One frame forward or back, paused; resolves when the new frame is shown. */
+    step: (forward) => {
+      native.state.paused = true;
+      return call("player_step", { forward: Boolean(forward) });
+    },
+    /** The picture on screen as an ImageBitmap (for drawing, colours or a still picture). */
+    grabFrame: async () => {
+      const bytes = await call("player_frame");
+      return createImageBitmap(new Blob([bytes instanceof ArrayBuffer ? bytes : new Uint8Array(bytes)]));
+    },
+    /** Hide the native picture (true) so page content can show over the video, or show it again. */
+    cover: (on) => {
+      native.covered = Boolean(on);
+      native.placed = "";
+    },
+    engineLink,
+  };
+  native.place();
+  if (existing) native.setSource(existing);
+  return video;
+};

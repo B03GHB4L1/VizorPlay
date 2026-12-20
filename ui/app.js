@@ -1,5 +1,6 @@
 import { saveProject, flushProject, newProject, rememberProject, projectRequest, beginProjectOperation, deleteButton } from "./projects.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
+import { createPlayer } from "./player.js?v=1";
 
 const body = document.body;
 const drawerButton = document.querySelector("[data-drawer-toggle]");
@@ -552,6 +553,9 @@ document.querySelector("[data-batch-fetch]").addEventListener("click", async (ev
   finally { finish?.(); button.disabled = false; }
 });
 const matchVideo = document.querySelector("[data-match-video]");
+// The app's own player on Windows and macOS (ui/player.js); the web view's player elsewhere.
+await createPlayer(matchVideo);
+const nativePlayback = matchVideo.player.native;
 const matchFrame = document.querySelector(".match-frame");
 const previewName = document.querySelector(".preview-top span:first-child");
 const previewDuration = document.querySelector(".preview-top span:last-child");
@@ -573,7 +577,8 @@ const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow, can_r
   previewName.textContent = name;
   previewName.title = name;
   setPlayerEnabled(true);
-  showPrepareNote(slow ? "prepare" : repackage ? "repackage" : "");
+  // The app's own player opens these files directly: nothing to prepare or repackage.
+  showPrepareNote(nativePlayback ? "" : slow ? "prepare" : repackage ? "repackage" : "");
   if (save) {
     activeMatch.video_name = name;
     activeMatch.video_path = path || "";
@@ -765,7 +770,8 @@ matchVideo.addEventListener("loadedmetadata", () => {
 });
 // A file the player was given directly but froze or stalled on: the engine converts it (HLS) from now on.
 const progress = showProgress(matchVideo, matchFrame);
-watchStalls(matchVideo, async (url) => {
+// The app's own player does not freeze on formats the web view's player cannot handle.
+if (!nativePlayback) watchStalls(matchVideo, async (url) => {
   const at = matchVideo.currentTime;
   progress.say("Converting this video", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
   try {
@@ -1130,7 +1136,10 @@ const frameStepTarget = (current, direction, length) =>
 // A step is a number of seconds, or one frame back/forward. Frame steps pause.
 const stepPlayback = (step) => {
   if (!hasVideo()) return;
-  if (step === "frame-back" || step === "frame-forward") {
+  if ((step === "frame-back" || step === "frame-forward") && nativePlayback) {
+    // libmpv steps exactly one decoded frame, the fastest way on every system.
+    matchVideo.player.step(step === "frame-forward").catch((error) => showToast(String(error))).finally(syncPlaybackUi);
+  } else if (step === "frame-back" || step === "frame-forward") {
     matchVideo.pause();
     setScrubTime(frameStepTarget(matchVideo.currentTime, step === "frame-back" ? -1 : 1, frameStep()));
   } else {

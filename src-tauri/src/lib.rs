@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 use tauri::path::BaseDirectory;
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewWindow, WebviewWindowBuilder};
+
+// The app's own video player (libmpv) on Windows and macOS.
+mod player;
 use tauri_plugin_updater::UpdaterExt;
 
 struct BackendProcess(Mutex<Option<(Child, u16)>>);
@@ -72,8 +75,6 @@ fn window_fullscreen(window: tauri::Window, full: Option<bool>) -> Result<bool, 
 }
 
 #[cfg(windows)]
-mod player;
-
 mod folder_window {
     use std::ffi::c_void;
     use std::time::Duration;

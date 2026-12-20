@@ -109,7 +109,7 @@
   };
   applyEffects();
   window.addEventListener("storage", (event) => { if (event.key === PERF_KEY) { perf = readPerf(); applyEffects(); } });
-  const openReport = () => import("./perf.js?v=4").then((module) => module.openReport()).catch(() => {});
+  const openReport = () => import("./perf.js?v=5").then((module) => module.openReport()).catch(() => {});
   document.addEventListener("keydown", (event) => {
     if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "p") {
       event.preventDefault();
@@ -117,9 +117,9 @@
     }
   });
   // What the video player decodes, told to the engine before any page opens a video (ui/codecs.js).
-  window.vizorCodecsReady = import("./codecs.js?v=2").then((module) => module.report()).catch(() => null);
+  window.vizorCodecsReady = import("./codecs.js?v=3").then((module) => module.report()).catch(() => null);
   window.addEventListener("load", () => {
-    setTimeout(() => import("./perf.js?v=4").then((module) => module.start()).catch(() => {}), 300);
+    setTimeout(() => import("./perf.js?v=5").then((module) => module.start()).catch(() => {}), 300);
   });
 
   // Full screen for the whole window, next to the theme switch on every page. In the
