@@ -68,7 +68,7 @@ def seek_targets(count: int, duration: float, seed: int = 20261220) -> list[floa
 
 
 class Mpv:
-    def __init__(self, lib_path: str):
+    def __init__(self, lib_path: str, extra: dict[str, str] | None = None):
         self.lib = ctypes.CDLL(lib_path)
         lib = self.lib
         lib.mpv_create.restype = ctypes.c_void_p
@@ -97,6 +97,8 @@ class Mpv:
             ("hr-seek-framedrop", "yes"),
             ("video-sync", "audio"),
         ):
+            self.option(key, value, required=True)
+        for key, value in (extra or {}).items():
             self.option(key, value, required=True)
         for key in UNUSED_SCRIPTS:
             self.option(key, "no")
@@ -250,6 +252,45 @@ class Mpv:
         self.lib.mpv_terminate_destroy(self.ctx)
 
 
+# Ways to step back one frame. "reverse" plays backward, where mpv decodes a keyframe range
+# once and hands the frames out in reverse, so frame-step moves one frame back.
+BACK_STEP_VARIANTS = {
+    "standard": {},
+    "software": {"hwdec": "no"},
+    "no-framedrop": {"hr-seek-framedrop": "no"},
+    "reverse": {"hwdec": "no", "cache": "yes", "demuxer-max-back-bytes": "512MiB"},
+}
+
+
+def back_step_variant(lib_path: str, video: str, name: str, steps: int = 12) -> dict:
+    """Time `steps` one-frame back steps from the middle of the file and check each lands one
+    frame earlier. The first reverse step includes switching direction, so it is kept apart."""
+    mpv = Mpv(lib_path, BACK_STEP_VARIANTS[name])
+    out: dict = {"ms": [], "frames": [], "error": None}
+    try:
+        mpv.open(video, lean=True)
+        fps = mpv.double("container-fps") or 25.0
+        mid = (mpv.double("duration") or 0.0) / 2
+        mpv.seek(mid, exact=True)
+        if name == "reverse":
+            mpv.drain()
+            t0 = time.perf_counter()
+            mpv.set("play-direction", "backward")
+            ok = mpv.wait_restart(SEEK_TIMEOUT_S)
+            out["switch_ms"] = (time.perf_counter() - t0) * 1000.0 if ok else None
+        for _ in range(steps):
+            before = mpv.double("time-pos")
+            ms = mpv.step(forward=(name == "reverse"))
+            after = mpv.double("time-pos")
+            out["ms"].append(ms)
+            out["frames"].append(round((before - after) * fps, 2) if before is not None and after is not None else None)
+    except Exception as exc:
+        out["error"] = str(exc)
+    finally:
+        mpv.close()
+    return out
+
+
 def bench(lib_path: str, video: str, play_seconds: float = 15.0) -> dict:
     mpv = Mpv(lib_path)
     data: dict = {"when": time.strftime("%Y-%m-%d %H:%M:%S"), "fileName": os.path.basename(video), "system": sys.platform, "errors": []}
@@ -290,6 +331,7 @@ def bench(lib_path: str, video: str, play_seconds: float = 15.0) -> dict:
         data["errors"].append(str(exc))
     finally:
         mpv.close()
+    data["backStepVariants"] = {name: back_step_variant(lib_path, video, name) for name in BACK_STEP_VARIANTS}
     return data
 
 

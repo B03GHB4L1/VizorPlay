@@ -74,6 +74,25 @@ export const verdict = (exact) => {
   return `PASS: typical exact seek ${ms(exact.median)}, slowest ${ms(exact.max)}.`;
 };
 
+/**
+ * One back-step option: its speed, and whether each step really moved one frame back.
+ * `frames` holds how many frames each step moved back (1 is right).
+ */
+export const backStepLine = (name, v) => {
+  if (!v) return `  ${name}: not measured`;
+  const s = summarize(v.ms || [], SEEK_TARGET_MS);
+  const moved = (v.frames || []).filter(Number.isFinite);
+  const wrong = moved.filter((f) => Math.abs(f - 1) > 0.5).length;
+  const accuracy = moved.length
+    ? wrong
+      ? `${wrong}/${moved.length} steps NOT one frame (moved ${moved.join(", ")})`
+      : `all ${moved.length} steps one frame`
+    : "no steps landed";
+  const sw = Number.isFinite(v.switch_ms) ? ` · switching to reverse ${ms(v.switch_ms)}` : "";
+  const err = v.error ? ` · ERROR ${v.error}` : "";
+  return `  ${name.padEnd(13)} median ${ms(s.median)} · max ${ms(s.max)} · ${accuracy}${sw}${err}`;
+};
+
 /** The plain-text report the user saves or copies. */
 export const formatReport = (d) => {
   const st = d.status || {};
@@ -121,6 +140,12 @@ export const formatReport = (d) => {
   lines.push("Frame steps (from the middle of the file)");
   if (d.stepForward) lines.push(summaryLine("Forward", d.stepForward, 100));
   if (d.stepBack) lines.push(summaryLine("Back", d.stepBack, SEEK_TARGET_MS));
+  const variants = Object.entries(d.backStepVariants || {});
+  if (variants.length) {
+    lines.push("");
+    lines.push("Back-step options (one frame back, from the middle of the file)");
+    for (const [name, v] of variants) lines.push(backStepLine(name, v));
+  }
   lines.push("");
   if (d.playback) {
     const p = d.playback;

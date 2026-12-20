@@ -86,3 +86,12 @@ test("report names are safe file names", () => {
   assert.equal(name, "VizorPlay-mpv-test-20261220-140509.txt");
   assert.match(name, /^[A-Za-z0-9._-]+\.txt$/);
 });
+
+test("back-step options report speed and whether each step moved exactly one frame", async () => {
+  const { backStepLine } = await import("../ui/mpv-poc-report.js");
+  assert.match(backStepLine("software", { ms: [40, 50, 60], frames: [1, 1, 1] }), /median 50 ms · max 60 ms · all 3 steps one frame/);
+  assert.match(backStepLine("reverse", { ms: [5, 6], frames: [1, 2], switch_ms: 900 }), /1\/2 steps NOT one frame \(moved 1, 2\) · switching to reverse 900 ms/);
+  assert.match(backStepLine("x", { ms: [], frames: [], error: "boom" }), /no steps landed · ERROR boom/);
+  const text = formatReport({ when: "t", fileName: "f", backStepVariants: { standard: { ms: [500], frames: [1] } } });
+  assert.match(text, /Back-step options[^\n]*\n  standard\s+median 500 ms/);
+});
