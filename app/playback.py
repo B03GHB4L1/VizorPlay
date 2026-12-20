@@ -148,7 +148,7 @@ def choose_tier(info: dict, suffix: str) -> str:
 # What ui/codecs.js asks the player (canPlayType) and reports to the engine. Codecs FFmpeg names one way and the
 # report another are mapped here.
 SUPPORT_KEYS = ("h264", "hevc", "vp9", "av1", "vp8", "mpeg2", "mpeg4", "wmv",
-                "aac", "mp3", "ac3", "eac3", "opus", "flac", "hls")
+                "aac", "mp3", "ac3", "eac3", "opus", "flac", "hls", "native")
 _REPORTED_PICTURE = {"h264": "h264", "hevc": "hevc", "vp9": "vp9", "av1": "av1", "vp8": "vp8",
                      "mpeg2video": "mpeg2", "mpeg1video": "mpeg2", "mpeg4": "mpeg4", "msmpeg4v3": "wmv",
                      "wmv1": "wmv", "wmv2": "wmv", "wmv3": "wmv", "vc1": "wmv"}
@@ -883,9 +883,17 @@ class Playback:
         shutil.rmtree(folder / "sessions", ignore_errors=True)  # left over from a crash
 
     @property
+    def native(self) -> bool:
+        """The page plays with the app's own player (libmpv), which opens every video as it is."""
+        return bool(self.support and self.support.get("native"))
+
+    @property
     def enabled(self) -> bool:
         """The Mac always converts what WebKit cannot open. Windows and Linux do once their player has said which
-        codecs it lacks, and only when it plays HLS (Chromium in WebView2 and WebKitGTK with GStreamer do)."""
+        codecs it lacks, and only when it plays HLS (Chromium in WebView2 and WebKitGTK with GStreamer do). Nothing
+        is converted for the app's own player."""
+        if self.native:
+            return False
         return self.platform == "darwin" or bool(self.support and self.support.get("hls"))
 
     def set_support(self, value: object) -> dict:
@@ -898,7 +906,7 @@ class Playback:
 
     def problem(self, path: Path) -> str:
         """Why this video cannot play on this computer, when the player lacks a codec and HLS too ("" otherwise)."""
-        if self.platform == "darwin" or not self.support or self.support.get("hls"):
+        if self.platform == "darwin" or not self.support or self.support.get("hls") or self.native:
             return ""
         try:
             info = probe(self.find_ffmpeg(), path)

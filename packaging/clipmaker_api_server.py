@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import math
 import mimetypes
@@ -2673,6 +2674,25 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         except ConnectionError:
             self.close_connection = True
 
+    def send_native_media(self, token: str) -> None:
+        """Where a video's file is, for the app's own player (libmpv), which opens files directly.
+
+        Only the app may ask: it starts the engine with VIZORPLAY_APP_SECRET and sends it back in
+        X-VizorPlay-App. The pages never see the secret, so they cannot turn a media link into a path."""
+        secret = os.environ.get("VIZORPLAY_APP_SECRET", "")
+        given = self.headers.get("X-VizorPlay-App", "")
+        if not secret or not hmac.compare_digest(given.encode(), secret.encode()):
+            self.send_json(HTTPStatus.FORBIDDEN, {"error": "Only the VizorPlay app can ask for this."})
+            return
+        media_path = self.media_files.get(token)
+        if media_path is None or not media_path.is_file():
+            self.send_json(HTTPStatus.NOT_FOUND, {"error": "Video is no longer available"})
+            return
+        if self.server.preparations.busy(media_path):  # type: ignore[attr-defined]
+            self.send_json(HTTPStatus.CONFLICT, {"error": "This video is being prepared for fast loading."})
+            return
+        self.send_json(HTTPStatus.OK, {"path": str(media_path)})
+
     def send_media(self, token: str, head_only: bool = False) -> None:
         media_path = self.media_files.get(token)
         if media_path is None or not media_path.is_file():
@@ -2876,6 +2896,9 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if path.startswith("/api/projects/"):
             project = self.store.get(path.rsplit("/", 1)[-1])
             self.send_json(HTTPStatus.OK if project else HTTPStatus.NOT_FOUND, {"project": project} if project else {"error": "Project not found"})
+            return
+        if path.startswith("/api/native/media/"):
+            self.send_native_media(path.rsplit("/", 1)[-1])
             return
         if path.startswith("/api/media/"):
             self.send_media(path.rsplit("/", 1)[-1])

@@ -197,6 +197,23 @@ class ProbeTests(unittest.TestCase):
                     mac.plan(video)
             rules.assert_called_once()  # the Mac keeps its own rules
 
+    def test_the_app_player_opens_every_video_directly_on_every_system(self):
+        with tempfile.TemporaryDirectory() as folder:
+            video = Path(folder) / "match.mkv"
+            video.write_bytes(b"not read")
+            probed = {"format": "matroska,webm", "duration": 60.0, "start": 0.0, "audio": None,
+                      "video": {"index": 0, "codec": "hevc", "pix_fmt": "yuv420p", "tag": "", "profile": ""}}
+            for system in ("win32", "darwin"):
+                with self.subTest(system=system), patch.object(playback, "probe", return_value=probed):
+                    manager = playback.Playback(Path(folder) / system, lambda: "ffmpeg", system)
+                    manager.set_support({"h264": True, "aac": True, "hls": True})
+                    self.assertTrue(manager.enabled)
+                    manager.set_support({"native": True})
+                    self.assertTrue(manager.native)
+                    self.assertFalse(manager.enabled)
+                    self.assertEqual(manager.url("a" * 32, video), f"/api/media/{'a' * 32}")
+                    self.assertEqual(manager.problem(video), "")
+
     def test_missing_codec_advice_names_what_to_install(self):
         h264 = {"video": {"codec": "h264"}, "audio": {"codec": "ac3"}}
         self.assertIn("Media Feature Pack", playback.missing_codecs_message(h264, {"h264": False}, "win32"))
