@@ -14,6 +14,8 @@ jobs:
   worst-case-videos:
     name: Make worst-case test videos
     runs-on: ubuntu-latest
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
       - uses: actions/checkout@v4
 
@@ -30,6 +32,17 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
           bash tests/make_worst_case_videos.sh worst-case-videos 96
+
+      - name: Record checksums
+        id: sums
+        run: |
+          cd worst-case-videos
+          {
+            echo 'sums<<SUMS_END'
+            sha256sum *
+            echo 'SUMS_END'
+          } >> "$GITHUB_OUTPUT"
+          sha256sum *
 
       - name: Upload worst-case videos
         uses: actions/upload-artifact@v4
@@ -50,7 +63,7 @@ jobs:
       - name: Report helpers and harness
         run: |
           node --test tests/mpv_poc_report.test.mjs
-          python3 -m unittest tests/test_mpv_bench.py tests/test_mpv_poc_permissions.py -v
+          python3 -m unittest tests/test_mpv_bench.py tests/test_mpv_poc_permissions.py tests/test_check_video_sums.py -v
 
   windows-poc:
     name: Windows libmpv PoC
@@ -123,11 +136,43 @@ jobs:
           path: dist-poc/
           retention-days: 14
 
+      # A download can stop partway without failing the step (seen on the Intel Mac runner:
+      # one short file, two missing). Check the videos, download once more if they are not
+      # complete, and fail rather than benchmark a broken file.
       - name: Download worst-case videos
+        id: videos1
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: worst-case-videos
           path: worst-case-videos
+
+      - name: Check worst-case videos
+        id: check1
+        continue-on-error: true
+        shell: bash
+        env:
+          SUMS: ${{ needs.worst-case-videos.outputs.sums }}
+        run: |
+          printf '%s\n' "$SUMS" > "$RUNNER_TEMP/video-sums.txt"
+          python tests/check_video_sums.py "$RUNNER_TEMP/video-sums.txt" worst-case-videos
+
+      - name: Remove the incomplete videos
+        if: steps.check1.outcome != 'success'
+        shell: bash
+        run: rm -rf worst-case-videos
+
+      - name: Download worst-case videos (second try)
+        if: steps.check1.outcome != 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: worst-case-videos
+          path: worst-case-videos
+
+      - name: Check worst-case videos (second try)
+        if: steps.check1.outcome != 'success'
+        shell: bash
+        run: python tests/check_video_sums.py "$RUNNER_TEMP/video-sums.txt" worst-case-videos
 
       - name: Time libmpv on worst-case videos
         shell: bash
@@ -185,11 +230,43 @@ jobs:
         run: |
           cargo build --release --features tauri/custom-protocol
 
+      # A download can stop partway without failing the step (seen on the Intel Mac runner:
+      # one short file, two missing). Check the videos, download once more if they are not
+      # complete, and fail rather than benchmark a broken file.
       - name: Download worst-case videos
+        id: videos1
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: worst-case-videos
           path: worst-case-videos
+
+      - name: Check worst-case videos
+        id: check1
+        continue-on-error: true
+        shell: bash
+        env:
+          SUMS: ${{ needs.worst-case-videos.outputs.sums }}
+        run: |
+          printf '%s\n' "$SUMS" > "$RUNNER_TEMP/video-sums.txt"
+          python3 tests/check_video_sums.py "$RUNNER_TEMP/video-sums.txt" worst-case-videos
+
+      - name: Remove the incomplete videos
+        if: steps.check1.outcome != 'success'
+        shell: bash
+        run: rm -rf worst-case-videos
+
+      - name: Download worst-case videos (second try)
+        if: steps.check1.outcome != 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: worst-case-videos
+          path: worst-case-videos
+
+      - name: Check worst-case videos (second try)
+        if: steps.check1.outcome != 'success'
+        shell: bash
+        run: python3 tests/check_video_sums.py "$RUNNER_TEMP/video-sums.txt" worst-case-videos
 
       - name: Unit tests for the PoC bridge
         if: matrix.arch == 'arm64'
