@@ -12,12 +12,15 @@ import { History, linkedChanges, nudged, parseSquad, squadText, startingTags, to
 import { showSaved, showSaveError } from "./save-clip.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
 import { LivePlayer, RECORDING_STATES, liveSummary, markerText, nextKickoff } from "./code/live.js";
+import { createPlayer } from "./player.js?v=2";
 
 const $ = (selector) => document.querySelector(selector);
 const params = new URLSearchParams(location.search);
 const projectId = params.get("project") || sessionStorage.getItem("clipmaker.active-match") || "";
 
 const video = $("[data-video]");
+// The app's own player on Windows and macOS (ui/player.js); the web view's player elsewhere.
+await createPlayer(video);
 const status = $("[data-code-status]");
 const errorBox = $("[data-code-error]");
 const grid = $("[data-code-grid]");
@@ -577,7 +580,8 @@ const loadSource = async (key) => {
 
 // A file the player was given directly but froze or stalled on: the engine converts it (HLS) from now on.
 const progress = showProgress(video, video.parentElement, () => !liveMode);
-watchStalls(video, async (url) => {
+// The app's own player does not freeze on formats the web view's player cannot handle.
+if (!video.player.native) watchStalls(video, async (url) => {
   if (liveMode) return;
   const at = video.currentTime;
   const wasPlaying = !video.paused;
@@ -1114,6 +1118,8 @@ let liveMode = false;
 
 const setLiveMode = (on) => {
   liveMode = on;
+  // A recording plays from MediaSource while it records, which only the web view's player can do.
+  video.player.useWeb?.(on);
   liveBar.hidden = !on;
   $("[data-code-workspace]").classList.toggle("is-live", on);
   if (on) showKickoff();

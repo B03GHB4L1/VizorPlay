@@ -33,17 +33,25 @@ const fakePage = (openAnswer) => {
     createElement: () => ({ dataset: {}, setAttribute() {}, append() {}, addEventListener() {} }),
     body: { prepend: (element) => notices.push(element) },
   };
-  const video = new EventTarget();
+  // The web view's own player: what the element does when libmpv is not driving it.
+  class WebVideo extends EventTarget {
+    get currentTime() { return this.webTime ?? 0; }
+    set currentTime(value) { this.webTime = value; }
+    get src() { return this.webSrc ?? ""; }
+    set src(value) { this.webSrc = value; }
+    play() { return Promise.resolve("web"); }
+    load() {}
+    getAttribute(name) { return attributes.get(name) ?? null; }
+    setAttribute(name, value) { attributes.set(name, String(value)); }
+    removeAttribute(name) { attributes.delete(name); }
+    hasAttribute(name) { return attributes.has(name); }
+  }
   const attributes = new Map();
+  const video = new WebVideo();
   Object.assign(video, {
     autoplay: false,
     isConnected: true,
     offsetParent: {},
-    getAttribute: (name) => attributes.get(name) ?? null,
-    setAttribute: (name, value) => attributes.set(name, String(value)),
-    removeAttribute: (name) => attributes.delete(name),
-    hasAttribute: (name) => attributes.has(name),
-    load() {},
     getBoundingClientRect: () => ({ left: 10, top: 20, width: 640, height: 360 }),
   });
   const events = [];
@@ -93,7 +101,7 @@ test("the element's media interface drives libmpv and libmpv's events reach the 
   page.send({ type: "seeked" }); // the first picture of the opened file, not a seek
   assert.equal(video.readyState, 4);
   assert.equal(video.duration, 5400);
-  assert.deepEqual(page.events.slice(0, 5), ["loadstart", "loadedmetadata", "durationchange", "loadeddata", "canplay"]);
+  assert.deepEqual(page.events.slice(0, 5), ["loadstart", "durationchange", "loadedmetadata", "loadeddata", "canplay"]);
   assert.ok(!page.events.includes("seeked"));
 
   page.send({ type: "property", name: "time-pos", value: 12.5 });
@@ -182,4 +190,62 @@ test("only the engine's own video links count as playable by the app player", as
   assert.equal(player.engineLink("blob:http://127.0.0.1:5000/x"), false);
   assert.equal(player.engineLink(`http://example.com/api/media/${TOKEN}`), false);
   assert.equal(player.engineLink("/api/media/../secret"), false);
+});
+
+test("loadedmetadata waits for the duration, whichever mpv reports first", async () => {
+  const page = fakePage({ available: true });
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  let durationThen = null;
+  video.addEventListener("loadedmetadata", () => { durationThen = video.duration; });
+  video.src = `/api/media/${TOKEN}`;
+  page.send({ type: "loaded" });
+  assert.equal(durationThen, null); // not yet: no duration
+  page.send({ type: "property", name: "duration", value: 3000 });
+  assert.equal(durationThen, 3000);
+  assert.equal(page.events.filter((type) => type === "loadedmetadata").length, 1);
+});
+
+test("frame numbers count up by one per frame, so frame lengths can be measured", async () => {
+  const page = fakePage({ available: true });
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  page.send({ type: "property", name: "container-fps", value: 50 });
+  const seen = [];
+  video.requestVideoFrameCallback((_now, meta) => seen.push(meta));
+  page.send({ type: "property", name: "time-pos", value: 10.0 });
+  video.requestVideoFrameCallback((_now, meta) => seen.push(meta));
+  page.send({ type: "property", name: "time-pos", value: 10.02 });
+  assert.equal(seen[1].presentedFrames - seen[0].presentedFrames, 1);
+});
+
+test("a live recording hands the element to the web view's player and back", async () => {
+  const page = fakePage({ available: true });
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  video.src = `/api/media/${TOKEN}`;
+  page.send({ type: "loaded" });
+  page.send({ type: "property", name: "duration", value: 60 });
+  page.send({ type: "seeked" });
+
+  video.player.useWeb(true);
+  assert.equal(page.calls.at(-1)[0], "player_stop");
+  assert.equal(video.player.web, true);
+  video.src = "blob:http://127.0.0.1:5000/live"; // MediaSource, which libmpv cannot open
+  assert.equal(video.webSrc, "blob:http://127.0.0.1:5000/live");
+  assert.equal(page.calls.at(-1)[0], "player_stop"); // nothing sent to libmpv
+  video.currentTime = 7;
+  assert.equal(video.webTime, 7);
+  assert.equal(await video.play(), "web");
+  const before = page.events.length;
+  page.send({ type: "property", name: "time-pos", value: 50 }); // a late libmpv event
+  assert.equal(page.events.length, before);
+  page.drawFrame();
+  assert.equal(page.calls.filter(([c]) => c === "player_bounds").at(-1)[1].visible, false);
+
+  video.player.useWeb(false);
+  assert.equal(video.player.web, false);
+  video.src = `/api/media/${TOKEN}`;
+  assert.equal(page.calls.at(-1)[0], "player_load");
+  assert.equal(video.readyState, 0);
 });

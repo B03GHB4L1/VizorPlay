@@ -77,14 +77,14 @@ Mac, not just written.
 | Intake | Placeholder pitch drawing when there is no video | Not started |
 | Intake | Clearing the video when the project changes | Wired, unit tested; not yet run with libmpv in the app |
 | Intake | Frame-exact time from frame callbacks | Wired, unit tested; not yet run with libmpv in the app |
-| Code | Load the project's video; swap source keeping time and play state | Not started |
-| Code | Event times taken from the current position | Not started |
-| Code | Scrub, seek by seconds, play/pause | Not started |
-| Code | Jump to an event's start or end; nudge an edge | Not started |
-| Code | Clock and period shown for the current time | Not started |
-| Code | Frame length measured from frame callbacks | Not started |
-| Code | Live recording played while it records (stays on `<video>` with MediaSource) | Not started |
-| Code | A saved live recording plays like any other file | Not started |
+| Code | Load the project's video; swap source keeping time and play state | Wired, unit tested; not yet run with libmpv in the app |
+| Code | Event times taken from the current position | Wired, unit tested; not yet run with libmpv in the app |
+| Code | Scrub, seek by seconds, play/pause | Wired, unit tested; not yet run with libmpv in the app |
+| Code | Jump to an event's start or end; nudge an edge | Wired, unit tested; not yet run with libmpv in the app |
+| Code | Clock and period shown for the current time | Wired, unit tested; not yet run with libmpv in the app |
+| Code | Frame length measured from frame callbacks | Frame numbers come from the frame rate; unit tested, not yet run in the app |
+| Code | Live recording played while it records (stays on `<video>` with MediaSource) | The element goes back to the web view's player while live; unit tested, not yet run in the app |
+| Code | A saved live recording plays like any other file | Wired, unit tested; not yet run with libmpv in the app |
 | Filters | Show a clip: seek to its start, play to its end and stop | Not started |
 | Filters | Playhead follows playback | Not started |
 | Filters | Trim a clip's edges to the current time, with and without seeking | Not started |
@@ -111,7 +111,7 @@ Mac, not just written.
 ## Where it stands (20 December 2026)
 
 - The engine side, the native player (`src-tauri/src/player.rs`) and the page side (`ui/player.js`) are built,
-  with unit tests. Intake uses them.
+  with unit tests. Intake and Code use them.
 - The installers do not bundle libmpv yet. Until they do, a built app shows the "video player could not start"
   message and plays with the web view's player. Packaging comes before anything is released.
 - Page content drawn over the video box (menus, toasts) is hidden under the native picture until the still cover

@@ -117,7 +117,7 @@
     }
   });
   // What the video player decodes, told to the engine before any page opens a video (ui/codecs.js).
-  window.vizorCodecsReady = import("./codecs.js?v=3").then((module) => module.report()).catch(() => null);
+  window.vizorCodecsReady = import("./codecs.js?v=4").then((module) => module.report()).catch(() => null);
   window.addEventListener("load", () => {
     setTimeout(() => import("./perf.js?v=5").then((module) => module.start()).catch(() => {}), 300);
   });

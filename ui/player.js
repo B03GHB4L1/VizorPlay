@@ -70,6 +70,7 @@ class NativeVideo {
     this.nextCallback = 1;
     this.lastTimeupdate = 0;
     this.covered = false;
+    this.web = false;
     this.placed = "";
     this.place = this.place.bind(this);
   }
@@ -98,6 +99,7 @@ class NativeVideo {
     this.src = value ? new URL(value, location.href).href : "";
     Object.assign(this.state, { time: 0, stamp: 0, duration: NaN, ended: false, seeking: false, readyState: 0,
       width: 0, height: 0, error: null });
+    this.loaded = false;
     this.placed = "";
     if (!this.src) {
       call("player_stop").catch(() => {});
@@ -114,6 +116,7 @@ class NativeVideo {
   }
 
   receive(event) {
+    if (this.web) return; // the web view's player has the element (a live recording)
     const s = this.state;
     if (event.type === "property") {
       const { name, value } = event;
@@ -129,6 +132,7 @@ class NativeVideo {
       } else if (name === "duration") {
         s.duration = typeof value === "number" ? value : NaN;
         this.emit("durationchange");
+        this.metadata();
       } else if (name === "pause") {
         if (s.paused === Boolean(value)) return;
         s.paused = Boolean(value);
@@ -159,8 +163,8 @@ class NativeVideo {
         s.fps = Number(value) || 0;
       }
     } else if (event.type === "loaded") {
-      s.readyState = 1;
-      this.emit("loadedmetadata");
+      this.loaded = true;
+      this.metadata();
     } else if (event.type === "seeking") {
       if (!s.seeking && s.readyState >= 2) {
         s.seeking = true;
@@ -168,7 +172,11 @@ class NativeVideo {
       }
     } else if (event.type === "seeked") {
       if (s.readyState < 2) {
-        // The first picture of a newly opened video.
+        // The first picture of a newly opened video (a file without a duration has none to wait for).
+        if (s.readyState === 0) {
+          s.readyState = 1;
+          this.emit("loadedmetadata");
+        }
         s.readyState = 4;
         s.seeking = false;
         for (const type of ["loadeddata", "canplay", "canplaythrough"]) this.emit(type);
@@ -182,13 +190,24 @@ class NativeVideo {
     }
   }
 
+  /** "loadedmetadata" once the file is open and its duration known (mpv can report them in either order). */
+  metadata() {
+    const s = this.state;
+    if (s.readyState === 0 && this.loaded && Number.isFinite(s.duration)) {
+      s.readyState = 1;
+      this.emit("loadedmetadata");
+    }
+  }
+
   frame(mediaTime) {
     if (!this.frameCallbacks.size) return;
     const callbacks = [...this.frameCallbacks.values()];
     this.frameCallbacks.clear();
     const now = performance.now();
+    // Frame numbers from the frame rate, so neighbouring frames differ by exactly one (as in the web view).
+    const fps = this.state.fps > 1 ? this.state.fps : 25;
     const metadata = { mediaTime, presentationTime: now, expectedDisplayTime: now, width: this.state.width,
-      height: this.state.height, presentedFrames: 0 };
+      height: this.state.height, presentedFrames: Math.round(mediaTime * fps) };
     for (const callback of callbacks) {
       try {
         callback(now, metadata);
@@ -204,7 +223,7 @@ class NativeVideo {
     requestAnimationFrame(this.place);
     const box = this.video.getBoundingClientRect();
     // Shown from the first picture on: until then the page's loading note shows in its place.
-    const shown = Boolean(this.src) && this.state.readyState >= 2 && !this.covered && this.video.isConnected && document.visibilityState === "visible"
+    const shown = !this.web && Boolean(this.src) && this.state.readyState >= 2 && !this.covered && this.video.isConnected && document.visibilityState === "visible"
       && box.width >= 1 && box.height >= 1 && this.video.offsetParent !== null
       && getComputedStyle(this.video).visibility !== "hidden";
     const scale = window.devicePixelRatio || 1;
@@ -215,6 +234,13 @@ class NativeVideo {
       .catch(() => {});
   }
 }
+
+// The element's own properties and methods that stand in for its prototype's while libmpv plays.
+const OVERRIDES = ["src", "currentSrc", "currentTime", "duration", "paused", "ended", "seeking", "readyState",
+  "networkState", "error", "videoWidth", "videoHeight", "buffered", "seekable", "autoplay", "playbackRate",
+  "defaultPlaybackRate", "muted", "volume", "play", "pause", "load", "fastSeek", "canPlayType",
+  "requestVideoFrameCallback", "cancelVideoFrameCallback", "removeAttribute", "setAttribute", "getAttribute",
+  "hasAttribute"];
 
 const define = (video, native) => {
   const s = native.state;
@@ -305,6 +331,24 @@ export const createPlayer = async (video) => {
       native.covered = Boolean(on);
       native.placed = "";
     },
+    /** Hand the element to the web view's player (true), for what libmpv cannot open such as a live
+     * recording played from MediaSource, or take it back (false). Either way it starts with no video. */
+    useWeb: (on) => {
+      if (Boolean(on) === native.web) return;
+      if (on) {
+        native.setSource("");
+        native.web = true;
+        native.placed = "";
+        for (const name of OVERRIDES) delete video[name];
+      } else {
+        video.removeAttribute("src");
+        video.load();
+        native.web = false;
+        native.placed = "";
+        define(video, native);
+      }
+    },
+    get web() { return native.web; },
     engineLink,
   };
   native.place();

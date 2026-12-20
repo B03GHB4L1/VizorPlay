@@ -1,6 +1,6 @@
 import { saveProject, flushProject, newProject, rememberProject, projectRequest, beginProjectOperation, deleteButton } from "./projects.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
-import { createPlayer } from "./player.js?v=1";
+import { createPlayer } from "./player.js?v=2";
 
 const body = document.body;
 const drawerButton = document.querySelector("[data-drawer-toggle]");
