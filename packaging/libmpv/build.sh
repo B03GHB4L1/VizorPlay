@@ -124,7 +124,7 @@ else
 fi
 bash "$HERE/fetch.sh" mpv "$SRC/mpv"
 meson setup "$SRC/mpv/build" "$SRC/mpv" \
-  --prefix="$PREFIX" --libdir=lib --buildtype=release -Ddefault_library=shared -Dprefer_static=true \
+  --prefix="$PREFIX" --libdir=lib --buildtype=release -Ddefault_library=shared \
   -Db_ndebug=true -Dgpl=false -Dlibmpv=true -Dcplayer=false -Dtests=false -Dbuild-date=false \
   -Dlua=disabled -Djavascript=disabled -Dcplugins=disabled \
   -Dcdda=disabled -Ddvbin=disabled -Ddvdnav=disabled -Dlibarchive=disabled -Dlibbluray=disabled \
