@@ -21,6 +21,7 @@
     "allow-mpv-grab-frame",
     "allow-mpv-open-report",
     "allow-mpv-step-timed",
+    "allow-mpv-set-software-decoding",
     "allow-mpv-save-report"
   ]
 }

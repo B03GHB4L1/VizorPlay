@@ -121,6 +121,28 @@ export const backStepLine = (name, v) => {
   return `  ${name.padEnd(13)} median ${ms(s.median)} · max ${ms(s.max)} · ${accuracy}${sw}${err}`;
 };
 
+/**
+ * The software-decoding pass: the same exact seeks and back steps as above with hardware
+ * decoding off, and how long switching took each way.
+ */
+export const softwareLines = (sw, hardwareExact) => {
+  if (!sw) return [];
+  const lines = [`Software decoding (same seeks and steps, ${sw.hardware} off)`];
+  if (sw.exact) {
+    const hw = hardwareExact ? ` (hardware: median ${ms(hardwareExact.median)})` : "";
+    lines.push(summaryLine("Exact", sw.exact) + hw);
+  }
+  if (sw.exactLanding) {
+    const l = sw.exactLanding;
+    lines.push(`  Exact landing: ${l.within}/${l.count} within one frame of the target · furthest ${ms(l.furthestMs)} off`);
+  }
+  if (sw.back) lines.push(backStepLine("Back", sw.back));
+  const back = sw.restored == null ? "" : `, back to ${sw.restored === "no" ? "software (hardware did not resume)" : sw.restored} ${ms(sw.restoreMs)}`;
+  if (Number.isFinite(sw.switchMs)) lines.push(`  Switching: to software ${ms(sw.switchMs)}${back}`);
+  if (sw.error) lines.push(`  ERROR ${sw.error}`);
+  return lines;
+};
+
 /** The plain-text report the user saves or copies. */
 export const formatReport = (d) => {
   const st = d.status || {};
@@ -185,6 +207,10 @@ export const formatReport = (d) => {
     for (const [name, v] of variants) lines.push(backStepLine(name, v));
   }
   lines.push("");
+  if (d.software) {
+    lines.push(...softwareLines(d.software, d.exact));
+    lines.push("");
+  }
   if (d.playback) {
     const p = d.playback;
     lines.push(`Playback (${sec(p.wall)} at 1×)`);

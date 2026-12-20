@@ -96,6 +96,21 @@ fn back_step_retry_offset(fps: f64) -> f64 {
     (6.0 / fps).max(0.25)
 }
 
+/// The hardware decoding the player uses, and goes back to after software decoding.
+#[cfg(target_os = "macos")]
+const HWDEC_DEFAULT: &str = "videotoolbox";
+#[cfg(not(target_os = "macos"))]
+const HWDEC_DEFAULT: &str = "auto-safe";
+
+/// The `hwdec` value for software decoding (on) or the player's usual hardware decoding (off).
+fn hwdec_for(software: bool) -> &'static str {
+    if software {
+        "no"
+    } else {
+        HWDEC_DEFAULT
+    }
+}
+
 /// Log lines kept while a file opens, to find where the wait goes.
 const OPEN_LOG_LIMIT: usize = 4000;
 /// A pause between two log lines at least this long is reported as a slow step.
@@ -929,7 +944,7 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
 
         for (k, v) in [
             ("vo", "libmpv"),
-            ("hwdec", "videotoolbox"),
+            ("hwdec", HWDEC_DEFAULT),
             ("keep-open", "yes"),
             ("osc", "no"),
             ("osd-level", "0"),
@@ -1015,7 +1030,7 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
 
         for (k, v) in [
             ("vo", "gpu"),
-            ("hwdec", "auto-safe"),
+            ("hwdec", HWDEC_DEFAULT),
             ("keep-open", "yes"),
             ("osc", "no"),
             ("osd-level", "0"),
@@ -1303,6 +1318,36 @@ pub fn mpv_step_timed(
     Ok(result)
 }
 
+#[derive(Serialize)]
+pub struct DecoderSwitch {
+    /// Time until mpv reports the new decoder and is no longer seeking.
+    ms: f64,
+    /// mpv's hwdec-current afterwards ("no" when decoding in software).
+    hwdec: String,
+}
+
+/// Switch between software decoding and the player's usual hardware decoding, for the Full
+/// Test to time seeks both ways: on the M4, VideoToolbox took 555 ms a typical exact seek in an
+/// MKV with 10 s between keyframes, against 203 ms with D3D11 on Windows. mpv reopens the decoder
+/// at the current frame; this waits for that, up to 3 s. A file the hardware cannot decode stays
+/// in software, so going back reports "no" rather than failing.
+#[tauri::command(async)]
+pub fn mpv_set_software_decoding(on: bool, state: tauri::State<'_, MpvState>) -> Result<DecoderSwitch, String> {
+    with_inst(&state, |inst| inst.set_prop_str("hwdec", hwdec_for(on)))??;
+    let started = Instant::now();
+    let mut hwdec = String::new();
+    while started.elapsed().as_secs_f64() < 3.0 {
+        thread::sleep(std::time::Duration::from_millis(5));
+        let (cur, seeking) = with_inst(&state, |inst| (inst.get_string("hwdec-current"), inst.get_flag("seeking")))?;
+        let software_now = cur.is_empty() || cur == "no";
+        hwdec = if software_now { "no".to_string() } else { cur };
+        if software_now == on && !seeking {
+            break;
+        }
+    }
+    Ok(DecoderSwitch { ms: started.elapsed().as_secs_f64() * 1000.0, hwdec })
+}
+
 /// A report file name: letters, digits, dot, dash and underscore only, ending in .txt.
 pub(crate) fn valid_report_name(name: &str) -> bool {
     name.len() <= 80
@@ -1458,6 +1503,13 @@ mod tests {
         assert!((back_step_retry_offset(24.0) - 0.25).abs() < 1e-9);
         assert!((back_step_retry_offset(12.0) - 0.5).abs() < 1e-9);
         assert!((back_step_retry_offset(0.0) - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn software_decoding_turns_hwdec_off_and_back_to_the_platform_default() {
+        assert_eq!(hwdec_for(true), "no");
+        assert_eq!(hwdec_for(false), HWDEC_DEFAULT);
+        assert_ne!(HWDEC_DEFAULT, "no");
     }
 
     #[test]

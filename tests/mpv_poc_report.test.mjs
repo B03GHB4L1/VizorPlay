@@ -136,3 +136,25 @@ test("playback that starts in the wrong place or jumps says where, so the cause 
   assert.match(bad, /Started at 47:59\.8, not 24:00\.0 \(the seek reported 47:59\.8\)/);
   assert.match(bad, /Jumped 47:59\.8 → 24:00\.1 at 16\.5 s \(1 seek\(s\) since the start\)/);
 });
+
+test("the software-decoding pass is reported next to the hardware result", async () => {
+  const { softwareLines } = await import("../ui/mpv-poc-report.js");
+  const sw = {
+    hardware: "videotoolbox",
+    switchMs: 42,
+    exact: summarize([210, 230, 250]),
+    exactLanding: { count: 3, within: 3, furthestMs: 14 },
+    back: { ms: [400, 410], frames: [1, 1] },
+    restoreMs: 38,
+    restored: "videotoolbox",
+  };
+  const text = formatReport({ when: "t", fileName: "f", exact: summarize([555, 600, 500]), software: sw });
+  assert.match(text, /Software decoding \(same seeks and steps, videotoolbox off\)/);
+  assert.match(text, /  Exact\s+median 230 ms[^\n]*\(hardware: median 555 ms\)/);
+  assert.match(text, /  Back\s+median 400 ms · max 410 ms · all 2 steps one frame/);
+  assert.match(text, /Switching: to software 42 ms, back to videotoolbox 38 ms/);
+  const stuck = softwareLines({ hardware: "videotoolbox", switchMs: 3000, error: "mpv kept decoding with videotoolbox", restored: "no", restoreMs: 5 });
+  assert.ok(stuck.some((l) => /back to software \(hardware did not resume\)/.test(l)), stuck.join("\n"));
+  assert.ok(stuck.some((l) => /ERROR mpv kept decoding/.test(l)));
+  assert.equal(formatReport({ when: "t", fileName: "f" }).includes("Software decoding"), false);
+});

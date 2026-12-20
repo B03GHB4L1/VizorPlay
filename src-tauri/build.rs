@@ -32,6 +32,7 @@ fn main() {
             "mpv_grab_frame",
             "mpv_open_report",
             "mpv_step_timed",
+            "mpv_set_software_decoding",
             "mpv_save_report",
         ]),
     ))

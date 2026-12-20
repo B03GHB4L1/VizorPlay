@@ -444,6 +444,45 @@ const runFullTest = async () => {
     data.stepForward = summarize(fwd, 100);
     data.stepBack = summarize(data.backStepVariants.standard.ms);
 
+    // The same exact seeks and back steps with software decoding, to compare with the hardware
+    // decoder (VideoToolbox on the M4 took 555 ms a typical exact seek in a long-GOP MKV).
+    if (data.status.hwdec && data.status.hwdec !== "no") {
+      say("software decoding…");
+      const sw = { hardware: data.status.hwdec };
+      try {
+        const on = await invoke("mpv_set_software_decoding", { on: true });
+        sw.switchMs = on.ms;
+        if (on.hwdec !== "no") throw new Error(`mpv kept decoding with ${on.hwdec}`);
+        const swExact = [];
+        for (const [i, t] of targets.entries()) {
+          say(`software exact seek ${i + 1} / ${targets.length}`);
+          swExact.push(await timedSeek(t, true));
+        }
+        sw.exact = summarize(swExact.map((r) => r.ms));
+        sw.exactLanding = landing(swExact, data.status.fps);
+        say("software back steps…");
+        await timedSeek(dur / 2, true);
+        const v = { ms: [], frames: [] };
+        for (let i = 0; i < 10; i++) {
+          const r = await invoke("mpv_step_timed", { forward: false, framedrop: true });
+          v.ms.push(r.ms);
+          v.frames.push(r.ms == null ? null : Math.round((r.from - r.to) * fps * 100) / 100);
+        }
+        sw.back = v;
+      } catch (e) {
+        sw.error = String(e);
+      } finally {
+        try {
+          const off = await invoke("mpv_set_software_decoding", { on: false });
+          sw.restoreMs = off.ms;
+          sw.restored = off.hwdec;
+        } catch (e) {
+          sw.error = [sw.error, `switching back: ${e}`].filter(Boolean).join("; ");
+        }
+      }
+      data.software = sw;
+    }
+
     say("playing 30 s…");
     const playFrom = await timedSeek(dur * 0.25, true);
     const start = await invoke("mpv_status");
