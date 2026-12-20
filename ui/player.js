@@ -137,8 +137,12 @@ class NativeVideo {
         if (s.paused === Boolean(value)) return;
         s.paused = Boolean(value);
         s.stamp = performance.now();
-        if (s.paused) this.emit("pause");
-        else {
+        if (s.paused) {
+          this.emit("pause");
+          if (this.pausePoint) this.emit("pausepoint");
+          this.pausePoint = false;
+        } else {
+          this.pausePoint = false;
           this.emit("play");
           this.emit("playing");
         }
@@ -185,6 +189,14 @@ class NativeVideo {
       s.seeking = false;
       this.emit("seeked");
       this.emit("timeupdate");
+    } else if (event.type === "paused-at") {
+      // Playback stopped by itself on the frame at the pause point (player.pauseAt).
+      // mpv's own "pause" change follows: "pause", then "pausepoint", fire when it arrives.
+      if (typeof event.time === "number") {
+        s.time = event.time;
+        s.stamp = performance.now();
+      }
+      this.pausePoint = true;
     } else if (event.type === "error") {
       this.fail(event.message);
     }
@@ -295,7 +307,7 @@ const define = (video, native) => {
 
 /**
  * Play `video` with the app's own player where there is one. Returns the same element; on the app
- * player it also has `player`: {native: true, step(forward), grabFrame(), cover(on)}.
+ * player it also has `player`: {native: true, step(forward), pauseAt(seconds), grabFrame(), cover(on)}.
  */
 export const createPlayer = async (video) => {
   if (video.player) return video;
@@ -321,6 +333,11 @@ export const createPlayer = async (video) => {
       native.state.paused = true;
       return call("player_step", { forward: Boolean(forward) });
     },
+    /** Pause by itself on the frame at `seconds` (the end of a clip), without waiting for the page;
+     * the element then fires "pausepoint". null clears it; opening another video clears it too. */
+    pauseAt: (seconds) => call("player_set", {
+      name: "pauseAt", value: Number.isFinite(seconds) ? Math.max(0, seconds) : null,
+    }),
     /** The picture on screen as an ImageBitmap (for drawing, colours or a still picture). */
     grabFrame: async () => {
       const bytes = await call("player_frame");

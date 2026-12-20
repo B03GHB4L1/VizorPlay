@@ -133,6 +133,25 @@ fn setting(name: &str, value: &Value) -> Result<(&'static str, String), String> 
     result.ok_or_else(|| format!("{name} was given an unusable value."))
 }
 
+/// The page's "pauseAt" value: a time to pause at (seconds, not negative), or null for none.
+fn pause_point(value: &Value) -> Result<Option<f64>, String> {
+    match value {
+        Value::Null => Ok(None),
+        _ => value
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map(Some)
+            .ok_or_else(|| "pauseAt was given an unusable value.".to_string()),
+    }
+}
+
+/// Whether the frame now shown at `time` is the one at the pause point `at`: within half a frame
+/// of it, so playback stops on the clip's last frame instead of the one after.
+fn reaches_pause_point(time: f64, at: f64, fps: f64) -> bool {
+    let fps = if fps.is_finite() && fps > 0.0 { fps } else { 25.0 };
+    time >= at - 0.5 / fps
+}
+
 // ---------------------------------------------------------------------------------------------
 // libmpv, loaded at run time (mpv/client.h, API v2)
 
@@ -516,6 +535,9 @@ struct Player {
     /// Which page load the events belong to; bumped by player_open, so a page that went away does not
     /// get the next page's events and vice versa.
     page: Mutex<u64>,
+    /// Where playback pauses by itself (the end of a clip); checked on every frame in the event thread,
+    /// so the stop does not wait for the page.
+    pause_at: Mutex<Option<f64>>,
 }
 
 unsafe impl Send for Player {}
@@ -568,6 +590,7 @@ impl Player {
             seeks: Mutex::new(SeekCount::default()),
             decoding: Mutex::new(Decoding::default()),
             page: Mutex::new(0),
+            pause_at: Mutex::new(None),
         });
         if let Err(error) = player.configure() {
             player.destroy();
@@ -770,7 +793,24 @@ impl Player {
         }
     }
 
+    fn set_pause_point(&self, at: Option<f64>) {
+        if let Ok(mut pause_at) = self.pause_at.lock() {
+            *pause_at = at;
+        }
+    }
+
+    /// Pause if the frame at `time` reached the pause point; returns the point it paused at.
+    fn pause_if_reached(&self, time: f64, fps: f64) -> Option<f64> {
+        let mut pause_at = self.pause_at.lock().ok()?;
+        let at = (*pause_at).filter(|at| reaches_pause_point(time, *at, fps))?;
+        *pause_at = None;
+        drop(pause_at);
+        self.set("pause", "yes").ok()?;
+        Some(at)
+    }
+
     fn load(&self, path: &str, start: Option<f64>, paused: bool) -> Result<(), String> {
+        self.set_pause_point(None);
         if let Ok(mut decoding) = self.decoding.lock() {
             *decoding = Decoding { current: decoding.current.clone(), ..Decoding::default() };
         }
@@ -875,6 +915,7 @@ impl Player {
 fn spawn_events(player: Arc<Player>) {
     thread::spawn(move || {
         let mut last_drop_check = Instant::now();
+        let (mut playing, mut fps) = (false, 0.0);
         loop {
             let event = unsafe { (player.api.wait_event)(player.ctx, 0.25) };
             if event.is_null() {
@@ -895,9 +936,18 @@ fn spawn_events(player: Arc<Player>) {
                     let name = unsafe { c_text(change.name) }.unwrap_or_default();
                     let value = unsafe { property_value(change.format, change.data) };
                     if name == "pause" {
-                        player.apply_decoding(value == Value::Bool(false));
+                        playing = value == Value::Bool(false);
+                        player.apply_decoding(playing);
+                    } else if name == "container-fps" {
+                        fps = value.as_f64().unwrap_or(0.0);
                     }
                     player.send(json!({ "type": "property", "name": name, "value": value }));
+                    if let (true, "time-pos", Some(time)) = (playing, name.as_str(), value.as_f64()) {
+                        if let Some(at) = player.pause_if_reached(time, fps) {
+                            playing = false;
+                            player.send(json!({ "type": "paused-at", "time": at }));
+                        }
+                    }
                 }
                 MPV_EVENT_FILE_LOADED => {
                     let format = player.string("file-format");
@@ -1079,9 +1129,15 @@ pub fn player_load(
     player.load(&path, start, paused)
 }
 
-/// Change one setting: pause, mute (true/false), speed (rate), volume (0 to 1).
+/// Change one setting: pause, mute (true/false), speed (rate), volume (0 to 1), or pauseAt (a time
+/// to pause at by itself, or null).
 #[tauri::command]
 pub fn player_set(window: WebviewWindow, name: String, value: Value, players: tauri::State<'_, Players>) -> Result<(), String> {
+    if name == "pauseAt" {
+        let at = pause_point(&value)?;
+        players.get(&window)?.set_pause_point(at);
+        return Ok(());
+    }
     let (key, value) = setting(&name, &value)?;
     players.get(&window)?.set(key, &value)
 }
@@ -1132,6 +1188,7 @@ pub fn player_bounds(
 #[tauri::command]
 pub fn player_stop(window: WebviewWindow, players: tauri::State<'_, Players>) -> Result<(), String> {
     let player = players.get(&window)?;
+    player.set_pause_point(None);
     player.show(0.0, 0.0, 1.0, 1.0, 1.0, false);
     player.command(&["stop"])
 }
@@ -1227,6 +1284,30 @@ mod tests {
         assert!(setting("pause", &json!("yes")).is_err());
         assert!(setting("speed", &json!(null)).is_err());
         assert!(setting("loadfile", &json!("x")).is_err());
+    }
+
+    #[test]
+    fn pause_points_are_a_time_or_none() {
+        assert_eq!(pause_point(&json!(12.5)).unwrap(), Some(12.5));
+        assert_eq!(pause_point(&json!(0)).unwrap(), Some(0.0));
+        assert_eq!(pause_point(&json!(null)).unwrap(), None);
+        assert!(pause_point(&json!(-1)).is_err());
+        assert!(pause_point(&json!("10")).is_err());
+    }
+
+    #[test]
+    fn playback_pauses_on_the_frame_at_the_pause_point() {
+        // 25 fps: frames every 0.04 s. The frame shown at 9.98 is the one at 10.0, give or take
+        // rounding; the frame before it (9.96) plays on.
+        assert!(!reaches_pause_point(9.96, 10.0, 25.0));
+        assert!(reaches_pause_point(9.981, 10.0, 25.0));
+        assert!(reaches_pause_point(10.04, 10.0, 25.0));
+        // 60 fps footage stops within half of its shorter frame.
+        assert!(!reaches_pause_point(9.99, 10.0, 60.0));
+        assert!(reaches_pause_point(9.992, 10.0, 60.0));
+        // An unknown frame rate is taken as 25.
+        assert!(reaches_pause_point(9.981, 10.0, 0.0));
+        assert!(reaches_pause_point(9.981, 10.0, f64::NAN));
     }
 
     #[test]

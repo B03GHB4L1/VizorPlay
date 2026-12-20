@@ -55,7 +55,7 @@ const fakePage = (openAnswer) => {
     getBoundingClientRect: () => ({ left: 10, top: 20, width: 640, height: 360 }),
   });
   const events = [];
-  for (const type of ["loadstart", "loadedmetadata", "loadeddata", "canplay", "timeupdate", "play", "pause",
+  for (const type of ["loadstart", "loadedmetadata", "loadeddata", "canplay", "timeupdate", "play", "pause", "pausepoint",
     "seeking", "seeked", "emptied", "ended", "error", "durationchange", "volumechange"]) {
     video.addEventListener(type, () => events.push(type));
   }
@@ -248,4 +248,36 @@ test("a live recording hands the element to the web view's player and back", asy
   video.src = `/api/media/${TOKEN}`;
   assert.equal(page.calls.at(-1)[0], "player_load");
   assert.equal(video.readyState, 0);
+});
+
+test("a pause point stops playback by itself and fires pausepoint after pause", async () => {
+  const page = fakePage({ available: true });
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  video.src = `/api/media/${TOKEN}`;
+  page.send({ type: "loaded" });
+  page.send({ type: "property", name: "duration", value: 600 });
+  page.send({ type: "seeked" });
+
+  await video.player.pauseAt(42.5);
+  assert.deepEqual(page.calls.at(-1), ["player_set", { name: "pauseAt", value: 42.5 }]);
+  await video.player.pauseAt(null);
+  assert.deepEqual(page.calls.at(-1), ["player_set", { name: "pauseAt", value: null }]);
+  await video.player.pauseAt(-3);
+  assert.deepEqual(page.calls.at(-1), ["player_set", { name: "pauseAt", value: 0 }]);
+
+  page.send({ type: "property", name: "pause", value: false });
+  page.events.length = 0;
+  page.send({ type: "paused-at", time: 42.5 }); // libmpv paused on the frame at the point...
+  assert.deepEqual(page.events, []); // ...and its own pause change has not arrived yet
+  page.send({ type: "property", name: "pause", value: true });
+  assert.deepEqual(page.events, ["pause", "pausepoint"]);
+  assert.equal(video.paused, true);
+  assert.equal(video.currentTime, 42.5);
+
+  // An ordinary pause later is not a pause point.
+  page.send({ type: "property", name: "pause", value: false });
+  page.events.length = 0;
+  page.send({ type: "property", name: "pause", value: true });
+  assert.deepEqual(page.events, ["pause"]);
 });

@@ -85,11 +85,11 @@ Mac, not just written.
 | Code | Frame length measured from frame callbacks | Frame numbers come from the frame rate; unit tested, not yet run in the app |
 | Code | Live recording played while it records (stays on `<video>` with MediaSource) | The element goes back to the web view's player while live; unit tested, not yet run in the app |
 | Code | A saved live recording plays like any other file | Wired, unit tested; not yet run with libmpv in the app |
-| Filters | Show a clip: seek to its start, play to its end and stop | Not started |
-| Filters | Playhead follows playback | Not started |
-| Filters | Trim a clip's edges to the current time, with and without seeking | Not started |
-| Filters | Step through a clip; change clips while playing | Not started |
-| Filters | Converted fallback file when a source cannot be played | Not started |
+| Filters | Show a clip: seek to its start, play to its end and stop | Wired: libmpv pauses by itself on the clip's last frame (`pauseAt`, checked each frame in the player's event thread), no jump back; unit tested; not yet run with libmpv in the app |
+| Filters | Playhead follows playback | Wired (the element's time and play/pause events); not yet run with libmpv in the app |
+| Filters | Trim a clip's edges to the current time, with and without seeking | Wired: keyframe jumps while an edge is dragged, the exact frame when it is let go; not yet run with libmpv in the app |
+| Filters | Step through a clip; change clips while playing | Wired: "Play all" carries on from the pause point into the next clip; not yet run with libmpv in the app |
+| Filters | Converted fallback file when a source cannot be played | libmpv opens every file, so there is no freeze watch; a rendered clip still plays when the preview cannot. Viewer messages hide the picture so they can be read |
 | Annotate | Sequence playback across clips, cutting at the right frame | Not started |
 | Annotate | Preloaded next clip, so a cut does not stall | Not started |
 | Annotate | Drawings shown over the playing video | Not started |
@@ -113,7 +113,7 @@ Mac, not just written.
 ## Where it stands (20 December 2026)
 
 - The engine side, the native player (`src-tauri/src/player.rs`) and the page side (`ui/player.js`) are built,
-  with unit tests. Intake and Code use them.
+  with unit tests. Intake, Code and Filters use them.
 - The Windows installer and both Mac apps bundle libmpv with its notice (`NOTICE.txt`), the LGPL text and each
   library's own licence. The Homebrew app does not yet: it shows the "video player could not start" message and
   plays with the web view's player.

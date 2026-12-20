@@ -1,6 +1,7 @@
 import { saveProject, flushProject, newProject, rememberProject } from "./projects.js";
 import { annotateClip, revealFolder, saveClip } from "./save-clip.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
+import { createPlayer } from "./player.js?v=3";
 import {
   duration, exportWindows, formatClock, isTrimmed, normaliseClips, parseClock,
   restoreSelection, totalDuration, trimClip,
@@ -23,6 +24,9 @@ const jobProgress = document.querySelector("[data-job-progress]");
 const cancelJobButton = document.querySelector("[data-cancel-job]");
 const snapshotSelect = document.querySelector("[data-snapshot-select]");
 const video = document.querySelector("[data-editor-video]");
+// On Windows and macOS the app's own player (libmpv) plays the clips; elsewhere the web view's.
+await createPlayer(video);
+const nativePlayback = video.player.native;
 const track = document.querySelector("[data-clip-list]");
 const snapshotStorageKey = "clipmaker.filter-snapshots.v1";
 const PERIOD_KEYS = { 1: "1H", 2: "2H", 3: "ET1", 4: "ET2", 5: "PEN" };
@@ -679,7 +683,8 @@ const loadSource = (url) => {
 
 // A file the player was given directly but froze or stalled on: the engine converts it (HLS) from now on.
 const progress = showProgress(video, video.parentElement);
-watchStalls(video, async (url) => {
+// The app's own player opens every file directly, so it has no stalls to convert away.
+if (!nativePlayback) watchStalls(video, async (url) => {
   const at = video.currentTime;
   progress.say("Converting this video", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
   try {
@@ -730,7 +735,11 @@ const showClip = async (index, { play = false, at } = {}) => {
     if (clip !== focused()) return;
     if (!draggingEdge) renderTrimPanel(); // the footage length now bounds the trim bar
     video.currentTime = at ?? clip.start;
-    if (play) await video.play();
+    if (play) {
+      // The app's player stops on the clip's last frame by itself (see "pausepoint" below).
+      if (nativePlayback) await video.player.pauseAt(clip.end);
+      await video.play();
+    }
   } catch (error) {
     if (error.name === "AbortError" || error.name === "NotAllowedError") return;
     enterFallback(error.message);
@@ -755,7 +764,7 @@ const watchPlayback = () => {
   playbackRaf = 0;
   if (video.paused) return;
   const clip = focused();
-  if (clip && !draggingEdge && video.currentTime >= clip.end - 0.04) {
+  if (clip && !nativePlayback && !draggingEdge && video.currentTime >= clip.end - 0.04) {
     if (playAllActive && focusIndex < clips.length - 1) {
       showClip(focusIndex + 1, { play: true });
     } else {
@@ -927,8 +936,16 @@ const trimEdge = (index, edge, seconds, options) => {
   const next = applyTrim(index, trimClip(clip, edge, seconds, footageLimit(clip)), options);
   if (options?.seek !== false && index === focusIndex && !fallbackMode && video.dataset.period === sourceKey(next)) {
     video.pause();
-    video.currentTime = edge === "start" ? next.start : Math.max(next.start, next.end - 0.05);
+    showEdge(next, edge);
   }
+};
+
+// Show the frame at a trimmed edge. While an edge is dragged the app's player jumps to the nearest
+// keyframe, which keeps up with the pointer; the exact frame follows when the drag ends.
+const edgeTime = (clip, edge) => (edge === "start" ? clip.start : Math.max(clip.start, clip.end - 0.05));
+const showEdge = (clip, edge) => {
+  if (nativePlayback && draggingEdge) video.fastSeek(edgeTime(clip, edge));
+  else video.currentTime = edgeTime(clip, edge);
 };
 
 const removeClip = (index) => {
@@ -1688,6 +1705,18 @@ document.querySelectorAll("[data-edge-input]").forEach((input) => {
 });
 
 video.addEventListener("play", () => { setPlayIcon(true); requestAnimationFrame(watchPlayback); });
+// The app's player stopped on the clip's last frame: carry on into the next clip when playing them all.
+video.addEventListener("pausepoint", () => {
+  if (playAllActive && focusIndex < clips.length - 1) showClip(focusIndex + 1, { play: true });
+  else updatePlayhead();
+});
+// Page messages in the viewer show over the video, so the app's picture (drawn above the page) hides for them.
+if (nativePlayback) {
+  const notice = field("viewer-message");
+  const coverForNotice = () => video.player.cover(!notice.hidden);
+  new MutationObserver(coverForNotice).observe(notice, { attributes: true, attributeFilter: ["hidden"] });
+  coverForNotice();
+}
 video.addEventListener("pause", () => { setPlayIcon(false); updatePlayhead(); });
 video.addEventListener("seeked", updatePlayhead);
 
@@ -1706,6 +1735,9 @@ const startDrag = (event, target, index, edge, secondsPerPixel) => {
   };
   const end = () => {
     draggingEdge = false;
+    if (nativePlayback && index === focusIndex && !fallbackMode && video.dataset.period === sourceKey(clips[index])) {
+      showEdge(clips[index], edge); // the exact frame, after the keyframe jumps while dragging
+    }
     target.classList.remove("is-dragging");
     target.removeEventListener("pointermove", move);
     target.removeEventListener("pointerup", end);

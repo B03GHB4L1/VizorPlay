@@ -12,7 +12,7 @@ import { History, linkedChanges, nudged, parseSquad, squadText, startingTags, to
 import { showSaved, showSaveError } from "./save-clip.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
 import { LivePlayer, RECORDING_STATES, liveSummary, markerText, nextKickoff } from "./code/live.js";
-import { createPlayer } from "./player.js?v=2";
+import { createPlayer } from "./player.js?v=3";
 
 const $ = (selector) => document.querySelector(selector);
 const params = new URLSearchParams(location.search);
