@@ -48,8 +48,13 @@ else
   export CFLAGS="-O2"
   export LDFLAGS="-static-libgcc -static-libstdc++"
   # shaderc and SPIRV-Cross (Apache 2.0) come from MSYS2: mpv's Direct3D 11 output needs them.
+  # pkgconf on Windows takes each prefix from where the .pc file sits; the copies must keep
+  # pointing at MSYS2, so their prefix is written out and that guess is turned off.
+  export PKG_CONFIG_DONT_DEFINE_PREFIX=1
+  MINGW_WIN="$(cygpath -m "$MINGW_PREFIX")"
   for pc in shaderc spirv-cross-c-shared; do
-    cp "$MINGW_PREFIX/lib/pkgconfig/$pc.pc" "$PREFIX/lib/pkgconfig/"
+    sed "s|^prefix=.*|prefix=$MINGW_WIN|" "$MINGW_PREFIX/lib/pkgconfig/$pc.pc" > "$PREFIX/lib/pkgconfig/$pc.pc"
+    grep -q "^prefix=$MINGW_WIN$" "$PREFIX/lib/pkgconfig/$pc.pc" || { echo "$pc.pc has no prefix line" >&2; exit 1; }
   done
 fi
 export CXXFLAGS="$CFLAGS"

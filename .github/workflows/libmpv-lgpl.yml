@@ -34,7 +34,13 @@ jobs:
       - name: Build libmpv
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          brew install meson ninja nasm pkgconf
+          # meson and ninja from pip: Homebrew has no Intel bottles and building its Python clashes
+          # with the runner's own. Homebrew only supplies nasm and pkgconf.
+          brew install nasm pkgconf
+          python3 -m venv "$RUNNER_TEMP/buildtools"
+          "$RUNNER_TEMP/buildtools/bin/pip" install --quiet meson==1.12.1 ninja
+          export PATH="$RUNNER_TEMP/buildtools/bin:$PATH"
+          meson --version
           bash packaging/libmpv/build.sh libmpv-out
 
       - name: Check the licence and report the size
