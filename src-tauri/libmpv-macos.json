@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "resources": {
+      "resources/libmpv/": "libmpv/"
+    },
+    "macOS": {
+      "frameworks": ["resources/libmpv-framework/libmpv.2.dylib"]
+    }
+  }
+}

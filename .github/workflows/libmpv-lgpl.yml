@@ -5,11 +5,30 @@ name: LGPL libmpv
 # cached until anything in packaging/libmpv changes; the licence check runs every time.
 on:
   workflow_call:
+    inputs:
+      macos:
+        description: Build for macOS (Apple Silicon and Intel)
+        type: boolean
+        default: true
+      windows:
+        description: Build for Windows
+        type: boolean
+        default: true
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Build for macOS (Apple Silicon and Intel)
+        type: boolean
+        default: true
+      windows:
+        description: Build for Windows
+        type: boolean
+        default: true
 
 jobs:
   macos:
     name: LGPL libmpv for macOS ${{ matrix.label }}
+    if: ${{ inputs.macos }}
     strategy:
       fail-fast: false
       matrix:
@@ -63,6 +82,7 @@ jobs:
 
   windows:
     name: LGPL libmpv for Windows x64
+    if: ${{ inputs.windows }}
     runs-on: windows-latest
     defaults:
       run:

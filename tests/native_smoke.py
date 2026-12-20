@@ -16,6 +16,9 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLED_LICENCES = ("LICENSE.txt", "LICENSE-MIT-EARLIER.txt", "licences/three.js.txt",
                       "licences/Geist-Mono.txt", "licences/ViT-tracker.txt")
+# The video player (libmpv, LGPL) and what must ship with it, beside the Windows app.
+WINDOWS_PLAYER_FILES = ("libmpv/libmpv-2.dll", "libmpv/NOTICE.txt", "libmpv/LICENSE-LGPL-2.1.txt",
+                        "libmpv/libmpv-build.txt", "libmpv/licences/mpv", "libmpv/licences/ffmpeg")
 sys.path.insert(0, str(ROOT / "packaging"))
 from smoke_test import fixture_csv, request
 from process_owner import wait_for_process_exit
@@ -134,6 +137,29 @@ def ready_element(driver, wait, selector):
     return wait.until(clickable)
 
 
+def check_app_player(driver, wait, base, element, evidence, project_id):
+    """Windows: the installed app plays the match video with its own player (libmpv), not the web view's."""
+    stage(evidence, "play the match video with the app's own player (libmpv)")
+    driver.get(f"{base}/?project={project_id}")
+    wait.until(lambda current: current.execute_script(
+        "const v=document.querySelector('[data-match-video]'); return Boolean(v.player)"))
+    native = driver.execute_script("return document.querySelector('[data-match-video]').player.native")
+    support = request(base, "/api/playback/support")["support"]
+    assert native is True and support.get("native") is True, \
+        f"The installed app did not start its own video player: page {native}, engine told {support}"
+    element(PLAY_BUTTON).click()
+    wait.until(lambda current: current.execute_script(
+        "const v=document.querySelector('[data-match-video]');"
+        " return v.videoWidth === 320 && v.videoHeight === 180 && v.currentTime > 0.5 && !v.paused"))
+    element(PLAY_BUTTON).click()
+    wait.until(lambda current: current.execute_script("return document.querySelector('[data-match-video]').paused"))
+    before = driver.execute_script("return document.querySelector('[data-match-video]').currentTime")
+    element('[data-step="frame-forward"]').click()
+    wait.until(lambda current: abs(current.execute_script(
+        "return document.querySelector('[data-match-video]').currentTime") - (before + 1 / 24)) < 0.02)
+    stage(evidence, f"libmpv played and stepped one frame from {before:.3f} s")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", required=True, type=Path)
@@ -241,6 +267,9 @@ def main():
                         wait.until(lambda current: current.execute_script(
                             "const v=document.querySelector('[data-match-video]'); return v.videoWidth > 0 && v.currentTime > 0"))
                         element(PLAY_BUTTON).click()
+                        if sys.platform == "win32" and not args.upgrade_from:
+                            check_app_player(driver, wait, base, element, evidence, project_id)
+                            driver.get(f"{base}/?project={project_id}")
                         stage(evidence, "open filters and build clip plan")
                         element('[data-continue]').click()
                         element('#actions summary').click()
@@ -283,6 +312,8 @@ def main():
                         subprocess.run([ffmpeg, "-v", "error", "-i", str(output), "-f", "null", "-"],
                                        check=True, capture_output=True, timeout=60)
                     else:
+                        if sys.platform == "win32":
+                            check_app_player(driver, wait, base, element, evidence, project_id)
                         stage(evidence, "verify project survived native shutdown and relaunch")
                         saved = request(base, f"/api/projects/{project_id}")["project"]
                         assert saved["preview_windows"] and saved["filter_settings"]["filter_types"] == ["Goal"]
@@ -337,6 +368,8 @@ def main():
                                                      capture_output=True, text=True, timeout=30).stdout.splitlines()
                             resources = installed_licence_folder(listing)
                         missing = [name for name in INSTALLED_LICENCES if not (resources / name).is_file()]
+                        if sys.platform == "win32":
+                            missing += [name for name in WINDOWS_PLAYER_FILES if not (resources / name).exists()]
                         shown = [line for line in listing if "_internal" not in line]
                         assert not missing, f"Installed app is missing licence files: {missing} in {resources}; package has {shown}"
                         assert "PolyForm Strict License 1.0.0" in (resources / "LICENSE.txt").read_text(encoding="utf-8")

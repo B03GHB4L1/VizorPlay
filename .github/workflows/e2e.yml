@@ -102,8 +102,16 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  # The app's video player on Windows (src-tauri/src/player.rs), built from pinned LGPL sources.
+  libmpv:
+    uses: ./.github/workflows/libmpv-lgpl.yml
+    with:
+      macos: false
+      windows: true
+
   installed-desktop:
     name: Installed native window (${{ matrix.os }})
+    needs: libmpv
     strategy:
       fail-fast: false
       matrix:
@@ -156,6 +164,16 @@ jobs:
           python -m PyInstaller --noconfirm packaging/pyinstaller/clipmaker_server.spec
           mkdir -p src-tauri/resources/backend
           cp -a dist/vizorplay-engine/. src-tauri/resources/backend/
+      - name: Get the LGPL libmpv build
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: libmpv-lgpl-windows-x64
+          path: build/libmpv
+      - name: Put libmpv, its notice and licences where the installer takes them
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python packaging/libmpv/stage.py build/libmpv --platform windows
       - if: steps.tauri-driver-cache.outputs.cache-hit != 'true'
         run: cargo install tauri-driver --version 2.1.0 --locked
       - name: Match Edge WebDriver to installed WebView2 runtime
@@ -207,7 +225,7 @@ jobs:
               exit 1
             fi
             printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > build/updater-config.json
-            npm run tauri build -- --config "$PWD/build/updater-config.json" --bundles ${{ matrix.bundles }}
+            npm run tauri build -- --config "$PWD/build/updater-config.json" --config "$PWD/src-tauri/libmpv-windows.json" --bundles ${{ matrix.bundles }}
             test -s src-tauri/target/release/bundle/nsis/*1.0.6*-setup.exe.sig
           else
             if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then

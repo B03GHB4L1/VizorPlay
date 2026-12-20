@@ -391,6 +391,13 @@ class ProjectApiTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 403)
         error.exception.close()
 
+    def test_the_pages_player_report_can_be_read_back(self):
+        self.assertEqual(self.request("/api/playback/support"), {"support": {}})
+        self.request("/api/playback/support", {"h264": True, "native": True, "path": "C:/secret"})
+        support = self.request("/api/playback/support")["support"]
+        self.assertIs(support["native"], True)
+        self.assertNotIn("path", support)  # only the known yes/no answers are kept
+
     def test_media_suffix_and_unsatisfiable_range(self):
         path = self.root / "video.mp4"
         path.write_bytes(b"0123456789")

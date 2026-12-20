@@ -2897,6 +2897,11 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             project = self.store.get(path.rsplit("/", 1)[-1])
             self.send_json(HTTPStatus.OK if project else HTTPStatus.NOT_FOUND, {"project": project} if project else {"error": "Project not found"})
             return
+        if path == "/api/playback/support":
+            # What the open page reported about its player, {} before any page has: the launch tests
+            # read it to check the packaged app plays with its own player (libmpv).
+            self.send_json(HTTPStatus.OK, {"support": self.server.playback.support or {}})  # type: ignore[attr-defined]
+            return
         if path.startswith("/api/native/media/"):
             self.send_native_media(path.rsplit("/", 1)[-1])
             return

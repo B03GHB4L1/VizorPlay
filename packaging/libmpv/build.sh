@@ -186,6 +186,29 @@ fi
 } > "$OUT/libmpv-build.txt"
 cp "$SRC/ffmpeg/COPYING.LGPLv2.1" "$OUT/LICENSE-LGPL-2.1.txt"
 mkdir -p "$OUT/patches" && cp "$HERE"/patches/*.patch "$OUT/patches/"
+cp "$HERE/NOTICE.txt" "$OUT/NOTICE.txt"
+
+# Every bundled library's own licence, from its source (and, on Windows, from the MSYS2 package
+# each extra DLL came from). A library without one stops the build: it must not ship unlisted.
+mkdir -p "$OUT/licences"
+for name in $(grep -vE '^\s*(#|$)' "$HERE/sources.txt" | awk '{print $1}'); do
+  mkdir -p "$OUT/licences/$name"
+  found=0
+  for file in "$SRC/$name"/COPYING* "$SRC/$name"/LICENSE* "$SRC/$name"/Copyright* "$SRC/$name"/docs/FTL.TXT; do
+    if [ -f "$file" ]; then cp "$file" "$OUT/licences/$name/"; found=1; fi
+  done
+  [ "$found" = 1 ] || { echo "no licence file found in the $name source" >&2; exit 1; }
+done
+if [ "$OS" = windows ]; then
+  for dll in "$OUT"/*.dll; do
+    [ "$(basename "$dll")" = "$LIB" ] && continue
+    package="$(pacman -Qqo "$MINGW_PREFIX/bin/$(basename "$dll")")"
+    mkdir -p "$OUT/licences/$package"
+    files="$(pacman -Qlq "$package" | grep -E '/share/licenses/.+[^/]$' || true)"
+    [ -n "$files" ] || { echo "the MSYS2 package $package ($(basename "$dll")) lists no licence file" >&2; exit 1; }
+    for file in $files; do cp "$file" "$OUT/licences/$package/"; done
+  done
+fi
 python3 "$HERE/check_lgpl.py" "$OUT/$LIB"
 cat "$OUT/libmpv-build.txt"
 ls -l "$OUT"

@@ -16,3 +16,7 @@ match data/
 .claude/
 .impeccable/
 older versions/
+
+# libmpv staged for packaging (packaging/libmpv/stage.py); never committed.
+/src-tauri/resources/libmpv/
+/src-tauri/resources/libmpv-framework/

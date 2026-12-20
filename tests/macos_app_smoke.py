@@ -64,6 +64,15 @@ def health(port: int) -> dict | None:
         return None
 
 
+def player_report(port: int) -> dict:
+    """What the app's page told its engine about its video player ({} until it has)."""
+    try:
+        with urlopen(f"http://127.0.0.1:{port}/api/playback/support", timeout=3) as response:
+            return json.loads(response.read()).get("support") or {}
+    except (OSError, ValueError):
+        return {}
+
+
 def stage(evidence: Path, message: str) -> None:
     print(f"macOS app: {message}", flush=True)
     with (evidence / "stages.log").open("a", encoding="utf-8") as output:
@@ -98,6 +107,8 @@ def main() -> int:
     parser.add_argument("--app", type=Path, required=True, help="VizorPlay.app installed by Homebrew")
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--timeout-seconds", type=float, default=1200)
+    parser.add_argument("--expect-native-player", action="store_true",
+                        help="Fail unless the app plays with its own player (libmpv bundled in the app)")
     args = parser.parse_args()
     evidence = args.evidence
     evidence.mkdir(parents=True, exist_ok=True)
@@ -143,6 +154,18 @@ def main() -> int:
             stage(evidence, f"project saved at {saved}")
             with urlopen(f"http://127.0.0.1:{port}/", timeout=5) as response:
                 assert b"VizorPlay" in response.read(), "The engine did not serve the VizorPlay page"
+            report: dict = {}
+            waited = time.monotonic() + 90
+            while not report and time.monotonic() < waited:  # the page reports once it has loaded
+                report = player_report(port)
+                time.sleep(1)
+            result["player"] = report
+            stage(evidence, f"the page reported its player: {report}")
+            if args.expect_native_player:
+                log = (evidence / "app.log").read_text(encoding="utf-8", errors="replace")
+                lines = [line for line in log.splitlines() if "VizorPlay player:" in line]
+                assert report.get("native") is True, \
+                    f"The app did not start its own video player (libmpv): page reported {report}; app log: {lines}"
             time.sleep(5)  # let the window navigate to the engine before the screenshot
             shot = subprocess.run(["screencapture", "-x", str(evidence / "window.png")], capture_output=True, text=True, timeout=30)
             result["screenshot"] = "window.png" if shot.returncode == 0 else f"unavailable: {shot.stderr.strip()}"

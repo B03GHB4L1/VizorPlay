@@ -284,6 +284,20 @@ impl Api {
     }
 
     unsafe fn load_from(path: &std::path::Path) -> Result<Self, String> {
+        // Windows: the DLLs libmpv needs are found in its own folder and the system's, never in
+        // the current folder or on PATH, where another program's copy could be picked up.
+        #[cfg(windows)]
+        let lib: libloading::Library = {
+            const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+            const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+            libloading::os::windows::Library::load_with_flags(
+                path,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+            )
+            .map_err(|e| e.to_string())?
+            .into()
+        };
+        #[cfg(not(windows))]
         let lib = libloading::Library::new(path).map_err(|e| e.to_string())?;
         let get = |name: &[u8]| -> Result<*const c_void, String> {
             let symbol: libloading::Symbol<*const c_void> =
@@ -1023,6 +1037,7 @@ pub fn player_open(window: WebviewWindow, events: Channel<Value>, players: tauri
         }
         None => match Player::create(&window) {
             Ok(player) => {
+                eprintln!("VizorPlay player: libmpv loaded from {}", player.api.path);
                 spawn_events(player.clone());
                 if let Ok(mut map) = players.players.lock() {
                     map.insert(window.label().to_string(), player.clone());
@@ -1030,6 +1045,7 @@ pub fn player_open(window: WebviewWindow, events: Channel<Value>, players: tauri
                 player
             }
             Err(reason) => {
+                eprintln!("VizorPlay player: libmpv could not start: {reason}");
                 if let Ok(mut failure) = players.failure.lock() {
                     *failure = Some(reason.clone());
                 }

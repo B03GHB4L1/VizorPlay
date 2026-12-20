@@ -1,0 +1,38 @@
+VizorPlay's video player: libmpv and the libraries inside it
+=============================================================
+
+VizorPlay plays video with libmpv (libmpv-2.dll on Windows, libmpv.2.dylib on macOS), a
+separate library that VizorPlay loads while it runs. It is built from unmodified upstream
+sources (plus the patch in patches/) by packaging/libmpv/build.sh in the VizorPlay
+repository, and contains these libraries:
+
+  mpv         GNU Lesser General Public License 2.1 or later (built with -Dgpl=false)
+  FFmpeg      GNU Lesser General Public License 2.1 or later (built without --enable-gpl
+              or --enable-nonfree)
+  libplacebo  GNU Lesser General Public License 2.1 or later
+  FriBidi     GNU Lesser General Public License 2.1 or later
+  libass      ISC licence
+  FreeType    FreeType Licence (FTL). Portions of this software are copyright (c) the
+              FreeType Project (www.freetype.org). All rights reserved.
+  HarfBuzz    "Old MIT" licence
+
+On Windows a few more DLLs sit beside it, taken unchanged from the MSYS2 project: shaderc and
+SPIRV-Cross (Apache License 2.0) and the MinGW runtime libraries they need. libmpv-build.txt
+names each one, and the licences folder holds the licence of the MSYS2 package it came from.
+
+Each library's own licence text is in the licences folder beside this notice, and the LGPL
+2.1 text is in LICENSE-LGPL-2.1.txt. libmpv-build.txt lists the exact versions and commits.
+
+Your rights under the LGPL
+--------------------------
+You may replace this library with your own build of libmpv: put it in place of the file
+named above (keeping its name) and VizorPlay will load yours. The VizorPlay licence does not
+restrict modifying these libraries or reverse engineering VizorPlay to debug such changes.
+
+Source code
+-----------
+The exact upstream commits are listed in libmpv-build.txt and in packaging/libmpv/sources.txt
+of the VizorPlay source archive published with each release, which also holds the build scripts
+and patches used. For at least three years after a VizorPlay release, anyone may ask for the
+complete corresponding source code of these libraries, at no charge beyond the cost of
+providing it, by opening an issue at https://github.com/B03GHB4L1/VizorPlay/issues.

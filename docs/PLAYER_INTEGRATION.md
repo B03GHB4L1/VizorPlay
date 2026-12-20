@@ -104,16 +104,20 @@ Mac, not just written.
 | All | Keyboard shortcuts work while the video has the pointer | Not started |
 | All | Clear message and `<video>` fallback when libmpv cannot load | Built and unit tested |
 | All | Linux unchanged | Built and unit tested; Rust check runs on Linux |
-| Packaging | libmpv, its DLLs and licence notices in the Windows installer | Not started |
-| Packaging | libmpv and licence notices in the Mac app (Apple Silicon and Intel) | Not started |
+| Packaging | libmpv, its DLLs and licence notices in the Windows installer | Built (`packaging/libmpv/stage.py`, `src-tauri/libmpv-windows.json`); launch test plays and steps a frame with it; CI result pending |
+| Packaging | libmpv and licence notices in the Mac app (Apple Silicon and Intel) | Built (`Contents/Frameworks`, notices in `Contents/Resources/libmpv`); launch test checks the page reports the app's player; CI result pending |
+| Packaging | Homebrew app (built from source on the user's Mac) | Not started: it has no libmpv, so it plays with the web view's player and says so |
+| Licence | VizorPlay's licence allows what the LGPL requires (modifying libmpv, reverse engineering to debug it) | Needs the owner's decision: `LICENSE.txt` does not say so yet |
 | Packaging | Packaged-app launch tests on Windows and macOS play a file | Not started |
 
 ## Where it stands (20 December 2026)
 
 - The engine side, the native player (`src-tauri/src/player.rs`) and the page side (`ui/player.js`) are built,
   with unit tests. Intake and Code use them.
-- The installers do not bundle libmpv yet. Until they do, a built app shows the "video player could not start"
-  message and plays with the web view's player. Packaging comes before anything is released.
+- The Windows installer and both Mac apps bundle libmpv with its notice (`NOTICE.txt`), the LGPL text and each
+  library's own licence. The Homebrew app does not yet: it shows the "video player could not start" message and
+  plays with the web view's player.
 - Page content drawn over the video box (menus, toasts) is hidden under the native picture until the still cover
   and overlay window are wired. Intake draws nothing over a loaded video, which is why it goes first.
-- Nothing here has been run with libmpv inside the app yet: that needs the packaging step, then the launch tests.
+- The launch tests check the packaged app's own player: Windows plays the match video and steps a frame with it;
+  the Mac test checks the page reported the app's player and logs libmpv's load result (`app.log`).

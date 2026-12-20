@@ -29,8 +29,16 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  # The app's video player on this Mac (src-tauri/src/player.rs), built from pinned LGPL sources.
+  libmpv:
+    uses: ./.github/workflows/libmpv-lgpl.yml
+    with:
+      macos: true
+      windows: false
+
   dmg:
     name: VizorPlay.dmg for Intel Macs
+    needs: libmpv
     runs-on: macos-15-intel
     timeout-minutes: 60
     env:
@@ -80,6 +88,20 @@ jobs:
 
       - run: npm ci
 
+      - name: Get the LGPL libmpv build
+        uses: actions/download-artifact@v4
+        with:
+          name: libmpv-lgpl-macos-x64
+          path: build/libmpv
+
+      - name: Put libmpv, its notice and licences where the app bundle takes them
+        run: |
+          python packaging/libmpv/stage.py build/libmpv --platform macos
+          # install_name_tool and strip leave the library's signature invalid; Apple Silicon loads
+          # only signed code. The app's own ad hoc signature is added when the app is built.
+          codesign --force --sign - src-tauri/resources/libmpv-framework/libmpv.2.dylib
+          otool -L src-tauri/resources/libmpv-framework/libmpv.2.dylib
+
       - name: Build VizorPlay.app
         env:
           # Signs the update archive (VizorPlay.app.tar.gz) that installed copies download.
@@ -93,7 +115,7 @@ jobs:
           mkdir -p build
           # Ad hoc signature (the same as the Apple Silicon image). Not notarized: no Apple Developer membership.
           printf '{"bundle":{"createUpdaterArtifacts":true,"macOS":{"minimumSystemVersion":"12.0","signingIdentity":"-"}}}\n' > build/mac-config.json
-          npm run tauri build -- --bundles app --config "$PWD/build/mac-config.json"
+          npm run tauri build -- --bundles app --config "$PWD/build/mac-config.json" --config "$PWD/src-tauri/libmpv-macos.json"
           ls -la src-tauri/target/release/bundle/macos/
           # The update archive is the same VizorPlay.app as the one in the disk image.
           VERSION="$(python -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")"
