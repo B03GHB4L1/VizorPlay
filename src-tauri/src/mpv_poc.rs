@@ -48,6 +48,18 @@ const LEAN_OPEN: [(&str, &str, &str); 4] = [
     ("cover-art-auto", "no", "exact"),
 ];
 
+/// How far before the target (seconds) mpv asks the demuxer to seek, by container.
+/// MPEG-TS has no index, and its demuxer can land after the target; an exact seek then cannot
+/// reach back, so a back step showed the same frame again. On a 1080i broadcast with a keyframe
+/// every 2.2 s, 1 s was not enough, 2 s fixed it and 3 s leaves room at about 140 ms a step.
+/// Indexed containers (MKV, MP4) land correctly and would only decode more.
+fn demuxer_offset_for(file_format: &str) -> &'static str {
+    match file_format {
+        "mpegts" => "3",
+        _ => "0",
+    }
+}
+
 /// Log lines kept while a file opens, to find where the wait goes.
 const OPEN_LOG_LIMIT: usize = 4000;
 /// A pause between two log lines at least this long is reported as a slow step.
@@ -530,6 +542,17 @@ fn spawn_event_thread(api: Arc<MpvApi>, ctx: *mut c_void, timing: Arc<Mutex<Seek
                 }
             }
             MPV_EVENT_FILE_LOADED => {
+                let key = CString::new("file-format").unwrap();
+                let ptr = unsafe { (api.mpv_get_property_string)(ctx as *mut c_void, key.as_ptr()) };
+                let format = if ptr.is_null() {
+                    String::new()
+                } else {
+                    let f = unsafe { CStr::from_ptr(ptr).to_string_lossy().to_string() };
+                    unsafe { (api.mpv_free)(ptr as *mut c_void) };
+                    f
+                };
+                let (k, v) = (CString::new("hr-seek-demuxer-offset").unwrap(), CString::new(demuxer_offset_for(&format)).unwrap());
+                unsafe { (api.mpv_set_property_string)(ctx as *mut c_void, k.as_ptr(), v.as_ptr()) };
                 if let Some(ms) = open_ms {
                     t.open.file_loaded_ms = Some(ms);
                     t.open_log.push((ms, "(file loaded)".to_string()));
@@ -795,6 +818,7 @@ pub struct MpvStatus {
     file_size: i64,
     interlaced: bool,
     deinterlace_active: bool,
+    demuxer_offset: f64,
 }
 
 #[derive(Serialize)]
@@ -1226,6 +1250,7 @@ pub fn mpv_status(state: tauri::State<'_, MpvState>) -> Result<MpvStatus, String
             file_size: 0,
             interlaced: false,
             deinterlace_active: false,
+            demuxer_offset: 0.0,
         });
     };
     let (last_seek_ms, seek_count, opening) = inst
@@ -1258,12 +1283,21 @@ pub fn mpv_status(state: tauri::State<'_, MpvState>) -> Result<MpvStatus, String
         file_size: inst.get_i64("file-size").unwrap_or(0),
         interlaced: inst.get_flag("video-frame-info/interlaced"),
         deinterlace_active: inst.get_flag("deinterlace-active"),
+        demuxer_offset: inst.get_double("hr-seek-demuxer-offset").unwrap_or(0.0),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_mpeg_ts_seeks_the_demuxer_early() {
+        assert_eq!(demuxer_offset_for("mpegts"), "3");
+        for f in ["mkv", "mov,mp4,m4a,3gp,3g2,mj2", "avi", ""] {
+            assert_eq!(demuxer_offset_for(f), "0", "{f}");
+        }
+    }
 
     #[test]
     fn slow_steps_lists_longest_pauses_first() {

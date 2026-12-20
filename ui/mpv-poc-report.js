@@ -110,6 +110,9 @@ export const formatReport = (d) => {
   if (st.interlaced || st.deinterlace_active) {
     lines.push(`Fields:   interlaced${st.deinterlace_active ? ", deinterlacing on" : ", deinterlacing off"}`);
   }
+  if (st.demuxer_offset > 0) {
+    lines.push(`Seeking:  demuxer seeks start ${st.demuxer_offset} s early (no index in this container)`);
+  }
   lines.push(`Audio:    ${(st.audio_codec || "none").trim()}`);
   lines.push(`libmpv:   ${st.dll || "?"}`);
   lines.push(`System:   ${d.system || "?"}`);

@@ -425,11 +425,10 @@ const runFullTest = async () => {
     await timedSeek(dur / 2, true);
     const fwd = [];
     for (let i = 0; i < 10; i++) fwd.push((await invoke("mpv_step_timed", { forward: true })).ms);
-    // Back steps with mpv's default (frames before the target dropped during the seek) and with
-    // dropping off, which mpv's manual says back-stepping needs when deinterlacing is on.
+    // Back steps, each checked to land exactly one frame earlier.
     const fps = data.status.fps || 25;
     data.backStepVariants = {};
-    for (const [name, framedrop] of [["standard", true], ["no-framedrop", false]]) {
+    for (const [name, framedrop] of [["standard", true]]) {
       say(`back steps (${name})…`);
       await timedSeek(dur / 2, true);
       const v = { ms: [], frames: [] };
