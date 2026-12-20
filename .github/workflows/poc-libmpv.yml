@@ -52,6 +52,10 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  libmpv:
+    name: LGPL libmpv
+    uses: ./.github/workflows/libmpv-lgpl.yml
+
   bench-report-tests:
     name: Benchmark report tests
     runs-on: ubuntu-latest
@@ -63,11 +67,11 @@ jobs:
       - name: Report helpers and harness
         run: |
           node --test tests/mpv_poc_report.test.mjs
-          python3 -m unittest tests/test_mpv_bench.py tests/test_mpv_poc_permissions.py tests/test_check_video_sums.py -v
+          python3 -m unittest tests/test_mpv_bench.py tests/test_mpv_poc_permissions.py tests/test_check_video_sums.py tests/test_check_lgpl.py -v
 
   windows-poc:
     name: Windows libmpv PoC
-    needs: worst-case-videos
+    needs: [worst-case-videos, libmpv]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -94,40 +98,35 @@ jobs:
         run: |
           cargo build --release --features tauri/custom-protocol
 
-      - name: Download libmpv-2.dll (PoC test build)
+      - name: Download the LGPL libmpv
+        uses: actions/download-artifact@v4
+        with:
+          name: libmpv-lgpl-windows-x64
+          path: libmpv-lgpl
+
+      - name: Package the PoC with the LGPL libmpv
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          $asset = gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest --jq '[.assets[] | select(.name | test("^mpv-dev-x86_64-[0-9]"))][0].browser_download_url'
-          if (-not $asset) { throw "Could not find mpv-dev-x86_64 asset" }
-          Write-Host "Downloading $asset"
-          Invoke-WebRequest -Uri $asset -OutFile "mpv-dev.7z"
-          7z x mpv-dev.7z -ompv-dev -y | Out-Null
-          $dll = Get-ChildItem -Path mpv-dev -Filter "libmpv-2.dll" -Recurse | Select-Object -First 1
-          if (-not $dll) { throw "libmpv-2.dll not found in archive" }
           New-Item -ItemType Directory -Force -Path "dist-poc" | Out-Null
           Copy-Item "src-tauri/target/release/vizorplay.exe" "dist-poc/VizorPlay-libmpv-PoC.exe"
-          Copy-Item $dll.FullName "dist-poc/libmpv-2.dll"
+          Copy-Item "libmpv-lgpl/*" "dist-poc/"
           $exeMB = [math]::Round((Get-Item "dist-poc/VizorPlay-libmpv-PoC.exe").Length / 1MB, 1)
-          $dllMB = [math]::Round((Get-Item "dist-poc/libmpv-2.dll").Length / 1MB, 1)
+          $mpvMB = [math]::Round(((Get-ChildItem "dist-poc" -Filter *.dll | Measure-Object Length -Sum).Sum) / 1MB, 1)
           @"
           VizorPlay libmpv Proof of Concept (Windows)
           ===========================================
-          1. Extract BOTH files from this zip into the same folder.
+          1. Extract every file from this zip into the same folder.
           2. Double-click VizorPlay-libmpv-PoC.exe.
-          3. Click "Open Match Video" and test MKV, TS, HEVC MP4, etc.
-          4. Click "Run 20-Jump Stress Test" and "Grab Current Frame".
-          5. Resize the window, toggle "Hide Panel", and toggle "Fullscreen" to check alignment.
+          3. Open a match video and click "Run Full Test", then "Save Report".
 
-          Measured sizes:
+          Sizes:
           - VizorPlay-libmpv-PoC.exe: ${exeMB} MB
-          - libmpv-2.dll:             ${dllMB} MB
+          - libmpv and the DLLs it needs: ${mpvMB} MB
 
-          Note: This PoC uses a prebuilt test DLL (not for redistribution).
-          Any real VizorPlay release will build libmpv with -Dgpl=false (LGPL).
+          libmpv is the LGPL build from packaging/libmpv (see libmpv-build.txt and
+          LICENSE-LGPL-2.1.txt). It can be replaced with another libmpv-2.dll.
           "@ | Set-Content -Path "dist-poc/README.txt" -Encoding UTF8
-          Write-Host "Packaged dist-poc: exe=${exeMB}MB, libmpv-2.dll=${dllMB}MB"
+          Write-Host "Packaged dist-poc: exe=${exeMB}MB, libmpv=${mpvMB}MB"
 
       - name: Upload Windows PoC zip
         uses: actions/upload-artifact@v4
@@ -190,7 +189,7 @@ jobs:
 
   macos-poc:
     name: macOS ${{ matrix.label }} libmpv PoC
-    needs: worst-case-videos
+    needs: [worst-case-videos, libmpv]
     strategy:
       fail-fast: false
       matrix:
@@ -213,10 +212,11 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Install mpv and dylibbundler (Apple Silicon)
-        if: matrix.arch == 'arm64'
-        run: |
-          brew install mpv dylibbundler
+      - name: Download the LGPL libmpv
+        uses: actions/download-artifact@v4
+        with:
+          name: libmpv-lgpl-macos-${{ matrix.arch }}
+          path: libmpv-lgpl
 
       - name: Ensure placeholder backend resource folder
         run: |
@@ -300,48 +300,9 @@ jobs:
           </plist>
           EOF
 
-          if [ "${{ matrix.arch }}" = "arm64" ]; then
-            LIBMPV="$(brew --prefix mpv)/lib/libmpv.2.dylib"
-            cp -L "$LIBMPV" "$APP/Contents/Frameworks/libmpv.2.dylib"
-            chmod u+w "$APP/Contents/Frameworks/libmpv.2.dylib"
-            install_name_tool -id "@loader_path/libmpv.2.dylib" "$APP/Contents/Frameworks/libmpv.2.dylib"
-            dylibbundler -b -of -x "$APP/Contents/Frameworks/libmpv.2.dylib" -d "$APP/Contents/Frameworks" -p "@loader_path"
-            # dylibbundler turns both Xcode swift and /usr/lib/swift into duplicate @loader_path/ LC_RPATH entries,
-            # which modern macOS dyld rejects. Deduplicate LC_RPATHs across every bundled dylib and restore /usr/lib/swift.
-            python3 - "$APP/Contents/Frameworks" << 'PY'
-          import glob, os, re, subprocess, sys
-          for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.dylib"))):
-              out = subprocess.check_output(["otool", "-l", path], text=True)
-              rpaths = re.findall(r"cmd LC_RPATH\n\s+cmdsize \d+\n\s+path (.*?) \(offset", out)
-              seen = set()
-              for rp in rpaths:
-                  if rp in seen:
-                      subprocess.run(["install_name_tool", "-delete_rpath", rp, path], check=True)
-                  else:
-                      seen.add(rp)
-          PY
-            install_name_tool -add_rpath "/usr/lib/swift" "$APP/Contents/Frameworks/libmpv.2.dylib" 2>/dev/null || true
-          else
-            # Homebrew dropped Intel x86_64 bottles; extract prebuilt universal libmpv dylibs from IINA for this PoC.
-            curl -fSL "https://github.com/iina/iina/releases/download/v1.5.2/IINA.v1.5.2.dmg" -o iina.dmg
-            mkdir -p iina-mnt
-            hdiutil attach iina.dmg -nobrowse -readonly -mountpoint iina-mnt
-            cp -a iina-mnt/IINA.app/Contents/Frameworks/*.dylib "$APP/Contents/Frameworks/"
-            hdiutil detach iina-mnt
-            rm -f iina.dmg
-            # Thin universal dylibs to x86_64 where applicable and ensure @loader_path rpath is present.
-            for f in "$APP"/Contents/Frameworks/*.dylib; do
-              chmod u+w "$f"
-              if lipo -info "$f" 2>/dev/null | grep -q "Non-fat" ; then
-                true
-              elif lipo -info "$f" 2>/dev/null | grep -q "x86_64" ; then
-                lipo -thin x86_64 "$f" -output "$f.thin" && mv "$f.thin" "$f"
-              fi
-              if ! otool -l "$f" | grep -q "@loader_path"; then
-                install_name_tool -add_rpath "@loader_path" "$f" 2>/dev/null || true
-              fi
-            done
-          fi
+          # The LGPL build from packaging/libmpv: one dylib that needs only macOS itself.
+          cp libmpv-lgpl/libmpv.2.dylib "$APP/Contents/Frameworks/"
+          cp libmpv-lgpl/LICENSE-LGPL-2.1.txt libmpv-lgpl/libmpv-build.txt "$APP/Contents/Resources/"
           # Re-sign every modified dylib (install_name_tool/lipo invalidate ad-hoc signatures).
           for f in "$APP"/Contents/Frameworks/*.dylib; do
             codesign --force --sign - "$f"
@@ -551,7 +512,7 @@ jobs:
              Repeat with each file from the worst-case-videos download and your own 6 GB MKV.
           5. For the one-hour A/V check, play a file at 1x and read the Playback Health card.
 
-          Measured sizes (Homebrew kitchen-sink mpv; trimmed LGPL build will be smaller):
+          Sizes (libmpv is the LGPL build from packaging/libmpv):
           - Total .app:        ${APP_MB} MB
           - Frameworks/ (mpv): ${FW_MB} MB
           - Compressed .zip:   ${ZIP_MB} MB
