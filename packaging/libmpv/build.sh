@@ -123,6 +123,10 @@ else
               -Ddirect3d=disabled -Degl-angle=disabled -Diconv=disabled -Dwin32-smtc=disabled)
 fi
 bash "$HERE/fetch.sh" mpv "$SRC/mpv"
+# Our changes to mpv (LGPL: listed in libmpv-build.txt and shipped with the library).
+for patch in "$HERE"/patches/mpv-*.patch; do
+  git -C "$SRC/mpv" apply --verbose "$patch"
+done
 meson setup "$SRC/mpv/build" "$SRC/mpv" \
   --prefix="$PREFIX" --libdir=lib --buildtype=release -Ddefault_library=shared \
   -Db_ndebug=true -Dgpl=false -Dlibmpv=true -Dcplayer=false -Dtests=false -Dbuild-date=false \
@@ -164,9 +168,11 @@ fi
 {
   echo "libmpv for $OS $ARCH${MACOSX_DEPLOYMENT_TARGET:+, minimum macOS $MACOSX_DEPLOYMENT_TARGET}"
   grep -vE '^\s*(#|$)' "$HERE/sources.txt" | awk '{print "  " $1 " " $3 " (" $4 ")"}'
+  for patch in "$HERE"/patches/*.patch; do echo "  patch: $(basename "$patch")"; done
   [ "$OS" = windows ] && echo "  shaderc, SPIRV-Cross and the MinGW runtime from MSYS2: $(ls "$OUT" | grep -v "^$LIB$" | grep -i '\.dll$' | tr '\n' ' ')"
 } > "$OUT/libmpv-build.txt"
 cp "$SRC/ffmpeg/COPYING.LGPLv2.1" "$OUT/LICENSE-LGPL-2.1.txt"
+mkdir -p "$OUT/patches" && cp "$HERE"/patches/*.patch "$OUT/patches/"
 python3 "$HERE/check_lgpl.py" "$OUT/$LIB"
 cat "$OUT/libmpv-build.txt"
 ls -l "$OUT"
