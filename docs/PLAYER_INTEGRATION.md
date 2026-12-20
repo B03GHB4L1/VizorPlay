@@ -65,18 +65,18 @@ Mac, not just written.
 
 | Screen | Behaviour today | Status |
 |---|---|---|
-| Intake | Open a match video; preview shows its first frame; duration shown | Not started |
-| Intake | Play/pause button and keyboard shortcut | Not started |
-| Intake | Scrub bar seeks; time shown while scrubbing | Not started |
-| Intake | Step back/forward by one frame, by the measured frame length | Not started |
-| Intake | Step by a number of seconds | Not started |
-| Intake | Playback speed menu, kept across files | Not started |
-| Intake | Mute button | Not started |
-| Intake | Set a period's kickoff to the current time | Not started |
-| Intake | Loading progress over the frame while a file opens | Not started |
+| Intake | Open a match video; preview shows its first frame; duration shown | Wired, unit tested; not yet run with libmpv in the app |
+| Intake | Play/pause button and keyboard shortcut | Wired, unit tested; not yet run with libmpv in the app |
+| Intake | Scrub bar seeks; time shown while scrubbing | Wired, unit tested; not yet run with libmpv in the app |
+| Intake | Step back/forward by one frame, by the measured frame length | Wired to libmpv's exact steps; not yet run in the app |
+| Intake | Step by a number of seconds | Wired, unit tested; not yet run with libmpv in the app |
+| Intake | Playback speed menu, kept across files | Wired, unit tested; not yet run with libmpv in the app |
+| Intake | Mute button | Wired, unit tested; not yet run with libmpv in the app |
+| Intake | Set a period's kickoff to the current time | Wired, unit tested; not yet run with libmpv in the app |
+| Intake | Loading progress over the frame while a file opens | Picture hidden until the first frame, so the note shows; not yet run in the app |
 | Intake | Placeholder pitch drawing when there is no video | Not started |
-| Intake | Clearing the video when the project changes | Not started |
-| Intake | Frame-exact time from frame callbacks | Not started |
+| Intake | Clearing the video when the project changes | Wired, unit tested; not yet run with libmpv in the app |
+| Intake | Frame-exact time from frame callbacks | Wired, unit tested; not yet run with libmpv in the app |
 | Code | Load the project's video; swap source keeping time and play state | Not started |
 | Code | Event times taken from the current position | Not started |
 | Code | Scrub, seek by seconds, play/pause | Not started |
@@ -100,10 +100,20 @@ Mac, not just written.
 | Annotate | Still frame and frame capture for export | Not started |
 | Annotate | Mute carried over between clips | Not started |
 | All | Menus, toasts and dialogs over the video stay visible | Not started |
-| All | Video follows window resize, scroll, layout changes and full screen | Not started |
+| All | Video follows window resize, scroll, layout changes and full screen | Placement follows the element every frame; not yet run in the app |
 | All | Keyboard shortcuts work while the video has the pointer | Not started |
-| All | Clear message and `<video>` fallback when libmpv cannot load | Not started |
-| All | Linux unchanged | Not started |
+| All | Clear message and `<video>` fallback when libmpv cannot load | Built and unit tested |
+| All | Linux unchanged | Built and unit tested; Rust check runs on Linux |
 | Packaging | libmpv, its DLLs and licence notices in the Windows installer | Not started |
 | Packaging | libmpv and licence notices in the Mac app (Apple Silicon and Intel) | Not started |
 | Packaging | Packaged-app launch tests on Windows and macOS play a file | Not started |
+
+## Where it stands (20 December 2026)
+
+- The engine side, the native player (`src-tauri/src/player.rs`) and the page side (`ui/player.js`) are built,
+  with unit tests. Intake uses them.
+- The installers do not bundle libmpv yet. Until they do, a built app shows the "video player could not start"
+  message and plays with the web view's player. Packaging comes before anything is released.
+- Page content drawn over the video box (menus, toasts) is hidden under the native picture until the still cover
+  and overlay window are wired. Intake draws nothing over a loaded video, which is why it goes first.
+- Nothing here has been run with libmpv inside the app yet: that needs the packaging step, then the launch tests.
