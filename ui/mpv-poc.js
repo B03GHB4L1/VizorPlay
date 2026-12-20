@@ -1,3 +1,11 @@
+import {
+  formatReport,
+  keyframeGap,
+  reportName,
+  seekTargets,
+  summarize,
+} from "./mpv-poc-report.js";
+
 const invoke = window.__TAURI__.core.invoke;
 
 const $ = (id) => document.getElementById(id);
@@ -16,6 +24,18 @@ const stressResult = $("stress-result");
 const grabMsEl = $("grab-ms");
 const framePreview = $("frame-preview");
 const logEl = $("log");
+const openMsEl = $("open-ms");
+const openStagesEl = $("open-stages");
+const leanOpen = $("lean-open");
+const btnFullTest = $("btn-full-test");
+const fullTestStatus = $("full-test-status");
+const btnSaveReport = $("btn-save-report");
+const btnCopyReport = $("btn-copy-report");
+const avsyncNowEl = $("avsync-now");
+const avsyncWorstEl = $("avsync-worst");
+const dropsEl = $("drops");
+const healthTimeEl = $("health-time");
+const btnHealthReset = $("btn-health-reset");
 
 const btnOpen = $("btn-open");
 const btnPlay = $("btn-play");
@@ -40,6 +60,13 @@ let duration = 0;
 let currentTime = 0;
 let dragging = false;
 let stressRunning = false;
+let fullTestRunning = false;
+let currentPath = "";
+let lastStatus = null;
+let wasOpening = false;
+let reportText = "";
+// Playback health since the last reset: worst A/V offset and dropped frames while playing.
+const health = { started: 0, playedMs: 0, lastTick: 0, worst: 0, dropBase: null, decBase: null };
 
 const log = (msg) => {
   const ts = new Date().toLocaleTimeString([], { hour12: false });
@@ -57,7 +84,7 @@ const fmtTime = (sec) => {
 };
 
 const setTransportEnabled = (on) => {
-  for (const el of [btnPlay, btnBack30, btnBack5, btnStepBack, btnStepFwd, btnFwd5, btnFwd30, btnStress, btnGrab, scrubber, speedSelect]) {
+  for (const el of [btnPlay, btnBack30, btnBack5, btnStepBack, btnStepFwd, btnFwd5, btnFwd30, btnStress, btnGrab, scrubber, speedSelect, btnFullTest, btnHealthReset]) {
     el.disabled = !on;
   }
 };
@@ -79,20 +106,64 @@ ro.observe(hole);
 window.addEventListener("resize", syncBounds);
 window.addEventListener("scroll", syncBounds, true);
 
-const showSeekMs = (ms) => {
+const showMs = (el, ms, fast, mid) => {
   if (ms == null) {
-    lastSeekEl.textContent = "—";
-    lastSeekEl.className = "big-ms";
+    el.textContent = "—";
+    el.className = "big-ms";
     return;
   }
-  lastSeekEl.textContent = `${Math.round(ms)} ms`;
-  lastSeekEl.className = "big-ms " + (ms <= 300 ? "fast" : ms <= 600 ? "mid" : "slow");
+  el.textContent = `${Math.round(ms)} ms`;
+  el.className = "big-ms " + (ms <= fast ? "fast" : ms <= mid ? "mid" : "slow");
+};
+const showSeekMs = (ms) => showMs(lastSeekEl, ms, 300, 600);
+
+const showOpenReport = (r) => {
+  if (!r || !Number.isFinite(r.first_frame_ms)) return;
+  showMs(openMsEl, r.first_frame_ms, 1000, 2000);
+  const part = (label, v) => `${label} ${Number.isFinite(v) ? Math.round(v) + " ms" : "—"}`;
+  openStagesEl.textContent = [
+    part("file read", r.file_loaded_ms),
+    part("video ready", r.video_ready_ms),
+    part("audio ready", r.audio_ready_ms),
+  ].join(" · ") + (r.lean ? " · lean" : "");
+  log(`Opened in ${Math.round(r.first_frame_ms)} ms (${openStagesEl.textContent})`);
+  for (const step of r.slow_steps || []) log(`  wait: ${step}`);
+};
+
+const resetHealth = () => {
+  Object.assign(health, { started: performance.now(), playedMs: 0, lastTick: 0, worst: 0, dropBase: null, decBase: null });
+  avsyncWorstEl.textContent = "—";
+};
+
+const updateHealth = (s) => {
+  const now = performance.now();
+  if (health.dropBase == null) {
+    health.dropBase = s.frame_drops;
+    health.decBase = s.decoder_drops;
+  }
+  const playing = !s.paused && !s.seeking && !s.opening;
+  if (playing && health.lastTick) health.playedMs += now - health.lastTick;
+  health.lastTick = playing ? now : 0;
+  if (playing && Number.isFinite(s.avsync)) health.worst = Math.max(health.worst, Math.abs(s.avsync));
+  avsyncNowEl.textContent = Number.isFinite(s.avsync) ? `${Math.round(s.avsync * 1000)} ms` : "—";
+  avsyncWorstEl.textContent = health.playedMs > 0 ? `${Math.round(health.worst * 1000)} ms` : "—";
+  dropsEl.textContent = `${s.frame_drops - health.dropBase} (decoder ${s.decoder_drops - health.decBase})`;
+  healthTimeEl.textContent = fmtTime(health.playedMs / 1000);
 };
 
 const pollStatus = async () => {
   if (!ready) return;
   try {
     const s = await invoke("mpv_status");
+    lastStatus = s;
+    if (s.opening) {
+      openMsEl.textContent = "Opening…";
+      openMsEl.className = "big-ms";
+    } else if (wasOpening) {
+      showOpenReport(await invoke("mpv_open_report"));
+    }
+    wasOpening = s.opening;
+    if (loaded) updateHealth(s);
     duration = s.duration || 0;
     currentTime = s.time_pos || 0;
     paused = s.paused;
@@ -138,11 +209,14 @@ btnOpen.addEventListener("click", async () => {
     if (!path) return;
     const name = path.split(/[\\/]/).pop() || path;
     fileLabel.textContent = name;
-    log(`Opening: ${path}`);
-    await invoke("mpv_load", { path });
+    log(`Opening: ${path}${leanOpen.checked ? " (lean)" : ""}`);
+    currentPath = path;
+    wasOpening = true;
+    await invoke("mpv_load", { path, lean: leanOpen.checked });
     loaded = true;
     emptyHint.hidden = true;
     setTransportEnabled(true);
+    resetHealth();
     syncBounds();
   } catch (e) {
     log(`Open error: ${e}`);
@@ -219,7 +293,7 @@ btnGrab.addEventListener("click", async () => {
 });
 
 btnStress.addEventListener("click", async () => {
-  if (!loaded || duration < 5 || stressRunning) return;
+  if (!loaded || duration < 5 || stressRunning || fullTestRunning) return;
   stressRunning = true;
   btnStress.disabled = true;
   const times = [];
@@ -257,6 +331,152 @@ btnStress.addEventListener("click", async () => {
   } finally {
     stressRunning = false;
     btnStress.disabled = false;
+  }
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Wait for the next timed seek to finish; null after the timeout. */
+const waitForSeek = async (before, timeoutMs = 8000) => {
+  const t0 = performance.now();
+  while (performance.now() - t0 < timeoutMs) {
+    const st = await invoke("mpv_status");
+    if (st.seek_count > before && st.last_seek_ms != null) return st;
+    await sleep(10);
+  }
+  return null;
+};
+
+const timedSeek = async (target, exact) => {
+  const before = (await invoke("mpv_status")).seek_count;
+  await invoke("mpv_seek", { seconds: target, exact });
+  const st = await waitForSeek(before);
+  return { target, ms: st ? st.last_seek_ms : null, landed: st ? st.time_pos : null };
+};
+
+/** Reopen the current file (paused) and wait for its first picture. */
+const reopen = async (lean) => {
+  wasOpening = true;
+  await invoke("mpv_load", { path: currentPath, lean, paused: true });
+  const t0 = performance.now();
+  while (performance.now() - t0 < 60000) {
+    await sleep(50);
+    const r = await invoke("mpv_open_report");
+    if (!r.opening) return r;
+  }
+  throw new Error("The file did not open within 60 s");
+};
+
+const runFullTest = async () => {
+  if (!loaded || fullTestRunning || stressRunning || !currentPath) return;
+  fullTestRunning = true;
+  btnFullTest.disabled = true;
+  btnStress.disabled = true;
+  const say = (msg) => {
+    fullTestStatus.textContent = msg;
+    log(`Full test: ${msg}`);
+  };
+  const data = {
+    when: new Date().toLocaleString(),
+    fileName: currentPath.split(/[\\/]/).pop() || currentPath,
+    system: navigator.userAgent,
+    errors: [],
+  };
+  try {
+    data.openFirst = await invoke("mpv_open_report");
+    // Reopen with the other setting first, so the file ends up open the way the user chose.
+    data.reopens = [];
+    for (const lean of [!leanOpen.checked, leanOpen.checked]) {
+      say(`reopening (lean ${lean ? "on" : "off"})…`);
+      data.reopens.push(await reopen(lean));
+    }
+    resetHealth();
+    await invoke("mpv_set_pause", { paused: true });
+    data.status = await invoke("mpv_status");
+    const dur = data.status.duration;
+    if (!(dur > 10)) throw new Error("The file is too short to test");
+    const targets = seekTargets(20, dur);
+
+    const kf = [];
+    for (const [i, t] of targets.entries()) {
+      say(`keyframe seek ${i + 1} / ${targets.length}`);
+      kf.push(await timedSeek(t, false));
+    }
+    data.keyframe = summarize(kf.map((r) => r.ms));
+    data.keyframeGap = keyframeGap(kf);
+
+    const ex = [];
+    for (const [i, t] of targets.entries()) {
+      say(`exact seek ${i + 1} / ${targets.length}`);
+      ex.push(await timedSeek(t, true));
+    }
+    data.exact = summarize(ex.map((r) => r.ms));
+
+    say("frame steps…");
+    await timedSeek(dur / 2, true);
+    const fwd = [];
+    for (let i = 0; i < 10; i++) fwd.push((await invoke("mpv_step_timed", { forward: true })).ms);
+    const back = [];
+    for (let i = 0; i < 10; i++) back.push((await invoke("mpv_step_timed", { forward: false })).ms);
+    data.stepForward = summarize(fwd, 100);
+    data.stepBack = summarize(back);
+
+    say("playing 30 s…");
+    await timedSeek(dur * 0.25, true);
+    const start = await invoke("mpv_status");
+    await invoke("mpv_set_pause", { paused: false });
+    const t0 = performance.now();
+    let worst = 0;
+    let st = start;
+    while (performance.now() - t0 < 30000) {
+      await sleep(250);
+      st = await invoke("mpv_status");
+      if (Number.isFinite(st.avsync)) worst = Math.max(worst, Math.abs(st.avsync));
+    }
+    await invoke("mpv_set_pause", { paused: true });
+    data.playback = {
+      wall: (performance.now() - t0) / 1000,
+      advanced: st.time_pos - start.time_pos,
+      worstAvsync: worst,
+      drops: st.frame_drops - start.frame_drops,
+      decoderDrops: st.decoder_drops - start.decoder_drops,
+    };
+    say("done. Save or copy the report.");
+  } catch (e) {
+    data.errors.push(String(e));
+    say(`stopped: ${e}`);
+  } finally {
+    reportText = formatReport(data);
+    log(reportText);
+    btnSaveReport.disabled = false;
+    btnCopyReport.disabled = false;
+    fullTestRunning = false;
+    btnFullTest.disabled = false;
+    btnStress.disabled = false;
+  }
+};
+
+btnFullTest.addEventListener("click", runFullTest);
+btnHealthReset.addEventListener("click", resetHealth);
+
+btnSaveReport.addEventListener("click", async () => {
+  if (!reportText) return;
+  try {
+    const path = await invoke("mpv_save_report", { name: reportName(new Date()), text: reportText });
+    fullTestStatus.textContent = `Saved to ${path}`;
+    log(`Report saved: ${path}`);
+  } catch (e) {
+    log(`Save error: ${e}`);
+  }
+});
+
+btnCopyReport.addEventListener("click", async () => {
+  if (!reportText) return;
+  try {
+    await navigator.clipboard.writeText(reportText);
+    fullTestStatus.textContent = "Report copied.";
+  } catch (e) {
+    log(`Copy error: ${e}. Use Save Report instead.`);
   }
 });
 

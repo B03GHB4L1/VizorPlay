@@ -595,6 +595,9 @@ pub fn run() {
             mpv_poc::mpv_status,
             mpv_poc::mpv_pick_file,
             mpv_poc::mpv_grab_frame,
+            mpv_poc::mpv_open_report,
+            mpv_poc::mpv_step_timed,
+            mpv_poc::mpv_save_report,
         ])
         .manage(mpv_poc::MpvState::new())
         .manage(BackendProcess(Mutex::new(None)))

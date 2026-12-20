@@ -190,6 +190,10 @@
       font-weight: 700;
       font-variant-numeric: tabular-nums;
     }
+    .note { font-size: 12px; color: var(--muted); line-height: 1.4; }
+    .card label.toggle { margin-left: 0; }
+    .btn-pair { display: flex; gap: 6px; }
+    .btn-pair button { flex: 1; }
     .big-ms.fast { color: var(--lime); }
     .big-ms.mid { color: var(--amber); }
     .big-ms.slow { color: var(--red); }
@@ -275,6 +279,38 @@
       </div>
 
       <aside class="sidebar">
+        <div class="card">
+          <h3>Open Speed</h3>
+          <div class="metric-row">
+            <span>Open → first picture</span>
+            <span id="open-ms" class="big-ms">—</span>
+          </div>
+          <div id="open-stages" class="note">Times each stage of opening a file.</div>
+          <label class="toggle note">
+            <input id="lean-open" type="checkbox" checked />
+            Lean open (skip subtitle and cover-art lookups)
+          </label>
+        </div>
+
+        <div class="card">
+          <h3>Full Test</h3>
+          <button id="btn-full-test" disabled>Run Full Test (about 2 min)</button>
+          <div id="full-test-status" class="note">Opens the file twice, then times 20 keyframe and 20 exact seeks, frame steps and 30 s of playback.</div>
+          <div class="btn-pair">
+            <button id="btn-save-report" disabled>Save Report</button>
+            <button id="btn-copy-report" disabled>Copy</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Playback Health</h3>
+          <div class="metric-row"><span>A/V offset now</span><span id="avsync-now">—</span></div>
+          <div class="metric-row"><span>Worst A/V offset</span><span id="avsync-worst">—</span></div>
+          <div class="metric-row"><span>Dropped frames</span><span id="drops">—</span></div>
+          <div class="metric-row"><span>Watched for</span><span id="health-time">—</span></div>
+          <button id="btn-health-reset" disabled>Reset</button>
+        </div>
+
         <div class="card">
           <h3>Live Seek Speed</h3>
           <div class="metric-row">

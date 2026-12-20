@@ -22,8 +22,45 @@ const MPV_FORMAT_DOUBLE: c_int = 5;
 
 const MPV_EVENT_NONE: c_int = 0;
 const MPV_EVENT_SHUTDOWN: c_int = 1;
+const MPV_EVENT_LOG_MESSAGE: c_int = 2;
+const MPV_EVENT_FILE_LOADED: c_int = 8;
+const MPV_EVENT_VIDEO_RECONFIG: c_int = 17;
+const MPV_EVENT_AUDIO_RECONFIG: c_int = 18;
 const MPV_EVENT_SEEK: c_int = 20;
 const MPV_EVENT_PLAYBACK_RESTART: c_int = 21;
+
+const UNUSED_SCRIPTS: [(&str, &str); 7] = [
+    ("ytdl", "no"),
+    ("load-stats-overlay", "no"),
+    ("load-console", "no"),
+    ("load-auto-profiles", "no"),
+    ("load-select", "no"),
+    ("load-commands", "no"),
+    ("load-positioning", "no"),
+];
+
+/// Per-file options for a lean open: no subtitle, external file or cover-art lookups.
+/// Match videos need none of them. The second value restores mpv's default.
+const LEAN_OPEN: [(&str, &str, &str); 4] = [
+    ("sid", "no", "auto"),
+    ("sub-auto", "no", "exact"),
+    ("audio-file-auto", "no", "no"),
+    ("cover-art-auto", "no", "exact"),
+];
+
+/// Log lines kept while a file opens, to find where the wait goes.
+const OPEN_LOG_LIMIT: usize = 4000;
+/// A pause between two log lines at least this long is reported as a slow step.
+const SLOW_STEP_MS: f64 = 100.0;
+
+#[repr(C)]
+#[allow(dead_code)] // mirrors the C struct; level fields unused
+struct MpvEventLogMessage {
+    prefix: *const c_char,
+    level: *const c_char,
+    text: *const c_char,
+    log_level: c_int,
+}
 
 #[repr(C)]
 struct MpvEvent {
@@ -45,6 +82,7 @@ type FnMpvSetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char, *
 type FnMpvWaitEvent = unsafe extern "C" fn(*mut c_void, c_double) -> *mut MpvEvent;
 type FnMpvFree = unsafe extern "C" fn(*mut c_void);
 type FnMpvErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
+type FnMpvRequestLogMessages = unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int;
 
 #[cfg(target_os = "macos")]
 #[repr(C)]
@@ -105,6 +143,7 @@ struct MpvApi {
     mpv_wait_event: FnMpvWaitEvent,
     mpv_free: FnMpvFree,
     mpv_error_string: FnMpvErrorString,
+    mpv_request_log_messages: FnMpvRequestLogMessages,
     #[cfg(target_os = "macos")]
     render_fns: VizorMpvRenderFns,
 }
@@ -143,6 +182,8 @@ impl MpvApi {
                         let mpv_wait_event: FnMpvWaitEvent = std::mem::transmute(get(b"mpv_wait_event\0")?);
                         let mpv_free: FnMpvFree = std::mem::transmute(get(b"mpv_free\0")?);
                         let mpv_error_string: FnMpvErrorString = std::mem::transmute(get(b"mpv_error_string\0")?);
+                        let mpv_request_log_messages: FnMpvRequestLogMessages =
+                            std::mem::transmute(get(b"mpv_request_log_messages\0")?);
                         #[cfg(target_os = "macos")]
                         let render_fns = VizorMpvRenderFns {
                             create: get(b"mpv_render_context_create\0")?,
@@ -164,6 +205,7 @@ impl MpvApi {
                             mpv_wait_event,
                             mpv_free,
                             mpv_error_string,
+                            mpv_request_log_messages,
                             #[cfg(target_os = "macos")]
                             render_fns,
                         }
@@ -387,10 +429,140 @@ mod win_host {
     }
 }
 
+/// How long opening the last file took, stage by stage, counted from `loadfile`.
+#[derive(Clone, Default, Serialize)]
+pub struct OpenReport {
+    path: String,
+    lean: bool,
+    opening: bool,
+    file_loaded_ms: Option<f64>,
+    video_ready_ms: Option<f64>,
+    audio_ready_ms: Option<f64>,
+    first_frame_ms: Option<f64>,
+    /// The longest pauses in mpv's log while opening, longest first.
+    slow_steps: Vec<String>,
+    log_lines: usize,
+    option_errors: Vec<String>,
+}
+
+/// Seek and open timing, filled in by the event thread. Opening a file is not a seek.
 struct SeekTiming {
     started: Option<Instant>,
     last_ms: Option<f64>,
     seek_count: u64,
+    open_started: Option<Instant>,
+    open: OpenReport,
+    open_log: Vec<(f64, String)>,
+}
+
+impl SeekTiming {
+    fn new() -> Self {
+        Self {
+            started: None,
+            last_ms: None,
+            seek_count: 0,
+            open_started: None,
+            open: OpenReport::default(),
+            open_log: Vec::new(),
+        }
+    }
+
+    fn open_elapsed_ms(&self) -> Option<f64> {
+        self.open_started.map(|t| t.elapsed().as_secs_f64() * 1000.0)
+    }
+}
+
+/// The longest pauses between consecutive log lines, longest first: where opening waited.
+/// Each entry names the line before the pause and the line that ended it.
+pub(crate) fn slow_steps(log: &[(f64, String)], min_gap_ms: f64, limit: usize) -> Vec<String> {
+    let mut gaps: Vec<(f64, String)> = log
+        .windows(2)
+        .filter_map(|w| {
+            let gap = w[1].0 - w[0].0;
+            (gap >= min_gap_ms).then(|| {
+                (
+                    gap,
+                    format!("{gap:.0} ms at {:.0} ms, after \"{}\" until \"{}\"", w[0].0, w[0].1, w[1].1),
+                )
+            })
+        })
+        .collect();
+    gaps.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    gaps.into_iter().take(limit).map(|(_, s)| s).collect()
+}
+
+unsafe fn c_text(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(ptr).to_string_lossy().trim_end().to_string()
+    }
+}
+
+/// Drain mpv's events: time seeks to the picture they show, and time each stage of opening.
+fn spawn_event_thread(api: Arc<MpvApi>, ctx: *mut c_void, timing: Arc<Mutex<SeekTiming>>) {
+    let ctx = ctx as usize;
+    thread::spawn(move || loop {
+        let ev_ptr = unsafe { (api.mpv_wait_event)(ctx as *mut c_void, 0.1) };
+        if ev_ptr.is_null() {
+            break;
+        }
+        let (event_id, data) = unsafe { ((*ev_ptr).event_id, (*ev_ptr).data) };
+        if event_id == MPV_EVENT_SHUTDOWN {
+            break;
+        }
+        if event_id == MPV_EVENT_NONE || event_id == MPV_EVENT_SEEK {
+            continue;
+        }
+        let Ok(mut t) = timing.lock() else { continue };
+        let open_ms = t.open_elapsed_ms();
+        match event_id {
+            MPV_EVENT_LOG_MESSAGE => {
+                if let (Some(ms), false) = (open_ms, data.is_null()) {
+                    if t.open_log.len() < OPEN_LOG_LIMIT {
+                        let msg = unsafe { &*(data as *const MpvEventLogMessage) };
+                        let line = unsafe { format!("[{}] {}", c_text(msg.prefix), c_text(msg.text)) };
+                        t.open_log.push((ms, line));
+                    }
+                }
+            }
+            MPV_EVENT_FILE_LOADED => {
+                if let Some(ms) = open_ms {
+                    t.open.file_loaded_ms = Some(ms);
+                    t.open_log.push((ms, "(file loaded)".to_string()));
+                }
+            }
+            MPV_EVENT_VIDEO_RECONFIG => {
+                if let (Some(ms), None) = (open_ms, t.open.video_ready_ms) {
+                    t.open.video_ready_ms = Some(ms);
+                    t.open_log.push((ms, "(video ready)".to_string()));
+                }
+            }
+            MPV_EVENT_AUDIO_RECONFIG => {
+                if let (Some(ms), None) = (open_ms, t.open.audio_ready_ms) {
+                    t.open.audio_ready_ms = Some(ms);
+                    t.open_log.push((ms, "(audio ready)".to_string()));
+                }
+            }
+            MPV_EVENT_PLAYBACK_RESTART => {
+                if let Some(ms) = open_ms {
+                    // The first picture of a newly opened file. Not a seek.
+                    t.open_log.push((ms, "(first picture shown)".to_string()));
+                    t.open.first_frame_ms = Some(ms);
+                    t.open.opening = false;
+                    t.open.log_lines = t.open_log.len();
+                    t.open.slow_steps = slow_steps(&t.open_log, SLOW_STEP_MS, 8);
+                    t.open_started = None;
+                    let off = CString::new("no").unwrap();
+                    unsafe { (api.mpv_request_log_messages)(ctx as *mut c_void, off.as_ptr()) };
+                } else if let Some(started) = t.started.take() {
+                    t.last_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+                    t.seek_count += 1;
+                }
+            }
+            _ => {}
+        }
+    });
 }
 
 struct MpvInstance {
@@ -609,6 +781,14 @@ pub struct MpvStatus {
     hwdec: String,
     last_seek_ms: Option<f64>,
     seek_count: u64,
+    opening: bool,
+    avsync: Option<f64>,
+    frame_drops: i64,
+    decoder_drops: i64,
+    file_format: String,
+    pixel_format: String,
+    fps: f64,
+    file_size: i64,
 }
 
 #[derive(Serialize)]
@@ -640,11 +820,7 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
             return Err("mpv_create returned null".to_string());
         }
 
-        let timing = Arc::new(Mutex::new(SeekTiming {
-            started: None,
-            last_ms: None,
-            seek_count: 0,
-        }));
+        let timing = Arc::new(Mutex::new(SeekTiming::new()));
 
         let mut inst = MpvInstance {
             app: window.app_handle().clone(),
@@ -677,6 +853,12 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
             }
         }
 
+        // Built-in mpv scripts VizorPlay never uses. Older libmpv builds lack some of these
+        // options, so a failure here is not fatal.
+        for (k, v) in UNUSED_SCRIPTS {
+            let _ = inst.set_opt_str(k, v);
+        }
+
         let rc = unsafe { (api.mpv_initialize)(ctx) };
         if rc < 0 {
             unsafe { (api.mpv_terminate_destroy)(ctx) };
@@ -690,29 +872,7 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
         }
         inst.ns_view = ns_view;
 
-        let ev_api = api.clone();
-        let ev_ctx = ctx as usize;
-        let ev_timing = timing.clone();
-        thread::spawn(move || loop {
-            let ev_ptr = unsafe { (ev_api.mpv_wait_event)(ev_ctx as *mut c_void, 0.1) };
-            if ev_ptr.is_null() {
-                break;
-            }
-            let event_id = unsafe { (*ev_ptr).event_id };
-            match event_id {
-                MPV_EVENT_SHUTDOWN => break,
-                MPV_EVENT_PLAYBACK_RESTART => {
-                    if let Ok(mut t) = ev_timing.lock() {
-                        if let Some(started) = t.started.take() {
-                            t.last_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
-                            t.seek_count += 1;
-                        }
-                    }
-                }
-                MPV_EVENT_NONE | MPV_EVENT_SEEK => {}
-                _ => {}
-            }
-        });
+        spawn_event_thread(api.clone(), ctx, timing.clone());
 
         *guard = Some(inst);
         return Ok(loaded_dll);
@@ -729,11 +889,7 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
             return Err("mpv_create returned null".to_string());
         }
 
-        let timing = Arc::new(Mutex::new(SeekTiming {
-            started: None,
-            last_ms: None,
-            seek_count: 0,
-        }));
+        let timing = Arc::new(Mutex::new(SeekTiming::new()));
 
         let inst = MpvInstance {
             app: window.app_handle().clone(),
@@ -784,6 +940,12 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
             }
         }
 
+        // Built-in mpv scripts VizorPlay never uses. Older libmpv builds lack some of these
+        // options, so a failure here is not fatal.
+        for (k, v) in UNUSED_SCRIPTS {
+            let _ = inst.set_opt_str(k, v);
+        }
+
         let rc = unsafe { (api.mpv_initialize)(ctx) };
         if rc < 0 {
             unsafe { (api.mpv_terminate_destroy)(ctx) };
@@ -791,30 +953,7 @@ pub fn mpv_init(window: WebviewWindow, state: tauri::State<'_, MpvState>) -> Res
             return Err(format!("mpv_initialize failed: {}", api.err_text(rc)));
         }
 
-        // Drain mpv's event queue and capture exact seek completion timestamps.
-        let ev_api = api.clone();
-        let ev_ctx = ctx as usize;
-        let ev_timing = timing.clone();
-        thread::spawn(move || loop {
-            let ev_ptr = unsafe { (ev_api.mpv_wait_event)(ev_ctx as *mut c_void, 0.1) };
-            if ev_ptr.is_null() {
-                break;
-            }
-            let event_id = unsafe { (*ev_ptr).event_id };
-            match event_id {
-                MPV_EVENT_SHUTDOWN => break,
-                MPV_EVENT_PLAYBACK_RESTART => {
-                    if let Ok(mut t) = ev_timing.lock() {
-                        if let Some(started) = t.started.take() {
-                            t.last_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
-                            t.seek_count += 1;
-                        }
-                    }
-                }
-                MPV_EVENT_NONE | MPV_EVENT_SEEK => {}
-                _ => {}
-            }
-        });
+        spawn_event_thread(api.clone(), ctx, timing.clone());
 
         *guard = Some(inst);
         Ok(loaded_dll)
@@ -879,16 +1018,113 @@ pub fn mpv_set_overlay_visible(visible: bool, state: tauri::State<'_, MpvState>)
 }
 
 #[tauri::command]
-pub fn mpv_load(path: String, state: tauri::State<'_, MpvState>) -> Result<(), String> {
+pub fn mpv_load(
+    path: String,
+    lean: bool,
+    paused: Option<bool>,
+    state: tauri::State<'_, MpvState>,
+) -> Result<(), String> {
     let guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
     let inst = guard.as_ref().ok_or_else(|| "mpv is not initialised".to_string())?;
-    if let Ok(mut t) = inst.timing.lock() {
-        t.started = Some(Instant::now());
-        t.last_ms = None;
+    let mut option_errors = Vec::new();
+    for (key, lean_value, default_value) in LEAN_OPEN {
+        if let Err(e) = inst.set_prop_str(key, if lean { lean_value } else { default_value }) {
+            option_errors.push(e);
+        }
     }
-    inst.command(&["loadfile", &path, "replace"])?;
-    let _ = inst.set_prop_str("pause", "no");
-    Ok(())
+    let _ = inst.set_prop_str("pause", if paused.unwrap_or(false) { "yes" } else { "no" });
+    if let Ok(mut t) = inst.timing.lock() {
+        // Opening is timed on its own; it is not counted as a seek.
+        t.started = None;
+        t.last_ms = None;
+        t.open_log.clear();
+        t.open = OpenReport {
+            path: path.clone(),
+            lean,
+            opening: true,
+            option_errors,
+            ..OpenReport::default()
+        };
+        t.open_started = Some(Instant::now());
+    }
+    let level = CString::new("v").unwrap();
+    unsafe { (inst.api.mpv_request_log_messages)(inst.ctx, level.as_ptr()) };
+    inst.command(&["loadfile", &path, "replace"])
+}
+
+/// Stage-by-stage timing of the last file opened.
+#[tauri::command]
+pub fn mpv_open_report(state: tauri::State<'_, MpvState>) -> Result<OpenReport, String> {
+    let guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
+    let inst = guard.as_ref().ok_or_else(|| "mpv is not initialised".to_string())?;
+    let t = inst.timing.lock().map_err(|_| "timing lock poisoned".to_string())?;
+    let mut report = t.open.clone();
+    if report.opening {
+        report.log_lines = t.open_log.len();
+        report.slow_steps = slow_steps(&t.open_log, SLOW_STEP_MS, 8);
+    }
+    Ok(report)
+}
+
+#[derive(Serialize)]
+pub struct StepTiming {
+    /// Time until the new frame's position is reported, or None after 3 s.
+    ms: Option<f64>,
+    from: f64,
+    to: f64,
+}
+
+/// Step one frame and time it. The caller pauses first.
+#[tauri::command]
+pub fn mpv_step_timed(forward: bool, state: tauri::State<'_, MpvState>) -> Result<StepTiming, String> {
+    let guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
+    let inst = guard.as_ref().ok_or_else(|| "mpv is not initialised".to_string())?;
+    let from = inst.get_double("time-pos").unwrap_or(-1.0);
+    let started = Instant::now();
+    inst.command(&[if forward { "frame-step" } else { "frame-back-step" }])?;
+    while started.elapsed().as_secs_f64() < 3.0 {
+        thread::sleep(std::time::Duration::from_millis(2));
+        let to = inst.get_double("time-pos").unwrap_or(from);
+        if (to - from).abs() > 1e-6 && !inst.get_flag("seeking") {
+            return Ok(StepTiming {
+                ms: Some(started.elapsed().as_secs_f64() * 1000.0),
+                from,
+                to,
+            });
+        }
+    }
+    Ok(StepTiming { ms: None, from, to: inst.get_double("time-pos").unwrap_or(from) })
+}
+
+/// A report file name: letters, digits, dot, dash and underscore only, ending in .txt.
+pub(crate) fn valid_report_name(name: &str) -> bool {
+    name.len() <= 80
+        && name.ends_with(".txt")
+        && !name.starts_with('.')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// Save the test report to the Downloads folder and return its path.
+#[tauri::command]
+pub fn mpv_save_report(app: tauri::AppHandle, name: String, text: String) -> Result<String, String> {
+    if !valid_report_name(&name) {
+        return Err("Invalid report name".to_string());
+    }
+    if text.len() > 2_000_000 {
+        return Err("Report is too large".to_string());
+    }
+    let dir = app
+        .path()
+        .download_dir()
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let target = dir.join(&name);
+    let tmp = dir.join(format!(".{name}.part"));
+    std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("Could not write report: {e}"))?;
+    std::fs::rename(&tmp, &target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Could not save report: {e}")
+    })?;
+    Ok(target.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -942,13 +1178,21 @@ pub fn mpv_status(state: tauri::State<'_, MpvState>) -> Result<MpvStatus, String
             hwdec: String::new(),
             last_seek_ms: None,
             seek_count: 0,
+            opening: false,
+            avsync: None,
+            frame_drops: 0,
+            decoder_drops: 0,
+            file_format: String::new(),
+            pixel_format: String::new(),
+            fps: 0.0,
+            file_size: 0,
         });
     };
-    let (last_seek_ms, seek_count) = inst
+    let (last_seek_ms, seek_count, opening) = inst
         .timing
         .lock()
-        .map(|t| (t.last_ms, t.seek_count))
-        .unwrap_or((None, 0));
+        .map(|t| (t.last_ms, t.seek_count, t.open.opening))
+        .unwrap_or((None, 0, false));
     Ok(MpvStatus {
         ready: true,
         dll: inst.loaded_dll.clone(),
@@ -964,7 +1208,48 @@ pub fn mpv_status(state: tauri::State<'_, MpvState>) -> Result<MpvStatus, String
         hwdec: inst.get_string("hwdec-current"),
         last_seek_ms,
         seek_count,
+        opening,
+        avsync: inst.get_double("avsync"),
+        frame_drops: inst.get_i64("frame-drop-count").unwrap_or(0),
+        decoder_drops: inst.get_i64("decoder-frame-drop-count").unwrap_or(0),
+        file_format: inst.get_string("file-format"),
+        pixel_format: inst.get_string("video-params/pixelformat"),
+        fps: inst.get_double("container-fps").unwrap_or(0.0),
+        file_size: inst.get_i64("file-size").unwrap_or(0),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_steps_lists_longest_pauses_first() {
+        let log = vec![
+            (0.0, "a".to_string()),
+            (20.0, "b".to_string()),
+            (420.0, "c".to_string()),
+            (560.0, "d".to_string()),
+            (3400.0, "(first picture shown)".to_string()),
+        ];
+        let steps = slow_steps(&log, 100.0, 8);
+        assert_eq!(steps.len(), 3);
+        assert!(steps[0].starts_with("2840 ms at 560 ms, after \"d\""), "{}", steps[0]);
+        assert!(steps[1].starts_with("400 ms at 20 ms"), "{}", steps[1]);
+        assert!(steps[2].starts_with("140 ms"), "{}", steps[2]);
+        assert_eq!(slow_steps(&log, 100.0, 1).len(), 1);
+        assert!(slow_steps(&log[..2], 100.0, 8).is_empty());
+    }
+
+    #[test]
+    fn report_names_cannot_leave_the_downloads_folder() {
+        assert!(valid_report_name("VizorPlay-mpv-test-20261220-141500.txt"));
+        assert!(!valid_report_name("../escape.txt"));
+        assert!(!valid_report_name("sub/dir.txt"));
+        assert!(!valid_report_name(".hidden.txt"));
+        assert!(!valid_report_name("report.sh"));
+        assert!(!valid_report_name(&format!("{}.txt", "a".repeat(80))));
+    }
 }
 
 #[tauri::command]

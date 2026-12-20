@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+const { seekTargets, percentile, summarize, verdict, keyframeGap, formatReport, reportName, openLine } = await import(
+  "../ui/mpv-poc-report.js"
+);
+
+test("seek positions are the same on every run and stay inside the file", () => {
+  const a = seekTargets(20, 7200);
+  assert.deepEqual(a, seekTargets(20, 7200));
+  assert.equal(a.length, 20);
+  for (const t of a) assert.ok(t >= 0.03 * 7200 && t <= 0.97 * 7200, String(t));
+  assert.ok(new Set(a.map(Math.round)).size > 15, "positions are spread out");
+});
+
+test("timeouts count against the result, not as fast seeks", () => {
+  const s = summarize([240, null, 120, 500, 80]);
+  assert.equal(s.count, 5);
+  assert.equal(s.done, 4);
+  assert.equal(s.first, 240);
+  assert.equal(s.min, 80);
+  assert.equal(s.max, 500);
+  assert.equal(s.median, 120);
+  assert.equal(s.underTarget, 3);
+  assert.equal(percentile([], 50), null);
+  assert.match(verdict(s), /FAIL: 1 exact seeks did not finish/);
+});
+
+test("the verdict separates a fast typical seek from a slow worst case", () => {
+  assert.match(verdict(summarize([200, 220, 250, 260])), /^PASS/);
+  assert.match(verdict(summarize([200, 220, 250, 900])), /^PARTLY/);
+  assert.match(verdict(summarize([400, 420, 450, 460])), /^FAIL/);
+  assert.match(verdict(summarize([])), /^NO RESULT/);
+});
+
+test("keyframe spacing is estimated from where keyframe seeks land", () => {
+  const g = keyframeGap([
+    { target: 105, landed: 100 },
+    { target: 212, landed: 210 },
+    { target: 318, landed: 310 },
+    { target: 400, landed: null },
+  ]);
+  assert.equal(g.max, 8);
+  assert.ok(Math.abs(g.avg - 10) < 1e-9);
+  assert.equal(keyframeGap([]), null);
+});
+
+test("opening and seeking appear separately in the report", () => {
+  const open = {
+    lean: true,
+    file_loaded_ms: 120,
+    video_ready_ms: 300,
+    audio_ready_ms: 310,
+    first_frame_ms: 3488,
+    slow_steps: ['2900 ms at 310 ms, after "[cplayer] x" until "(first picture shown)"'],
+    option_errors: [],
+  };
+  const text = formatReport({
+    when: "today",
+    fileName: "match.mkv",
+    status: { file_format: "mkv", duration: 7327, file_size: 6 * 1024 ** 3, video_codec: "h264", width: 1280, height: 536, hwdec: "videotoolbox", fps: 24 },
+    openFirst: open,
+    reopens: [{ ...open, lean: false, first_frame_ms: 400 }],
+    keyframe: summarize([50, 60, 70]),
+    exact: summarize([243, 250, 445]),
+    keyframeGap: { avg: 4, max: 3.9 },
+    stepForward: summarize([20, 30], 100),
+    stepBack: summarize([150, 200]),
+    playback: { wall: 30, advanced: 29.9, worstAvsync: 0.012, drops: 0, decoderDrops: 0 },
+    errors: [],
+  });
+  assert.match(text, /First open this session\s+3488 ms/);
+  assert.match(text, /Reopen, lean off\s+400 ms/);
+  assert.match(text, /First open this session\s+3488 ms.*\n    Longest waits:\n      2900 ms/);
+  assert.match(text, /Exact\s+median 250 ms/);
+  assert.match(text, /First exact seek after opening: 243 ms/);
+  assert.match(text, /hardware \(videotoolbox\)/);
+  assert.match(text, /6\.00 GB/);
+  assert.match(text, /worst A\/V offset 12 ms/);
+  assert.match(text, /Result:\s+PASS/);
+  assert.match(openLine("x", null), /not measured/);
+});
+
+test("report names are safe file names", () => {
+  const name = reportName(new Date(2026, 11, 20, 14, 5, 9));
+  assert.equal(name, "VizorPlay-mpv-test-20261220-140509.txt");
+  assert.match(name, /^[A-Za-z0-9._-]+\.txt$/);
+});

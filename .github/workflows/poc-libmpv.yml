@@ -11,8 +11,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  worst-case-videos:
+    name: Make worst-case test videos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reuse videos from an earlier run
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: worst-case-videos
+          key: worst-case-videos-${{ hashFiles('tests/make_worst_case_videos.sh') }}
+
+      - name: Make 96-minute worst-case videos
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          bash tests/make_worst_case_videos.sh worst-case-videos 96
+
+      - name: Upload worst-case videos
+        uses: actions/upload-artifact@v4
+        with:
+          name: worst-case-videos
+          path: worst-case-videos/
+          compression-level: 0
+          retention-days: 14
+
+  bench-report-tests:
+    name: Benchmark report tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Report helpers and harness
+        run: |
+          node --test tests/mpv_poc_report.test.mjs
+          python3 -m unittest tests/test_mpv_bench.py -v
+
   windows-poc:
     name: Windows libmpv PoC
+    needs: worst-case-videos
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -81,8 +123,29 @@ jobs:
           path: dist-poc/
           retention-days: 14
 
+      - name: Download worst-case videos
+        uses: actions/download-artifact@v4
+        with:
+          name: worst-case-videos
+          path: worst-case-videos
+
+      - name: Time libmpv on worst-case videos
+        shell: bash
+        run: |
+          python tests/mpv_bench.py "$PWD/dist-poc/libmpv-2.dll" bench-results worst-case-videos/*
+          node tests/mpv_bench_report.mjs bench-results "Windows x64" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpv-bench-windows
+          path: bench-results/
+          retention-days: 14
+
   macos-poc:
     name: macOS ${{ matrix.label }} libmpv PoC
+    needs: worst-case-videos
     strategy:
       fail-fast: false
       matrix:
@@ -121,6 +184,19 @@ jobs:
           VIZORPLAY_MPV_POC: "1"
         run: |
           cargo build --release --features tauri/custom-protocol
+
+      - name: Download worst-case videos
+        uses: actions/download-artifact@v4
+        with:
+          name: worst-case-videos
+          path: worst-case-videos
+
+      - name: Unit tests for the PoC bridge
+        if: matrix.arch == 'arm64'
+        working-directory: src-tauri
+        env:
+          VIZORPLAY_MPV_POC: "1"
+        run: cargo test --release --features tauri/custom-protocol --lib mpv_poc
 
       - name: Bundle self-contained .app with libmpv.2.dylib
         run: |
@@ -376,6 +452,10 @@ jobs:
           rm -f /tmp/test_grab /tmp/test_grab.m /tmp/test_bars.y4m /tmp/grab_out.jpg /tmp/mpv_shot.png
           [ "$rc" -eq 0 ] || exit "$rc"
 
+          # Time libmpv (the copy inside the bundle) on the worst-case videos.
+          python3 tests/mpv_bench.py "$APP/Contents/Frameworks/libmpv.2.dylib" bench-results worst-case-videos/*
+          node tests/mpv_bench_report.mjs bench-results "macOS ${{ matrix.label }}" >> "$GITHUB_STEP_SUMMARY"
+
           APP_MB=$(du -sm "$APP" | awk '{print $1}')
           FW_MB=$(du -sm "$APP/Contents/Frameworks" | awk '{print $1}')
           ZIP_NAME="VizorPlay-libmpv-PoC-macos-${{ matrix.arch }}.zip"
@@ -390,7 +470,9 @@ jobs:
           2. Because this test build is unsigned, run in Terminal once:
              xattr -cr ~/Downloads/VizorPlay-libmpv-PoC.app
           3. Double-click VizorPlay-libmpv-PoC.app.
-          4. Test your 6 GB MKV, TS, and HEVC files + 20-Jump Stress Test + Grab Frame + Annotate Overlay.
+          4. Open a match video and click "Run Full Test", then "Save Report" (it goes to Downloads).
+             Repeat with each file from the worst-case-videos download and your own 6 GB MKV.
+          5. For the one-hour A/V check, play a file at 1x and read the Playback Health card.
 
           Measured sizes (Homebrew kitchen-sink mpv; trimmed LGPL build will be smaller):
           - Total .app:        ${APP_MB} MB
@@ -404,4 +486,12 @@ jobs:
         with:
           name: VizorPlay-libmpv-PoC-macos-${{ matrix.arch }}
           path: dist-poc-mac/
+          retention-days: 14
+
+      - name: Upload benchmark reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpv-bench-macos-${{ matrix.arch }}
+          path: bench-results/
           retention-days: 14
