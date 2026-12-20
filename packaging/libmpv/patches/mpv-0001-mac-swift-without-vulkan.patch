@@ -1,0 +1,20 @@
+mpv 0.42.0: video/out/mac/view.swift always uses MetalLayer, but metal_layer.swift (and the
+MacCommon class it needs, which has no Vulkan code) was only compiled together with Vulkan, so a
+macOS build with cocoa and Swift but no Vulkan fails. Compile both Swift files whenever cocoa and
+Swift are on; the Vulkan context still needs Vulkan.
+
+--- a/meson.build	2026-12-20 21:21:33.620153900 +0100
++++ b/meson.build	2026-12-20 21:21:34.314164500 +0100
+@@ -1688,9 +1688,11 @@
+                            'video/out/cocoa_cb_common.swift',
+                            'video/out/mac/gl_layer.swift')
+ endif
+-if features['cocoa'] and features['vulkan'] and features['swift']
++if features['cocoa'] and features['swift']
+     swift_sources += files('video/out/mac_common.swift',
+                            'video/out/mac/metal_layer.swift')
++endif
++if features['cocoa'] and features['vulkan'] and features['swift']
+     sources += files('video/out/vulkan/context_mac.m')
+ endif
+ 

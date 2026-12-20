@@ -1,0 +1,109 @@
+# Moving playback to libmpv
+
+The libmpv proof of concept (branch `poc/libmpv`) met its goals on Windows and on Apple Silicon and Intel Macs.
+This document is the plan for putting it in the app, and the checklist that has to be complete before it ships.
+
+## Decisions already made
+
+- **Windows and macOS play with libmpv. Linux keeps the web view's `<video>`**: it never had the buffering and
+  converting problems the other two had.
+- **Decoding.** Windows and Intel Macs decode in hardware (`auto-safe`, `videotoolbox`). Apple Silicon decodes in
+  software and switches to VideoToolbox only if frames drop during playback. Speed comes first everywhere.
+- **Licence.** Only the LGPL builds from `packaging/libmpv` ship (FFmpeg without GPL parts, mpv with
+  `-Dgpl=false`). CI fails if a build is not LGPL. libmpv stays a separate, replaceable library, and its licence
+  text, sources and our patch go with the app.
+- **No release** until the user asks for one, together with the other unreleased features.
+
+## How it fits together
+
+### Native side (`src-tauri/src/player/`)
+
+- One mpv instance per window, created when a screen first asks for it and destroyed when that screen goes away.
+  The PoC engine (`mpv_poc.rs`) moves here, minus the test-only commands.
+- **Where the picture goes.** The PoC showed that on Windows a video window behind a transparent WebView2 does not
+  render, so the video is a native child window **above** the page:
+  - Windows: a child HWND (`vo=gpu`, `wid`).
+  - macOS: an NSView with mpv's OpenGL render API (`vo=libmpv`).
+- **HTML above the video.** Anything the page must draw over the picture goes in a transparent overlay window
+  owned by the main window, as the PoC's Annotate overlay did. Screens that only need a menu, toast or dialog to
+  appear over the video now and then use the **still cover** instead: the player grabs the current frame, shows it
+  as an image in the page where the video was, and hides the native window until the overlap ends.
+- **Events.** Time, duration, pause, speed, seeking, end of file and errors are observed in mpv and sent to the
+  page as one event stream per instance, at least once per displayed frame while playing, so timing checks such as
+  "stop at the clip's end" stay as tight as they are with `<video>`.
+- **Back step** uses the PoC's order: a near exact seek, then 1.5 and 2.5 frames back from a keyframe, and mpv's
+  `frame-back-step` only as the last resort.
+
+### Page side (`ui/player/`)
+
+- `createPlayer(videoElement)` returns an object with the parts of the `<video>` interface the screens use:
+  `src`, `currentTime`, `duration`, `paused`, `ended`, `play()`, `pause()`, `playbackRate`,
+  `defaultPlaybackRate`, `muted`, `volume`, `readyState`, `videoWidth`, `videoHeight`, `load()`,
+  `removeAttribute("src")`, `addEventListener` for the standard media events, and `requestVideoFrameCallback`.
+  On Linux, or if libmpv cannot be loaded, it returns the element itself, so each screen changes in one place.
+- The element stays in the page as the placeholder whose position and size the native window follows (resize,
+  scroll, layout changes, full screen).
+- **Pixels.** `grabFrame()` returns the current frame as an `ImageBitmap` from mpv's `screenshot-raw`. Code that
+  draws the video into a canvas calls it instead of `drawImage(video)`.
+- **If libmpv is missing or fails to load**, the screen says so and plays with `<video>`. It never falls back
+  silently.
+
+## Order of work
+
+1. Engine and page component, with unit tests, behind the platform adapter.
+2. Intake (main screen): nothing is drawn over the video except the placeholder before a video is chosen.
+3. Code screen.
+4. Filters screen.
+5. Annotate: overlay window for drawings, `grabFrame` for pixel reads, two-clip cuts.
+6. Packaging: libmpv and its notices in the Windows installer and the Mac app, launch tests on both.
+7. The stall guard, codec check and conversion stay for Linux and for the `<video>` fallback only.
+
+## Parity checklist
+
+Each item is checked against today's `<video>` player on the same files. "Done" means verified on Windows and on a
+Mac, not just written.
+
+| Screen | Behaviour today | Status |
+|---|---|---|
+| Intake | Open a match video; preview shows its first frame; duration shown | Not started |
+| Intake | Play/pause button and keyboard shortcut | Not started |
+| Intake | Scrub bar seeks; time shown while scrubbing | Not started |
+| Intake | Step back/forward by one frame, by the measured frame length | Not started |
+| Intake | Step by a number of seconds | Not started |
+| Intake | Playback speed menu, kept across files | Not started |
+| Intake | Mute button | Not started |
+| Intake | Set a period's kickoff to the current time | Not started |
+| Intake | Loading progress over the frame while a file opens | Not started |
+| Intake | Placeholder pitch drawing when there is no video | Not started |
+| Intake | Clearing the video when the project changes | Not started |
+| Intake | Frame-exact time from frame callbacks | Not started |
+| Code | Load the project's video; swap source keeping time and play state | Not started |
+| Code | Event times taken from the current position | Not started |
+| Code | Scrub, seek by seconds, play/pause | Not started |
+| Code | Jump to an event's start or end; nudge an edge | Not started |
+| Code | Clock and period shown for the current time | Not started |
+| Code | Frame length measured from frame callbacks | Not started |
+| Code | Live recording played while it records (stays on `<video>` with MediaSource) | Not started |
+| Code | A saved live recording plays like any other file | Not started |
+| Filters | Show a clip: seek to its start, play to its end and stop | Not started |
+| Filters | Playhead follows playback | Not started |
+| Filters | Trim a clip's edges to the current time, with and without seeking | Not started |
+| Filters | Step through a clip; change clips while playing | Not started |
+| Filters | Converted fallback file when a source cannot be played | Not started |
+| Annotate | Sequence playback across clips, cutting at the right frame | Not started |
+| Annotate | Preloaded next clip, so a cut does not stall | Not started |
+| Annotate | Drawings shown over the playing video | Not started |
+| Annotate | Pitch colours from the frame | Not started |
+| Annotate | Player cut-outs from the frame | Not started |
+| Annotate | Tracker reading frames | Not started |
+| Annotate | Magnifier and spotlight drawn from the frame | Not started |
+| Annotate | Still frame and frame capture for export | Not started |
+| Annotate | Mute carried over between clips | Not started |
+| All | Menus, toasts and dialogs over the video stay visible | Not started |
+| All | Video follows window resize, scroll, layout changes and full screen | Not started |
+| All | Keyboard shortcuts work while the video has the pointer | Not started |
+| All | Clear message and `<video>` fallback when libmpv cannot load | Not started |
+| All | Linux unchanged | Not started |
+| Packaging | libmpv, its DLLs and licence notices in the Windows installer | Not started |
+| Packaging | libmpv and licence notices in the Mac app (Apple Silicon and Intel) | Not started |
+| Packaging | Packaged-app launch tests on Windows and macOS play a file | Not started |

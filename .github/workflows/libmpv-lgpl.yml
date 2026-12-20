@@ -1,0 +1,117 @@
+name: LGPL libmpv
+
+# Builds the app's libmpv from the pinned sources in packaging/libmpv/sources.txt, checks that
+# it is LGPL (check_lgpl.py), and uploads it for the jobs that package the app. A build is
+# cached until anything in packaging/libmpv changes; the licence check runs every time.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    name: LGPL libmpv for macOS ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+            label: Apple Silicon
+          - runner: macos-15-intel
+            arch: x64
+            label: Intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reuse an earlier build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: libmpv-out
+          key: libmpv-lgpl-macos-${{ matrix.arch }}-${{ hashFiles('packaging/libmpv/**') }}
+
+      - name: Build libmpv
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          # meson and ninja from pip: Homebrew has no Intel bottles and building its Python clashes
+          # with the runner's own. Homebrew only supplies nasm and pkgconf.
+          brew install nasm pkgconf
+          python3 -m venv "$RUNNER_TEMP/buildtools"
+          "$RUNNER_TEMP/buildtools/bin/pip" install --quiet meson==1.12.1 ninja
+          export PATH="$RUNNER_TEMP/buildtools/bin:$PATH"
+          meson --version
+          bash packaging/libmpv/build.sh libmpv-out
+
+      - name: Check the licence and report the size
+        run: |
+          python3 packaging/libmpv/check_lgpl.py libmpv-out/libmpv.2.dylib
+          {
+            echo "### LGPL libmpv, macOS ${{ matrix.label }}"
+            echo '```'
+            cat libmpv-out/libmpv-build.txt
+            ls -l libmpv-out
+            echo "Total: $(du -sk libmpv-out | awk '{printf "%.1f MB", $1/1024}')"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-lgpl-macos-${{ matrix.arch }}
+          path: libmpv-out/
+          retention-days: 14
+
+  windows:
+    name: LGPL libmpv for Windows x64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reuse an earlier build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: libmpv-out
+          key: libmpv-lgpl-windows-x64-${{ hashFiles('packaging/libmpv/**') }}
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-spirv-cross
+            make
+            diffutils
+
+      - name: Build libmpv
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash packaging/libmpv/build.sh libmpv-out
+
+      - name: Check the licence and report the size
+        run: |
+          python3 packaging/libmpv/check_lgpl.py libmpv-out/libmpv-2.dll
+          {
+            echo "### LGPL libmpv, Windows x64"
+            echo '```'
+            cat libmpv-out/libmpv-build.txt
+            ls -l libmpv-out
+            echo "Total: $(du -sk libmpv-out | awk '{printf "%.1f MB", $1/1024}')"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-lgpl-windows-x64
+          path: libmpv-out/
+          retention-days: 14
