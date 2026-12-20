@@ -450,6 +450,8 @@ struct SeekTiming {
     started: Option<Instant>,
     last_ms: Option<f64>,
     seek_count: u64,
+    /// Every playback restart, timed or not (back steps are seeks and restart too).
+    restarts: u64,
     open_started: Option<Instant>,
     open: OpenReport,
     open_log: Vec<(f64, String)>,
@@ -461,6 +463,7 @@ impl SeekTiming {
             started: None,
             last_ms: None,
             seek_count: 0,
+            restarts: 0,
             open_started: None,
             open: OpenReport::default(),
             open_log: Vec::new(),
@@ -545,6 +548,7 @@ fn spawn_event_thread(api: Arc<MpvApi>, ctx: *mut c_void, timing: Arc<Mutex<Seek
                 }
             }
             MPV_EVENT_PLAYBACK_RESTART => {
+                t.restarts += 1;
                 if let Some(ms) = open_ms {
                     // The first picture of a newly opened file. Not a seek.
                     t.open_log.push((ms, "(first picture shown)".to_string()));
@@ -1085,6 +1089,8 @@ fn with_inst<T>(state: &tauri::State<'_, MpvState>, f: impl FnOnce(&MpvInstance)
 
 /// Step one frame and time it. The caller pauses first. Runs off the main thread and holds the
 /// mpv lock only briefly while polling, so drawing and other commands are not held up.
+/// A back step is a seek, so it also waits for that seek's playback restart; otherwise the late
+/// restart event would be taken as the end of the caller's next timed seek.
 /// `framedrop: Some(false)` turns off hr-seek frame dropping for this step only.
 #[tauri::command(async)]
 pub fn mpv_step_timed(
@@ -1093,21 +1099,29 @@ pub fn mpv_step_timed(
     state: tauri::State<'_, MpvState>,
 ) -> Result<StepTiming, String> {
     let no_drop = framedrop == Some(false);
-    let (from, started) = with_inst(&state, |inst| {
+    let restarts = |inst: &MpvInstance| inst.timing.lock().map(|t| t.restarts).unwrap_or(0);
+    let (from, restarts_before, started) = with_inst(&state, |inst| {
         if no_drop {
             let _ = inst.set_prop_str("hr-seek-framedrop", "no");
         }
         let from = inst.get_double("time-pos").unwrap_or(-1.0);
+        let before = restarts(inst);
         let started = Instant::now();
-        inst.command(&[if forward { "frame-step" } else { "frame-back-step" }]).map(|_| (from, started))
+        inst.command(&[if forward { "frame-step" } else { "frame-back-step" }])
+            .map(|_| (from, before, started))
     })??;
     let mut result = StepTiming { ms: None, from, to: from };
     while started.elapsed().as_secs_f64() < 3.0 {
         thread::sleep(std::time::Duration::from_millis(2));
-        let (to, seeking) =
-            with_inst(&state, |inst| (inst.get_double("time-pos").unwrap_or(from), inst.get_flag("seeking")))?;
+        let (to, seeking, restarted) = with_inst(&state, |inst| {
+            (
+                inst.get_double("time-pos").unwrap_or(from),
+                inst.get_flag("seeking"),
+                restarts(inst) > restarts_before,
+            )
+        })?;
         result.to = to;
-        if (to - from).abs() > 1e-6 && !seeking {
+        if (to - from).abs() > 1e-6 && !seeking && (forward || restarted) {
             result.ms = Some(started.elapsed().as_secs_f64() * 1000.0);
             break;
         }
