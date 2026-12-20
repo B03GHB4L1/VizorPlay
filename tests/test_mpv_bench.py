@@ -25,6 +25,23 @@ class DemuxerOffsetTest(unittest.TestCase):
         self.assertIn('"mpegts" => "3"', rust)
 
 
+class BackStepTest(unittest.TestCase):
+    def test_aims_between_the_previous_frame_and_the_one_before(self):
+        t = mpv_bench.back_step_target(100.0, 50.0)
+        self.assertTrue(99.96 < t < 99.98, t)
+        self.assertEqual(mpv_bench.back_step_target(0.01, 25.0), 0.0)
+        self.assertAlmostEqual(mpv_bench.back_step_target(10.0, 0.0), 9.94)
+
+    def test_same_rule_as_the_app(self):
+        rust = (ROOT / "src-tauri" / "src" / "mpv_poc.rs").read_text(encoding="utf-8")
+        self.assertIn("(pos - 1.5 / fps).max(0.0)", rust)
+        self.assertIn("(6.0 / fps).max(0.25)", rust)
+
+    def test_retry_starts_six_frames_or_a_quarter_second_early(self):
+        self.assertAlmostEqual(mpv_bench.back_step_retry_offset(50.0), 0.25)
+        self.assertAlmostEqual(mpv_bench.back_step_retry_offset(12.0), 0.5)
+
+
 class SlowStepsTest(unittest.TestCase):
     def test_longest_pauses_first(self):
         log = [(0.0, "a"), (20.0, "b"), (420.0, "c"), (560.0, "d"), (3400.0, "(first picture shown)")]

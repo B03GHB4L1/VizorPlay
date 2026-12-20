@@ -32,6 +32,18 @@ EV_SEEK = 20
 EV_PLAYBACK_RESTART = 21
 
 
+def back_step_target(pos: float, fps: float) -> float:
+    """Same as the app: an exact seek 1.5 frames back lands on the previous frame."""
+    fps = fps if fps and fps > 1.0 else 25.0
+    return max(0.0, pos - 1.5 / fps)
+
+
+def back_step_retry_offset(fps: float) -> float:
+    """Same as the app: how far back the demuxer starts when a back step did not move."""
+    fps = fps if fps and fps > 1.0 else 25.0
+    return max(0.25, 6.0 / fps)
+
+
 def demuxer_offset_for(file_format: str) -> str:
     """Same rule as the app (mpv_poc.rs): MPEG-TS has no index, so demuxer seeks start 3 s early."""
     return "3" if file_format == "mpegts" else "0"
@@ -232,17 +244,47 @@ class Mpv:
         ms = (time.perf_counter() - t0) * 1000.0 if ok else None
         return {"target": target, "ms": ms, "landed": self.double("time-pos")}
 
-    def step(self, forward: bool) -> float | None:
+    def step(self, forward: bool, mpv_back_step: bool = False) -> float | None:
+        """Step one frame and return the time it took. Back steps do what the app does
+        (mpv_poc.rs back_step): an exact seek 1.5 frames back, redone from further back if it
+        did not move. mpv_back_step uses mpv's own frame-back-step instead."""
         before = self.double("time-pos") or 0.0
         t0 = time.perf_counter()
-        self.command("frame-step" if forward else "frame-back-step")
+        if forward or mpv_back_step:
+            self.command("frame-step" if forward else "frame-back-step")
+            return (time.perf_counter() - t0) * 1000.0 if self.wait_moved(t0, before) else None
+        fps = self.double("container-fps") or self.double("estimated-vf-fps") or 25.0
+        target = f"{back_step_target(before, fps):.6f}"
+        self.command("seek", target, "absolute+exact")
+        if not self.wait_restart(SEEK_TIMEOUT_S, after_seek=True):
+            return None
+        if abs((self.double("time-pos") or before) - before) < 1e-6:
+            # Stepping back from a keyframe: see back_step_retry_offset.
+            old = self.double("hr-seek-demuxer-offset") or 0.0
+            self.set("hr-seek-demuxer-offset", f"{max(old, back_step_retry_offset(fps)):.3f}")
+            self.command("seek", target, "absolute+exact")
+            ok = self.wait_restart(SEEK_TIMEOUT_S, after_seek=True)
+            self.set("hr-seek-demuxer-offset", f"{old:.3f}")
+            if not ok:
+                return None
+        if abs((self.double("time-pos") or before) - before) < 1e-6:
+            # The previous frame is further back than 1.5 frames (a timestamp gap): let mpv's
+            # frame-back-step find it, as the app does.
+            self.command("frame-back-step")
+            if not self.wait_restart(SEEK_TIMEOUT_S, after_seek=True):
+                return None
+            if abs((self.double("time-pos") or before) - before) < 1e-6:
+                return None
+        return (time.perf_counter() - t0) * 1000.0
+
+    def wait_moved(self, t0: float, before: float) -> bool:
         while time.perf_counter() - t0 < 5.0:
             self.drain()
             now = self.double("time-pos")
             if now is not None and abs(now - before) > 1e-6 and not self.flag("seeking"):
-                return (time.perf_counter() - t0) * 1000.0
+                return True
             time.sleep(0.002)
-        return None
+        return False
 
     def status(self, lib_path: str) -> dict:
         return {
@@ -269,22 +311,17 @@ class Mpv:
         self.lib.mpv_terminate_destroy(self.ctx)
 
 
-# Ways to step back one frame. "reverse" plays backward, where mpv decodes a keyframe range
-# once and hands the frames out in reverse, so frame-step moves one frame back.
+# Ways to step back one frame: "standard" is the app's (an exact seek 1.5 frames back, with the
+# app's MPEG-TS demuxer offset); "frame-back-step" is mpv's own command, kept for comparison.
 BACK_STEP_VARIANTS = {
     "standard": {},
-    "software": {"hwdec": "no"},
-    "no-framedrop": {"hr-seek-framedrop": "no"},
-    "reverse": {"hwdec": "no", "cache": "yes", "demuxer-max-back-bytes": "512MiB"},
-    # "standard" is the app's setting: MPEG-TS starts demuxer seeks 3 s early, others do not.
-    # This forces the 3 s offset on every container, to show what it would cost them.
-    "demuxer-offset": {"hr-seek-demuxer-offset": "3"},
+    "frame-back-step": {},
 }
 
 
 def back_step_variant(lib_path: str, video: str, name: str, steps: int = 12) -> dict:
     """Time `steps` one-frame back steps from the middle of the file and check each lands one
-    frame earlier. The first reverse step includes switching direction, so it is kept apart."""
+    frame earlier."""
     mpv = Mpv(lib_path, BACK_STEP_VARIANTS[name])
     out: dict = {"ms": [], "frames": [], "error": None}
     try:
@@ -292,15 +329,9 @@ def back_step_variant(lib_path: str, video: str, name: str, steps: int = 12) -> 
         fps = mpv.double("container-fps") or 25.0
         mid = (mpv.double("duration") or 0.0) / 2
         mpv.seek(mid, exact=True)
-        if name == "reverse":
-            mpv.drain()
-            t0 = time.perf_counter()
-            mpv.set("play-direction", "backward")
-            ok = mpv.wait_restart(SEEK_TIMEOUT_S)
-            out["switch_ms"] = (time.perf_counter() - t0) * 1000.0 if ok else None
         for _ in range(steps):
             before = mpv.double("time-pos")
-            ms = mpv.step(forward=(name == "reverse"))
+            ms = mpv.step(forward=False, mpv_back_step=(name == "frame-back-step"))
             after = mpv.double("time-pos")
             out["ms"].append(ms)
             out["frames"].append(round((before - after) * fps, 2) if before is not None and after is not None else None)

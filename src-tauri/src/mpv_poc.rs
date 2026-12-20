@@ -60,6 +60,28 @@ fn demuxer_offset_for(file_format: &str) -> &'static str {
     }
 }
 
+/// Where a one-frame back step seeks to: an exact seek shows the first frame at or after its
+/// target, so aiming 1.5 frames back lands on the previous frame. mpv's own frame-back-step is a
+/// "very exact" seek, which starts the demuxer 0.5 s earlier still: on files with a keyframe every
+/// second or two that often means decoding the whole previous group of pictures too. On a 4K HEVC
+/// file it took 815-976 ms a step against 52-91 ms for this, and 740 ms against 25 ms on a
+/// 1080p MKV with 10 s between keyframes, every step one frame back either way.
+fn back_step_target(pos: f64, fps: f64) -> f64 {
+    let fps = if fps.is_finite() && fps > 1.0 { fps } else { 25.0 };
+    (pos - 1.5 / fps).max(0.0)
+}
+
+/// How far back the demuxer starts when a back step did not move. That happens stepping back
+/// from a keyframe in files with open groups of pictures (common in HEVC): the frames shown
+/// just before the keyframe are decoded after it and need the group before, and a demuxer that
+/// seeks straight to the keyframe cannot show them. 6 frames covers the reordering; it is used
+/// only for that retry, because starting early on every step would decode a whole extra group
+/// whenever the target falls just after a keyframe (80 ms became 386 ms a step on 4K HEVC).
+fn back_step_retry_offset(fps: f64) -> f64 {
+    let fps = if fps.is_finite() && fps > 1.0 { fps } else { 25.0 };
+    (6.0 / fps).max(0.25)
+}
+
 /// Log lines kept while a file opens, to find where the wait goes.
 const OPEN_LOG_LIMIT: usize = 4000;
 /// A pause between two log lines at least this long is reported as a slow step.
@@ -467,6 +489,10 @@ struct SeekTiming {
     seek_count: u64,
     /// Every playback restart, timed or not (back steps are seeks and restart too).
     restarts: u64,
+    /// Seeks mpv has reported as begun, and the restart count when the latest began, so a
+    /// restart can be matched to the seek that came before it.
+    seeks_begun: u64,
+    restarts_at_seek: u64,
     open_started: Option<Instant>,
     open: OpenReport,
     open_log: Vec<(f64, String)>,
@@ -480,6 +506,8 @@ impl SeekTiming {
             last_ms: None,
             seek_count: 0,
             restarts: 0,
+            seeks_begun: 0,
+            restarts_at_seek: 0,
             open_started: None,
             open: OpenReport::default(),
             open_log: Vec::new(),
@@ -537,6 +565,8 @@ fn spawn_event_thread(api: Arc<MpvApi>, ctx: *mut c_void, timing: Arc<Mutex<Seek
         let open_ms = t.open_elapsed_ms();
         match event_id {
             MPV_EVENT_SEEK => {
+                t.seeks_begun += 1;
+                t.restarts_at_seek = t.restarts;
                 if t.started.is_some() {
                     t.seek_began = true;
                 }
@@ -1124,11 +1154,87 @@ fn with_inst<T>(state: &tauri::State<'_, MpvState>, f: impl FnOnce(&MpvInstance)
     Ok(f(inst))
 }
 
+fn frame_rate(inst: &MpvInstance) -> f64 {
+    inst.get_double("container-fps")
+        .filter(|f| *f > 1.0)
+        .or_else(|| inst.get_double("estimated-vf-fps"))
+        .unwrap_or(25.0)
+}
+
+/// Exact seek to `target` and wait for it; see seek_and_wait.
+fn exact_seek_and_wait(state: &tauri::State<'_, MpvState>, target: f64, offset: Option<f64>) -> Result<f64, String> {
+    seek_and_wait(state, &["seek", &format!("{target:.6}"), "absolute+exact"], offset)
+}
+
+/// Run a seeking command and wait (up to 3 s, the mpv lock released while waiting) for that
+/// seek's playback restart. `offset` sets hr-seek-demuxer-offset first. Returns where it landed.
+fn seek_and_wait(state: &tauri::State<'_, MpvState>, args: &[&str], offset: Option<f64>) -> Result<f64, String> {
+    let begun_before = with_inst(state, |inst| {
+        if let Some(o) = offset {
+            let _ = inst.set_prop_str("hr-seek-demuxer-offset", &format!("{o:.3}"));
+        }
+        let begun = inst.timing.lock().map(|t| t.seeks_begun).unwrap_or(0);
+        inst.command(args).map(|_| begun)
+    })??;
+    let started = Instant::now();
+    while started.elapsed().as_secs_f64() < 3.0 {
+        thread::sleep(std::time::Duration::from_millis(2));
+        let (pos, done) = with_inst(state, |inst| {
+            let done = inst
+                .timing
+                .lock()
+                .map(|t| t.seeks_begun > begun_before && t.restarts > t.restarts_at_seek)
+                .unwrap_or(false);
+            (inst.get_double("time-pos"), done && !inst.get_flag("seeking"))
+        })?;
+        if done {
+            return pos.ok_or_else(|| "no position after the seek".to_string());
+        }
+    }
+    Err("the seek did not finish within 3 s".to_string())
+}
+
+/// Step back one frame and leave playback paused. mpv's frame-back-step is a "very exact" seek
+/// that starts the demuxer 0.5 s early, which often means decoding the whole previous group of
+/// pictures as well (815-976 ms a step on 4K HEVC, 740 ms on an MKV with 10 s between
+/// keyframes). This is an exact seek aimed 1.5 frames back (back_step_target): 52-91 ms and
+/// 25 ms on those files. Only when it did not move is it redone with the demuxer starting
+/// further back (back_step_retry_offset: stepping back from a keyframe with open groups of
+/// pictures), and if that did not move either, mpv's frame-back-step does it: the frames before
+/// are further back than 1.5 frames, as at a gap in the timestamps where two recordings join.
+fn back_step(state: &tauri::State<'_, MpvState>) -> Result<(), String> {
+    let (from, fps, old_offset) = with_inst(state, |inst| {
+        let _ = inst.set_prop_str("pause", "yes");
+        (
+            inst.get_double("time-pos"),
+            frame_rate(inst),
+            inst.get_double("hr-seek-demuxer-offset").unwrap_or(0.0),
+        )
+    })?;
+    let from = from.ok_or_else(|| "no position to step back from".to_string())?;
+    let target = back_step_target(from, fps);
+    if (exact_seek_and_wait(state, target, None)? - from).abs() > 1e-6 {
+        return Ok(());
+    }
+    let retry = exact_seek_and_wait(state, target, Some(old_offset.max(back_step_retry_offset(fps))));
+    with_inst(state, |inst| {
+        let _ = inst.set_prop_str("hr-seek-demuxer-offset", &format!("{old_offset:.3}"));
+    })?;
+    if (retry? - from).abs() > 1e-6 {
+        return Ok(());
+    }
+    if (seek_and_wait(state, &["frame-back-step"], None)? - from).abs() > 1e-6 {
+        Ok(())
+    } else {
+        Err("the back step did not move".to_string())
+    }
+}
+
 /// Step one frame and time it. The caller pauses first. Runs off the main thread and holds the
-/// mpv lock only briefly while polling, so drawing and other commands are not held up.
-/// A back step is a seek, so it also waits for that seek's playback restart; otherwise the late
-/// restart event would be taken as the end of the caller's next timed seek.
-/// `framedrop: Some(false)` turns off hr-seek frame dropping for this step only.
+/// mpv lock only briefly while polling, so drawing and other commands are not held up. A back
+/// step waits for its own seek's playback restart, so no late restart is left to end the
+/// caller's next timed seek. `framedrop: Some(false)` turns off hr-seek frame dropping for this
+/// step only.
 #[tauri::command(async)]
 pub fn mpv_step_timed(
     forward: bool,
@@ -1136,31 +1242,31 @@ pub fn mpv_step_timed(
     state: tauri::State<'_, MpvState>,
 ) -> Result<StepTiming, String> {
     let no_drop = framedrop == Some(false);
-    let restarts = |inst: &MpvInstance| inst.timing.lock().map(|t| t.restarts).unwrap_or(0);
-    let (from, restarts_before, started) = with_inst(&state, |inst| {
+    let from = with_inst(&state, |inst| {
         if no_drop {
             let _ = inst.set_prop_str("hr-seek-framedrop", "no");
         }
-        let from = inst.get_double("time-pos").unwrap_or(-1.0);
-        let before = restarts(inst);
-        let started = Instant::now();
-        inst.command(&[if forward { "frame-step" } else { "frame-back-step" }])
-            .map(|_| (from, before, started))
-    })??;
+        inst.get_double("time-pos").unwrap_or(-1.0)
+    })?;
+    let started = Instant::now();
     let mut result = StepTiming { ms: None, from, to: from };
-    while started.elapsed().as_secs_f64() < 3.0 {
-        thread::sleep(std::time::Duration::from_millis(2));
-        let (to, seeking, restarted) = with_inst(&state, |inst| {
-            (
-                inst.get_double("time-pos").unwrap_or(from),
-                inst.get_flag("seeking"),
-                restarts(inst) > restarts_before,
-            )
-        })?;
-        result.to = to;
-        if (to - from).abs() > 1e-6 && !seeking && (forward || restarted) {
+    if forward {
+        with_inst(&state, |inst| inst.command(&["frame-step"]))??;
+        while started.elapsed().as_secs_f64() < 3.0 {
+            thread::sleep(std::time::Duration::from_millis(2));
+            let (to, seeking) =
+                with_inst(&state, |inst| (inst.get_double("time-pos").unwrap_or(from), inst.get_flag("seeking")))?;
+            result.to = to;
+            if (to - from).abs() > 1e-6 && !seeking {
+                result.ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+                break;
+            }
+        }
+    } else {
+        let stepped = back_step(&state);
+        result.to = with_inst(&state, |inst| inst.get_double("time-pos").unwrap_or(from))?;
+        if stepped.is_ok() {
             result.ms = Some(started.elapsed().as_secs_f64() * 1000.0);
-            break;
         }
     }
     if no_drop {
@@ -1216,9 +1322,11 @@ pub fn mpv_seek(seconds: f64, exact: bool, state: tauri::State<'_, MpvState>) ->
 
 #[tauri::command(async)]
 pub fn mpv_step(forward: bool, state: tauri::State<'_, MpvState>) -> Result<(), String> {
-    let guard = state.0.lock().map_err(|_| "mpv lock poisoned".to_string())?;
-    let inst = guard.as_ref().ok_or_else(|| "mpv is not initialised".to_string())?;
-    inst.command(&[if forward { "frame-step" } else { "frame-back-step" }])
+    if forward {
+        with_inst(&state, |inst| inst.command(&["frame-step"]))?
+    } else {
+        back_step(&state)
+    }
 }
 
 #[tauri::command(async)]
@@ -1304,6 +1412,25 @@ pub fn mpv_status(state: tauri::State<'_, MpvState>) -> Result<MpvStatus, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_back_step_aims_between_the_previous_frame_and_the_one_before() {
+        // At 50 fps frames are 20 ms apart: from 100.00 s the previous frame is 99.98 s and the
+        // one before 99.96 s. The target must fall between them.
+        let t = back_step_target(100.0, 50.0);
+        assert!(t > 99.96 && t < 99.98, "{t}");
+        assert!((back_step_target(100.0, 25.0) - 99.94).abs() < 1e-9);
+        assert_eq!(back_step_target(0.01, 25.0), 0.0);
+        assert!((back_step_target(10.0, f64::NAN) - 9.94).abs() < 1e-9, "unknown fps falls back to 25");
+    }
+
+    #[test]
+    fn a_back_step_that_did_not_move_retries_six_frames_or_a_quarter_second_early() {
+        assert!((back_step_retry_offset(50.0) - 0.25).abs() < 1e-9);
+        assert!((back_step_retry_offset(24.0) - 0.25).abs() < 1e-9);
+        assert!((back_step_retry_offset(12.0) - 0.5).abs() < 1e-9);
+        assert!((back_step_retry_offset(0.0) - 0.25).abs() < 1e-9);
+    }
 
     #[test]
     fn only_mpeg_ts_seeks_the_demuxer_early() {

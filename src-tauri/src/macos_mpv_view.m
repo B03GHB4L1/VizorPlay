@@ -59,6 +59,15 @@ static void *gl_get_proc_address(void *ctx, const char *name) {
 @public
     // Set by mpv's update callback (any thread), cleared when the frame is drawn.
     _Atomic int needsRender;
+    // A frame grab handed to the display thread: GRAB_IDLE, _ASKED (by the grab), _TAKEN (by a
+    // draw, which then does it) or _DONE. Core Animation uses the GL context on its display thread
+    // outside our draw callback too, so GL work from another thread at the same time can corrupt
+    // the frame (a CI grab came out solid white). The grab therefore runs inside a draw.
+    _Atomic int grabState;
+    dispatch_semaphore_t grabDone;
+    unsigned char *grabRGBA;
+    int grabW, grabH;
+    BOOL grabOK;
 }
 @property (nonatomic, assign) void *mpvHandle;
 @property (nonatomic, assign) void *renderCtx;
@@ -75,12 +84,16 @@ static void on_mpv_render_update(void *ctx) {
     atomic_store(&layer->needsRender, 1);
 }
 
+enum { GRAB_IDLE = 0, GRAB_ASKED = 1, GRAB_TAKEN = 2, GRAB_DONE = 3 };
+
 @implementation VizorMpvLayer
 
 - (instancetype)init {
     self = [super init];
     if (self) {
         atomic_store(&needsRender, 1);
+        atomic_store(&grabState, GRAB_IDLE);
+        grabDone = dispatch_semaphore_create(0);
         self.asynchronous = YES;
         self.needsDisplayOnBoundsChange = YES;
         self.opaque = YES;
@@ -94,7 +107,7 @@ static void on_mpv_render_update(void *ctx) {
                forLayerTime:(CFTimeInterval)t
                 displayTime:(const CVTimeStamp *)ts {
     (void)ctx; (void)pf; (void)t; (void)ts;
-    return atomic_load(&needsRender) != 0;
+    return atomic_load(&needsRender) != 0 || atomic_load(&grabState) == GRAB_ASKED;
 }
 
 - (void)setNeedsDisplay {
@@ -184,6 +197,12 @@ static void on_mpv_render_update(void *ctx) {
             };
             self.fns.render(self.renderCtx, params);
         }
+        int asked = GRAB_ASKED;
+        if (atomic_compare_exchange_strong(&grabState, &asked, GRAB_TAKEN)) {
+            grabOK = [self renderOffscreenRGBA:grabRGBA width:grabW height:grabH];
+            atomic_store(&grabState, GRAB_DONE);
+            dispatch_semaphore_signal(grabDone);
+        }
     } else {
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -192,24 +211,9 @@ static void on_mpv_render_update(void *ctx) {
     CGLUnlockContext(ctx);
 }
 
-- (BOOL)grabFrameToJpegPath:(NSString *)path width:(int)reqW height:(int)reqH {
-    if (!self.renderCtx || !self.fns.render || !self.savedGlCtx) {
-        return NO;
-    }
-    int w = reqW > 0 ? reqW : (int)(self.bounds.size.width * self.contentsScale);
-    int h = reqH > 0 ? reqH : (int)(self.bounds.size.height * self.contentsScale);
-    if (w <= 0 || h <= 0) return NO;
-    if (w > 1920) { h = (int)((double)h * 1920.0 / (double)w); w = 1920; }
-    if (h > 1080) { w = (int)((double)w * 1080.0 / (double)h); h = 1080; }
-
-    size_t rgbaCount = (size_t)w * (size_t)h * 4;
-    size_t rgbCount = (size_t)w * (size_t)h * 3;
-    unsigned char *rgba = (unsigned char *)malloc(rgbaCount);
-    if (!rgba) return NO;
-
-    CGLLockContext(self.savedGlCtx);
-    CGLSetCurrentContext(self.savedGlCtx);
-
+/// Render the current frame into an offscreen RGBA buffer. The caller holds the context lock and
+/// has made it current; framebuffer and viewport bindings are restored afterwards.
+- (BOOL)renderOffscreenRGBA:(unsigned char *)rgba width:(int)w height:(int)h {
     GLint prevReadFbo = 0, prevDrawFbo = 0;
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
@@ -284,7 +288,53 @@ static void on_mpv_render_update(void *ctx) {
     glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
     glDeleteTextures(1, &tex);
     glDeleteFramebuffers(1, &fbo);
-    CGLUnlockContext(self.savedGlCtx);
+    return ok;
+}
+
+- (BOOL)grabFrameToJpegPath:(NSString *)path width:(int)reqW height:(int)reqH {
+    if (!self.renderCtx || !self.fns.render || !self.savedGlCtx) {
+        return NO;
+    }
+    int w = reqW > 0 ? reqW : (int)(self.bounds.size.width * self.contentsScale);
+    int h = reqH > 0 ? reqH : (int)(self.bounds.size.height * self.contentsScale);
+    if (w <= 0 || h <= 0) return NO;
+    if (w > 1920) { h = (int)((double)h * 1920.0 / (double)w); w = 1920; }
+    if (h > 1080) { w = (int)((double)w * 1080.0 / (double)h); h = 1080; }
+
+    size_t rgbaCount = (size_t)w * (size_t)h * 4;
+    size_t rgbCount = (size_t)w * (size_t)h * 3;
+    unsigned char *rgba = (unsigned char *)malloc(rgbaCount);
+    if (!rgba) return NO;
+
+    // Hand the grab to the display thread, which owns the context while it draws. With no draw
+    // coming (a hidden window, or headless CI where Core Animation never draws), take it back
+    // and do it here: nothing else is using the context then.
+    grabRGBA = rgba;
+    grabW = w;
+    grabH = h;
+    grabOK = NO;
+    while (dispatch_semaphore_wait(grabDone, DISPATCH_TIME_NOW) == 0) {}
+    atomic_store(&grabState, GRAB_ASKED);
+    [self setNeedsDisplay];
+    BOOL ok = NO;
+    if (dispatch_semaphore_wait(grabDone, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC)) == 0) {
+        ok = grabOK;
+    } else {
+        int asked = GRAB_ASKED;
+        if (atomic_compare_exchange_strong(&grabState, &asked, GRAB_IDLE)) {
+            CGLLockContext(self.savedGlCtx);
+            CGLSetCurrentContext(self.savedGlCtx);
+            ok = [self renderOffscreenRGBA:rgba width:w height:h];
+            CGLUnlockContext(self.savedGlCtx);
+        } else if (dispatch_semaphore_wait(grabDone, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0) {
+            ok = grabOK; // a draw took it just as we gave up waiting
+        } else {
+            // The draw that took it is stuck; leave the buffer to it rather than free it under it.
+            atomic_store(&grabState, GRAB_IDLE);
+            return NO;
+        }
+    }
+    atomic_store(&grabState, GRAB_IDLE);
 
     if (!ok) {
         free(rgba);
