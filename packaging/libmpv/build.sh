@@ -162,13 +162,16 @@ else
   LIB=libmpv-2.dll
   cp "$SRC/mpv/build/$LIB" "$OUT/$LIB"
   strip --strip-unneeded "$OUT/$LIB"
-  # Copy the DLLs it still needs from MSYS2 (never anything from Windows itself).
-  ldd "$OUT/$LIB" | awk '{print $3}' | grep -i "^$MINGW_PREFIX/bin/" | while read -r dll; do
-    cp "$dll" "$OUT/"
-  done
-  for dll in "$OUT"/*.dll; do
-    ldd "$dll" | awk '{print $3}' | grep -i "^$MINGW_PREFIX/bin/" | while read -r dep; do
-      [ -f "$OUT/$(basename "$dep")" ] || cp "$dep" "$OUT/"
+  # Copy the DLLs it still needs from MSYS2 (never anything from Windows itself), then theirs,
+  # until nothing new turns up. A DLL with no MSYS2 dependencies is not an error.
+  msys_deps() { ldd "$1" | awk '{print $3}' | { grep -i "^$MINGW_PREFIX/bin/" || true; }; }
+  added=1
+  while [ "$added" = 1 ]; do
+    added=0
+    for dll in "$OUT"/*.dll; do
+      for dep in $(msys_deps "$dll"); do
+        if [ ! -f "$OUT/$(basename "$dep")" ]; then cp "$dep" "$OUT/"; added=1; fi
+      done
     done
   done
 fi
@@ -177,7 +180,9 @@ fi
   echo "libmpv for $OS $ARCH${MACOSX_DEPLOYMENT_TARGET:+, minimum macOS $MACOSX_DEPLOYMENT_TARGET}"
   grep -vE '^\s*(#|$)' "$HERE/sources.txt" | awk '{print "  " $1 " " $3 " (" $4 ")"}'
   for patch in "$HERE"/patches/*.patch; do echo "  patch: $(basename "$patch")"; done
-  [ "$OS" = windows ] && echo "  shaderc, SPIRV-Cross and the MinGW runtime from MSYS2: $(ls "$OUT" | grep -v "^$LIB$" | grep -i '\.dll$' | tr '\n' ' ')"
+  if [ "$OS" = windows ]; then
+    echo "  DLLs from MSYS2 (shaderc, SPIRV-Cross, MinGW runtime): $(cd "$OUT" && ls -- *.dll | grep -vx "$LIB" | tr '\n' ' ')"
+  fi
 } > "$OUT/libmpv-build.txt"
 cp "$SRC/ffmpeg/COPYING.LGPLv2.1" "$OUT/LICENSE-LGPL-2.1.txt"
 mkdir -p "$OUT/patches" && cp "$HERE"/patches/*.patch "$OUT/patches/"
