@@ -58,7 +58,7 @@ STATIC=(--prefix="$PREFIX" --libdir=lib --buildtype=release -Ddefault_library=st
 
 meson_build() { # name, then meson options
   local name="$1"; shift
-  "$HERE/fetch.sh" "$name" "$SRC/$name"
+  bash "$HERE/fetch.sh" "$name" "$SRC/$name"
   meson setup "$SRC/$name/build" "$SRC/$name" "$@"
   meson install -C "$SRC/$name/build" --quiet
 }
@@ -92,7 +92,7 @@ meson_build libplacebo "${STATIC[@]}" \
 
 # FFmpeg: LGPL 2.1+. Autodetection is off so nothing from the build machine slips in; what
 # playback needs is switched on by name (threads, zlib, the system's hardware decoders).
-"$HERE/fetch.sh" ffmpeg "$SRC/ffmpeg"
+bash "$HERE/fetch.sh" ffmpeg "$SRC/ffmpeg"
 if [ "$OS" = macos ]; then
   FF_SYSTEM=(--cc=clang --arch="$ARCH" --enable-pthreads --enable-zlib --enable-bzlib --enable-iconv
              --enable-videotoolbox --enable-audiotoolbox)
@@ -122,7 +122,7 @@ else
               -Dspirv-cross=enabled -Dgl=enabled -Dgl-win32=enabled -Dgl-dxinterop=disabled
               -Ddirect3d=disabled -Degl-angle=disabled -Diconv=disabled -Dwin32-smtc=disabled)
 fi
-"$HERE/fetch.sh" mpv "$SRC/mpv"
+bash "$HERE/fetch.sh" mpv "$SRC/mpv"
 meson setup "$SRC/mpv/build" "$SRC/mpv" \
   --prefix="$PREFIX" --libdir=lib --buildtype=release -Ddefault_library=shared -Dprefer_static=true \
   -Db_ndebug=true -Dgpl=false -Dlibmpv=true -Dcplayer=false -Dtests=false -Dbuild-date=false \
