@@ -116,7 +116,7 @@ if [ "$OS" = macos ]; then
               -Dgl=enabled -Dplain-gl=enabled -Dgl-cocoa=enabled -Dcocoa=enabled
               -Dvideotoolbox-gl=enabled -Dvideotoolbox-pl=disabled -Diconv=enabled
               -Dmacos-cocoa-cb=disabled -Dmacos-media-player=disabled -Dmacos-touchbar=disabled
-              -Dswift-build=disabled)
+              -Dswift-build=enabled)
 else
   MPV_SYSTEM=(-Dwasapi=enabled -Dd3d11=enabled -Dd3d-hwaccel=enabled -Dshaderc=enabled
               -Dspirv-cross=enabled -Dgl=enabled -Dgl-win32=enabled -Dgl-dxinterop=disabled
