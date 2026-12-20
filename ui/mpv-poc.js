@@ -445,21 +445,36 @@ const runFullTest = async () => {
     data.stepBack = summarize(data.backStepVariants.standard.ms);
 
     say("playing 30 s…");
-    await timedSeek(dur * 0.25, true);
+    const playFrom = await timedSeek(dur * 0.25, true);
     const start = await invoke("mpv_status");
     await invoke("mpv_set_pause", { paused: false });
     const t0 = performance.now();
     let worst = 0;
     let st = start;
+    // Every reading where the position went backwards or ran ahead of the clock, to find what
+    // moves it (two reports showed it about 1426 s behind where playback started).
+    const jumps = [];
+    let prev = { at: 0, pos: start.time_pos };
     while (performance.now() - t0 < 30000) {
       await sleep(250);
       st = await invoke("mpv_status");
+      const at = (performance.now() - t0) / 1000;
       if (Number.isFinite(st.avsync)) worst = Math.max(worst, Math.abs(st.avsync));
+      const step = st.time_pos - prev.pos;
+      if (jumps.length < 8 && (step < -0.05 || step > at - prev.at + 1)) {
+        jumps.push({ at, from: prev.pos, to: st.time_pos, seeking: st.seeking, paused: st.paused, seeks: st.seek_count - start.seek_count });
+      }
+      prev = { at, pos: st.time_pos };
     }
     await invoke("mpv_set_pause", { paused: true });
     data.playback = {
       wall: (performance.now() - t0) / 1000,
+      target: dur * 0.25,
+      landed: playFrom.landed,
+      from: start.time_pos,
+      to: st.time_pos,
       advanced: st.time_pos - start.time_pos,
+      jumps,
       worstAvsync: worst,
       drops: st.frame_drops - start.frame_drops,
       decoderDrops: st.decoder_drops - start.decoder_drops,

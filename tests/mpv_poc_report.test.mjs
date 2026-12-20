@@ -110,3 +110,29 @@ test("an exact seek that lands more than one frame off fails, however fast it wa
   assert.match(verdict(fast, landing(seeks.slice(0, 1), 25)), /^PASS/);
   assert.match(verdict(fast, null), /^PASS/);
 });
+
+test("playback that starts in the wrong place or jumps says where, so the cause can be found", async () => {
+  const { clock } = await import("../ui/mpv-poc-report.js");
+  assert.equal(clock(1440.04), "24:00.0");
+  assert.equal(clock(5760), "1:36:00.0");
+  assert.equal(clock(-3.25), "-0:03.3");
+  const base = { wall: 30.2, worstAvsync: 0, drops: 0, decoderDrops: 0 };
+  const ok = formatReport({ when: "t", fileName: "f", playback: { ...base, target: 1440, landed: 1440, from: 1440, to: 1470.2, advanced: 30.2, jumps: [] } });
+  assert.doesNotMatch(ok, /Started at|Jumped/);
+  const bad = formatReport({
+    when: "t",
+    fileName: "f",
+    playback: {
+      ...base,
+      target: 1440,
+      landed: 2879.8,
+      from: 2879.8,
+      to: 1453.4,
+      advanced: -1426.4,
+      jumps: [{ at: 16.5, from: 2879.8, to: 1440.1, seeking: false, paused: false, seeks: 1 }],
+    },
+  });
+  assert.match(bad, /Position moved -1426\.4 s/);
+  assert.match(bad, /Started at 47:59\.8, not 24:00\.0 \(the seek reported 47:59\.8\)/);
+  assert.match(bad, /Jumped 47:59\.8 → 24:00\.1 at 16\.5 s \(1 seek\(s\) since the start\)/);
+});

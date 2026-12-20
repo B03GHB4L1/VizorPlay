@@ -469,6 +469,11 @@ void vizor_macos_client_to_screen(void *ns_window_ptr, double x, double y, doubl
     if (out_y) *out_y = sy;
 }
 
+// Shows the annotate overlay above the player window (attach = 1) or hides it (0) without
+// making it the key window, so the player window keeps keyboard focus and its clicks. The
+// overlay still takes the mouse: Tauri's window accepts the first click. If a click on it did
+// make it key, focus goes back to the player window before it is hidden, so AppKit does not
+// pick another app's window.
 void vizor_macos_attach_overlay(void *parent_ns_window_ptr, void *overlay_ns_window_ptr, int attach) {
     if (!parent_ns_window_ptr || !overlay_ns_window_ptr) return;
     run_on_main_sync(^{
@@ -478,10 +483,17 @@ void vizor_macos_attach_overlay(void *parent_ns_window_ptr, void *overlay_ns_win
             if (overlay.parentWindow != parent) {
                 [parent addChildWindow:overlay ordered:NSWindowAbove];
             }
+            if (!overlay.isVisible) {
+                [overlay orderWindow:NSWindowAbove relativeTo:parent.windowNumber];
+            }
         } else {
+            if (overlay.isKeyWindow && parent.isVisible) {
+                [parent makeKeyWindow];
+            }
             if (overlay.parentWindow == parent) {
                 [parent removeChildWindow:overlay];
             }
+            [overlay orderOut:nil];
         }
     });
 }

@@ -32,10 +32,18 @@ EV_SEEK = 20
 EV_PLAYBACK_RESTART = 21
 
 
-def back_step_target(pos: float, fps: float) -> float:
-    """Same as the app: an exact seek 1.5 frames back lands on the previous frame."""
+def back_step_targets(pos: float, fps: float) -> tuple[float, float, float]:
+    """Same as the app (mpv_poc.rs back_step_targets): just past the previous frame, then 1.5
+    and 2.5 frames back."""
     fps = fps if fps and fps > 1.0 else 25.0
-    return max(0.0, pos - 1.5 / fps)
+    return (
+        max(0.0, pos - 1.0 / fps + BACK_STEP_SLACK_S),
+        max(0.0, pos - 1.5 / fps),
+        max(0.0, pos - 2.5 / fps),
+    )
+
+
+BACK_STEP_SLACK_S = 0.003
 
 
 def back_step_retry_offset(fps: float) -> float:
@@ -246,34 +254,43 @@ class Mpv:
 
     def step(self, forward: bool, mpv_back_step: bool = False) -> float | None:
         """Step one frame and return the time it took. Back steps do what the app does
-        (mpv_poc.rs back_step): an exact seek 1.5 frames back, redone from further back if it
-        did not move. mpv_back_step uses mpv's own frame-back-step instead."""
+        (mpv_poc.rs back_step): exact seeks to back_step_targets, from further back when
+        stepping from a keyframe. mpv_back_step uses mpv's own frame-back-step instead."""
         before = self.double("time-pos") or 0.0
         t0 = time.perf_counter()
         if forward or mpv_back_step:
             self.command("frame-step" if forward else "frame-back-step")
             return (time.perf_counter() - t0) * 1000.0 if self.wait_moved(t0, before) else None
         fps = self.double("container-fps") or self.double("estimated-vf-fps") or 25.0
-        target = f"{back_step_target(before, fps):.6f}"
-        self.command("seek", target, "absolute+exact")
-        if not self.wait_restart(SEEK_TIMEOUT_S, after_seek=True):
-            return None
-        if abs((self.double("time-pos") or before) - before) < 1e-6:
-            # Stepping back from a keyframe: see back_step_retry_offset.
+        near, mid, far = (f"{t:.6f}" for t in back_step_targets(before, fps))
+        at_keyframe = self.string("video-frame-info/picture-type") == "I"
+
+        def moved() -> bool:
+            return abs((self.double("time-pos") or before) - before) > 1e-6
+
+        def exact(target: str, early: bool) -> bool:
             old = self.double("hr-seek-demuxer-offset") or 0.0
-            self.set("hr-seek-demuxer-offset", f"{max(old, back_step_retry_offset(fps)):.3f}")
+            if early:
+                self.set("hr-seek-demuxer-offset", f"{max(old, back_step_retry_offset(fps)):.3f}")
             self.command("seek", target, "absolute+exact")
             ok = self.wait_restart(SEEK_TIMEOUT_S, after_seek=True)
-            self.set("hr-seek-demuxer-offset", f"{old:.3f}")
-            if not ok:
+            if early:
+                self.set("hr-seek-demuxer-offset", f"{old:.3f}")
+            return ok
+
+        # The same order as the app (mpv_poc.rs back_step).
+        if not at_keyframe:
+            if not exact(near, False):
                 return None
-        if abs((self.double("time-pos") or before) - before) < 1e-6:
-            # The previous frame is further back than 1.5 frames (a timestamp gap): let mpv's
-            # frame-back-step find it, as the app does.
+        if at_keyframe or not moved():
+            for target in (mid, far):
+                if not exact(target, True):
+                    return None
+                if moved():
+                    break
+        if not moved():
             self.command("frame-back-step")
-            if not self.wait_restart(SEEK_TIMEOUT_S, after_seek=True):
-                return None
-            if abs((self.double("time-pos") or before) - before) < 1e-6:
+            if not self.wait_restart(SEEK_TIMEOUT_S, after_seek=True) or not moved():
                 return None
         return (time.perf_counter() - t0) * 1000.0
 
@@ -311,7 +328,7 @@ class Mpv:
         self.lib.mpv_terminate_destroy(self.ctx)
 
 
-# Ways to step back one frame: "standard" is the app's (an exact seek 1.5 frames back, with the
+# Ways to step back one frame: "standard" is the app's (exact seeks just before the current frame, with the
 # app's MPEG-TS demuxer offset); "frame-back-step" is mpv's own command, kept for comparison.
 BACK_STEP_VARIANTS = {
     "standard": {},

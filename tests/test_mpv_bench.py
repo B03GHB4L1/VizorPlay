@@ -26,15 +26,20 @@ class DemuxerOffsetTest(unittest.TestCase):
 
 
 class BackStepTest(unittest.TestCase):
-    def test_aims_between_the_previous_frame_and_the_one_before(self):
-        t = mpv_bench.back_step_target(100.0, 50.0)
-        self.assertTrue(99.96 < t < 99.98, t)
-        self.assertEqual(mpv_bench.back_step_target(0.01, 25.0), 0.0)
-        self.assertAlmostEqual(mpv_bench.back_step_target(10.0, 0.0), 9.94)
+    def test_targets_just_past_one_then_one_and_a_half_and_two_and_a_half_frames_back(self):
+        near, mid, far = mpv_bench.back_step_targets(100.0, 50.0)
+        self.assertAlmostEqual(near, 99.983)
+        self.assertAlmostEqual(mid, 99.97)
+        self.assertAlmostEqual(far, 99.95)
+        self.assertEqual(mpv_bench.back_step_targets(0.01, 25.0), (0.0, 0.0, 0.0))
+        self.assertAlmostEqual(mpv_bench.back_step_targets(10.0, 0.0)[0], 9.963)
 
     def test_same_rule_as_the_app(self):
         rust = (ROOT / "src-tauri" / "src" / "mpv_poc.rs").read_text(encoding="utf-8")
+        self.assertIn("(pos - 1.0 / fps + BACK_STEP_SLACK_S).max(0.0)", rust)
         self.assertIn("(pos - 1.5 / fps).max(0.0)", rust)
+        self.assertIn("(pos - 2.5 / fps).max(0.0)", rust)
+        self.assertIn("const BACK_STEP_SLACK_S: f64 = 0.003;", rust)
         self.assertIn("(6.0 / fps).max(0.25)", rust)
 
     def test_retry_starts_six_frames_or_a_quarter_second_early(self):

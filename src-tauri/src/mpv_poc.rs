@@ -60,15 +60,29 @@ fn demuxer_offset_for(file_format: &str) -> &'static str {
     }
 }
 
-/// Where a one-frame back step seeks to: an exact seek shows the first frame at or after its
-/// target, so aiming 1.5 frames back lands on the previous frame. mpv's own frame-back-step is a
-/// "very exact" seek, which starts the demuxer 0.5 s earlier still: on files with a keyframe every
-/// second or two that often means decoding the whole previous group of pictures too. On a 4K HEVC
-/// file it took 815-976 ms a step against 52-91 ms for this, and 740 ms against 25 ms on a
-/// 1080p MKV with 10 s between keyframes, every step one frame back either way.
-fn back_step_target(pos: f64, fps: f64) -> f64 {
+/// mpv shows frames up to 5 ms before an exact seek's target, so a target this far past the
+/// previous frame still shows it.
+const BACK_STEP_SLACK_S: f64 = 0.003;
+
+/// Where a one-frame back step seeks to, tried in this order (an exact seek shows the first frame
+/// at or after its target):
+/// - near: just past the previous frame. The demuxer starts at the last keyframe at or before the
+///   target, so when the previous frame is itself a keyframe nothing before it is decoded: on an
+///   MKV with 10 s between keyframes the step onto one went from 487 ms to 22 ms.
+/// - mid: 1.5 frames back, for timestamps that drift from the frame rate.
+/// - far: 2.5 frames back, when the frame before is further away, as at a join between two
+///   recordings (a 41 ms gap at 50 fps). mpv's own frame-back-step finds it too, but decodes
+///   without dropping frames: 714-780 ms there against 406 ms for this.
+/// mpv's frame-back-step is also a "very exact" seek that starts the demuxer 0.5 s early, often
+/// decoding the whole previous group of pictures as well: 815-976 ms a step on 4K HEVC against
+/// 52-91 ms for these targets.
+fn back_step_targets(pos: f64, fps: f64) -> [f64; 3] {
     let fps = if fps.is_finite() && fps > 1.0 { fps } else { 25.0 };
-    (pos - 1.5 / fps).max(0.0)
+    [
+        (pos - 1.0 / fps + BACK_STEP_SLACK_S).max(0.0),
+        (pos - 1.5 / fps).max(0.0),
+        (pos - 2.5 / fps).max(0.0),
+    ]
 }
 
 /// How far back the demuxer starts when a back step did not move. That happens stepping back
@@ -787,10 +801,16 @@ impl MpvInstance {
             }
             let p_res = ov.set_position(tauri::LogicalPosition::new(sx, sy));
             let s_res = ov.set_size(tauri::LogicalSize::new(w, h));
-            let sh_res = ov.show();
-            if let Some(ov_ptr) = ov_ns {
-                unsafe { mac_host::vizor_macos_attach_overlay(self.ns_window, ov_ptr, 1); }
-            }
+            // Not ov.show(): on macOS that makes the overlay the key window, so the player
+            // window's buttons then took an extra click each, and hiding the overlay again
+            // could hand focus to another app. Attaching orders it in without taking focus.
+            let sh_res: Result<(), String> = match ov_ns {
+                Some(ov_ptr) => {
+                    unsafe { mac_host::vizor_macos_attach_overlay(self.ns_window, ov_ptr, 1); }
+                    Ok(())
+                }
+                None => Err("no overlay NSWindow".to_string()),
+            };
             return format!(
                 "shown at ({sx:.0},{sy:.0}) {w:.0}x{h:.0} [pos={:?}, size={:?}, show={:?}]",
                 p_res.is_ok(),
@@ -1194,33 +1214,39 @@ fn seek_and_wait(state: &tauri::State<'_, MpvState>, args: &[&str], offset: Opti
     Err("the seek did not finish within 3 s".to_string())
 }
 
-/// Step back one frame and leave playback paused. mpv's frame-back-step is a "very exact" seek
-/// that starts the demuxer 0.5 s early, which often means decoding the whole previous group of
-/// pictures as well (815-976 ms a step on 4K HEVC, 740 ms on an MKV with 10 s between
-/// keyframes). This is an exact seek aimed 1.5 frames back (back_step_target): 52-91 ms and
-/// 25 ms on those files. Only when it did not move is it redone with the demuxer starting
-/// further back (back_step_retry_offset: stepping back from a keyframe with open groups of
-/// pictures), and if that did not move either, mpv's frame-back-step does it: the frames before
-/// are further back than 1.5 frames, as at a gap in the timestamps where two recordings join.
+/// Step back one frame and leave playback paused, with exact seeks to back_step_targets. Away
+/// from a keyframe the near target does it. From a keyframe the frames shown just before it can
+/// be decoded after it (open groups of pictures, common in HEVC), so the demuxer must start
+/// earlier (back_step_retry_offset) and the near target is skipped: mid, then far. Whatever none
+/// of them moves, mpv's frame-back-step does.
 fn back_step(state: &tauri::State<'_, MpvState>) -> Result<(), String> {
-    let (from, fps, old_offset) = with_inst(state, |inst| {
+    let (from, fps, old_offset, at_keyframe) = with_inst(state, |inst| {
         let _ = inst.set_prop_str("pause", "yes");
         (
             inst.get_double("time-pos"),
             frame_rate(inst),
             inst.get_double("hr-seek-demuxer-offset").unwrap_or(0.0),
+            inst.get_string("video-frame-info/picture-type") == "I",
         )
     })?;
     let from = from.ok_or_else(|| "no position to step back from".to_string())?;
-    let target = back_step_target(from, fps);
-    if (exact_seek_and_wait(state, target, None)? - from).abs() > 1e-6 {
+    let [near, mid, far] = back_step_targets(from, fps);
+    let moved = |pos: f64| (pos - from).abs() > 1e-6;
+    if !at_keyframe && moved(exact_seek_and_wait(state, near, None)?) {
         return Ok(());
     }
-    let retry = exact_seek_and_wait(state, target, Some(old_offset.max(back_step_retry_offset(fps))));
+    let early = Some(old_offset.max(back_step_retry_offset(fps)));
+    let mut result = Ok(false);
+    for target in [mid, far] {
+        result = exact_seek_and_wait(state, target, early).map(moved);
+        if !matches!(result, Ok(false)) {
+            break;
+        }
+    }
     with_inst(state, |inst| {
         let _ = inst.set_prop_str("hr-seek-demuxer-offset", &format!("{old_offset:.3}"));
     })?;
-    if (retry? - from).abs() > 1e-6 {
+    if result? {
         return Ok(());
     }
     if (seek_and_wait(state, &["frame-back-step"], None)? - from).abs() > 1e-6 {
@@ -1414,14 +1440,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_back_step_aims_between_the_previous_frame_and_the_one_before() {
-        // At 50 fps frames are 20 ms apart: from 100.00 s the previous frame is 99.98 s and the
-        // one before 99.96 s. The target must fall between them.
-        let t = back_step_target(100.0, 50.0);
-        assert!(t > 99.96 && t < 99.98, "{t}");
-        assert!((back_step_target(100.0, 25.0) - 99.94).abs() < 1e-9);
-        assert_eq!(back_step_target(0.01, 25.0), 0.0);
-        assert!((back_step_target(10.0, f64::NAN) - 9.94).abs() < 1e-9, "unknown fps falls back to 25");
+    fn back_step_targets_fall_just_past_one_one_and_a_half_and_two_and_a_half_frames_back() {
+        // At 50 fps frames are 20 ms apart: from 100.00 s the previous frame is 99.98 s.
+        let [near, mid, far] = back_step_targets(100.0, 50.0);
+        assert!((near - 99.983).abs() < 1e-9, "{near}");
+        assert!(near - 99.98 < 0.005, "within mpv's 5 ms, so the previous frame still shows");
+        assert!((mid - 99.97).abs() < 1e-9, "{mid}");
+        assert!((far - 99.95).abs() < 1e-9, "{far}");
+        assert_eq!(back_step_targets(0.01, 25.0), [0.0, 0.0, 0.0]);
+        let [near, _, _] = back_step_targets(10.0, f64::NAN);
+        assert!((near - 9.963).abs() < 1e-9, "unknown fps falls back to 25");
     }
 
     #[test]

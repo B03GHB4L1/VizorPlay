@@ -39,6 +39,16 @@ export const summarize = (timings, targetMs = SEEK_TARGET_MS) => {
 
 const ms = (v) => (Number.isFinite(v) ? `${Math.round(v)} ms` : "—");
 const sec = (v) => (Number.isFinite(v) ? `${v.toFixed(1)} s` : "—");
+// A position in the file as h:mm:ss.s (or m:ss.s), to compare with the player's clock.
+export const clock = (v) => {
+  if (!Number.isFinite(v)) return "—";
+  const sign = v < 0 ? "-" : "";
+  const t = Math.abs(v);
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = (t % 60).toFixed(1).padStart(4, "0");
+  return h ? `${sign}${h}:${String(m).padStart(2, "0")}:${s}` : `${sign}${m}:${s}`;
+};
 
 const fmtDuration = (s) => {
   if (!Number.isFinite(s) || s <= 0) return "—";
@@ -179,6 +189,14 @@ export const formatReport = (d) => {
     const p = d.playback;
     lines.push(`Playback (${sec(p.wall)} at 1×)`);
     lines.push(`  Position moved ${sec(p.advanced)} · worst A/V offset ${ms(p.worstAvsync * 1000)}`);
+    if (Number.isFinite(p.from) && Number.isFinite(p.target) && Math.abs(p.from - p.target) > 1) {
+      const seek = Number.isFinite(p.landed) ? `the seek reported ${clock(p.landed)}` : "the seek did not report back";
+      lines.push(`  Started at ${clock(p.from)}, not ${clock(p.target)} (${seek})`);
+    }
+    for (const j of p.jumps ?? []) {
+      const how = [j.seeking ? "seeking" : "", j.paused ? "paused" : "", j.seeks ? `${j.seeks} seek(s) since the start` : ""].filter(Boolean).join(", ");
+      lines.push(`  Jumped ${clock(j.from)} → ${clock(j.to)} at ${sec(j.at)}${how ? ` (${how})` : ""}`);
+    }
     lines.push(`  Dropped frames: ${p.drops} shown, ${p.decoderDrops} by the decoder`);
   }
   if (d.errors?.length) {

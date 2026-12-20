@@ -620,6 +620,9 @@ pub fn run() {
                 config.title = "VizorPlay — libmpv PoC".to_string();
                 config.url = tauri::WebviewUrl::App("mpv-poc.html".into());
                 config.transparent = false;
+                // macOS: a click on the window while the overlay has focus acts at once,
+                // instead of only bringing the window forward.
+                config.accept_first_mouse = true;
                 let window = WebviewWindowBuilder::from_config(app.handle(), &config)?
                     .visible(true)
                     .build()?;
@@ -636,6 +639,8 @@ pub fn run() {
                 .skip_taskbar(true)
                 .resizable(false)
                 .visible(false)
+                .focused(false)
+                .accept_first_mouse(true)
                 .inner_size(640.0, 360.0)
                 .build()?;
                 let move_handle = app.handle().clone();
