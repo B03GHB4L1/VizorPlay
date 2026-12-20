@@ -50,7 +50,7 @@ jobs:
       - name: Report helpers and harness
         run: |
           node --test tests/mpv_poc_report.test.mjs
-          python3 -m unittest tests/test_mpv_bench.py -v
+          python3 -m unittest tests/test_mpv_bench.py tests/test_mpv_poc_permissions.py -v
 
   windows-poc:
     name: Windows libmpv PoC

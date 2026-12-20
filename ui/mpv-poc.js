@@ -160,7 +160,16 @@ const pollStatus = async () => {
       openMsEl.textContent = "Opening…";
       openMsEl.className = "big-ms";
     } else if (wasOpening) {
-      showOpenReport(await invoke("mpv_open_report"));
+      // Clear the flag first so a failed report shows once instead of leaving "Opening…".
+      wasOpening = false;
+      try {
+        showOpenReport(await invoke("mpv_open_report"));
+      } catch (e) {
+        openMsEl.textContent = "—";
+        openMsEl.className = "big-ms";
+        openStagesEl.textContent = `Open timing unavailable: ${e}`;
+        log(`Open report error: ${e}`);
+      }
     }
     wasOpening = s.opening;
     if (loaded) updateHealth(s);

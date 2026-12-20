@@ -18,6 +18,9 @@
     "allow-mpv-set-speed",
     "allow-mpv-status",
     "allow-mpv-pick-file",
-    "allow-mpv-grab-frame"
+    "allow-mpv-grab-frame",
+    "allow-mpv-open-report",
+    "allow-mpv-step-timed",
+    "allow-mpv-save-report"
   ]
 }

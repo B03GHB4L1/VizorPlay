@@ -30,6 +30,9 @@ fn main() {
             "mpv_status",
             "mpv_pick_file",
             "mpv_grab_frame",
+            "mpv_open_report",
+            "mpv_step_timed",
+            "mpv_save_report",
         ]),
     ))
     .expect("failed to run tauri-build");
