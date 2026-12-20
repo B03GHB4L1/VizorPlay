@@ -7,9 +7,13 @@ on:
   workflow_call:
     inputs:
       macos:
-        description: Build for macOS (Apple Silicon and Intel)
+        description: Build for macOS
         type: boolean
         default: true
+      macos_arch:
+        description: 'Which Macs, as a JSON list: ["arm64"] (Apple Silicon), ["x64"] (Intel) or both'
+        type: string
+        default: '["arm64", "x64"]'
       windows:
         description: Build for Windows
         type: boolean
@@ -17,9 +21,13 @@ on:
   workflow_dispatch:
     inputs:
       macos:
-        description: Build for macOS (Apple Silicon and Intel)
+        description: Build for macOS
         type: boolean
         default: true
+      macos_arch:
+        description: 'Which Macs, as a JSON list: ["arm64"] (Apple Silicon), ["x64"] (Intel) or both'
+        type: string
+        default: '["arm64", "x64"]'
       windows:
         description: Build for Windows
         type: boolean
@@ -27,19 +35,14 @@ on:
 
 jobs:
   macos:
-    name: LGPL libmpv for macOS ${{ matrix.label }}
+    name: LGPL libmpv for macOS ${{ matrix.arch == 'arm64' && 'Apple Silicon' || 'Intel' }}
     if: ${{ inputs.macos }}
     strategy:
       fail-fast: false
+      # Only the Macs asked for: an include entry for another one would add it, not narrow the list.
       matrix:
-        include:
-          - runner: macos-latest
-            arch: arm64
-            label: Apple Silicon
-          - runner: macos-15-intel
-            arch: x64
-            label: Intel
-    runs-on: ${{ matrix.runner }}
+        arch: ${{ fromJSON(inputs.macos_arch) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-latest' || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -66,7 +69,7 @@ jobs:
         run: |
           python3 packaging/libmpv/check_lgpl.py libmpv-out/libmpv.2.dylib
           {
-            echo "### LGPL libmpv, macOS ${{ matrix.label }}"
+            echo "### LGPL libmpv, macOS ${{ matrix.arch }}"
             echo '```'
             cat libmpv-out/libmpv-build.txt
             ls -l libmpv-out

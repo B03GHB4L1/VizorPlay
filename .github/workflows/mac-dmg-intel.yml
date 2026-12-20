@@ -34,6 +34,7 @@ jobs:
     uses: ./.github/workflows/libmpv-lgpl.yml
     with:
       macos: true
+      macos_arch: '["x64"]'
       windows: false
 
   dmg:
