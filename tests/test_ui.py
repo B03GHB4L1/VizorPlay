@@ -405,14 +405,20 @@ class SharedUiTests(unittest.TestCase):
         # The menu: a labelled menu of buttons, keyboard-driven, shown over a full-screen player too.
         menu = (UI / "annotate-target.js").read_text(encoding="utf-8")
         for hook in ('setAttribute("role", "menu")', 'setAttribute("role", "menuitem")', '"Escape"', '"ArrowDown"',
-                     "document.fullscreenElement || document.body", "!session.pictures"):
+                     "document.fullscreenElement || document.body"):
             self.assertIn(hook, menu)
         self.assertIn(".annotate-target {", (UI / "design.css").read_text(encoding="utf-8"))
         for page in ("index.html", "code.html", "filters.html", "analysis.html", "annotate.html"):
             self.assertIn("design.css?v=12", (UI / page).read_text(encoding="utf-8"), page)
-        # Saved sessions of videos take videos from this computer straight from the sessions page.
+        # No kind of session: every session is offered, and every saved session takes videos and pictures from this
+        # computer straight from the sessions page and from its timeline.
+        self.assertNotIn("session.pictures", menu)
         library = (UI / "annotate" / "library.js").read_text(encoding="utf-8")
-        self.assertIn("if (!session.pictures) tools.append(addTo(session, card));", library)
+        self.assertIn("    tools.append(addTo(session, card));", library)
+        self.assertNotIn("session.pictures", library)
+        sequence = (UI / "annotate" / "sequence.js").read_text(encoding="utf-8")
+        self.assertNotIn("session.pictures", sequence)
+        self.assertIn('const local = Object.assign(el("option", "", "From this computer…"), { value: LOCAL });', sequence)
         self.assertIn("await addLocalClips(projectId, session.id, { status, bar, stop })", library)
 
     def test_board_from_frame_is_wired_and_hides_the_transport_while_marking(self):

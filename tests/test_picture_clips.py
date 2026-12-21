@@ -80,7 +80,6 @@ class PictureClipTests(unittest.TestCase):
 
         sessions = self.call(f"/api/editor-sessions/{self.project['id']}")[1]["sessions"]
         self.assertEqual(len(sessions), 1)
-        self.assertTrue(sessions[0]["pictures"])
         self.assertEqual(sessions[0]["clips"][0]["media"], "picture")
 
     def test_drawings_on_a_picture_save_and_reopen(self):
@@ -112,18 +111,19 @@ class PictureClipTests(unittest.TestCase):
         self.assertNotEqual(fourth["session"]["id"], first["session"]["id"])
         self.assertEqual(fourth["session"]["name"], FRAMES_SESSION)
 
-    def test_pictures_and_videos_keep_to_sessions_of_their_own_kind(self):
+    def test_pictures_and_videos_share_a_session_either_way_round(self):
         preview = make_clip(self.data / "previews" / "preview-1.mp4")
         self.server.media_files["previewtoken"] = preview
         video = self.call("/api/editor/clips", {"project_id": self.project["id"], "media": "previewtoken", "name": "Clip"})[1]
         picture = self.send()[1]
-        status, refused = self.call(f"/api/editor-sessions/{self.project['id']}/move-clip",
-                                    {"session_id": video["session"]["id"], "clip_id": picture["clip"]["id"]})
-        self.assertEqual(status, 400)
-        self.assertIn("separate sessions", refused["error"])
-        status, refused = self.call(f"/api/editor-sessions/{self.project['id']}/move-clip",
-                                    {"session_id": picture["session"]["id"], "clip_id": video["clip"]["id"]})
-        self.assertEqual(status, 400)
+        status, moved = self.call(f"/api/editor-sessions/{self.project['id']}/move-clip",
+                                  {"session_id": video["session"]["id"], "clip_id": picture["clip"]["id"]})
+        self.assertEqual(status, 200, moved)
+        [both] = moved["sessions"]
+        self.assertEqual([clip["media"] for clip in both["clips"]], ["video", "picture"])
+        # A picture sent from the page can also go straight to that session.
+        status, added = self.send(both["id"])
+        self.assertEqual((status, added["session"]["id"], added["session"]["count"]), (201, both["id"], 3))
 
     def test_video_only_work_is_refused_for_a_picture(self):
         clip = self.send()[1]["clip"]

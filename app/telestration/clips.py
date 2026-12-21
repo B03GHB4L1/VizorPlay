@@ -364,10 +364,12 @@ class EditorClips:
                 clips = [c for c in entry.get("clips", []) if isinstance(c, str) and CLIP_ID.match(c)]
                 cards = [card for card in (clean_card(each) for each in entry.get("cards") or []) if card][:MAX_CARDS]
                 order = _in_order(entry.get("order"), clips, cards)
+                holds = _clean_holds(entry.get("holds"), clips)
                 sessions.append({"id": entry["id"], "name": str(entry.get("name") or "Session")[:120],
                                  "clips": [token for token in order if CLIP_ID.match(token)], "cards": cards, "order": order,
                                  "created_at": str(entry.get("created_at") or ""), "updated_at": str(entry.get("updated_at") or ""),
-                                 **({"frames": True} if entry.get("frames") is True else {})})
+                                 **({"frames": True} if entry.get("frames") is True else {}),
+                                 **({"holds": holds} if holds else {})})
         return sessions
 
     def _write_sessions(self, project_id: str, sessions: list[dict[str, Any]]) -> None:
@@ -397,6 +399,7 @@ class EditorClips:
         result = []
         for session in sessions:
             clips = []
+            holds = session.get("holds") or {}
             for clip_id in session["clips"]:
                 record, _ = self.get(project_id, clip_id)
                 _, _, notes = self._clip_paths(project_id, clip_id)
@@ -411,6 +414,8 @@ class EditorClips:
                     except (OSError, ValueError, TypeError, KeyError):
                         pass
                     edited = datetime.fromtimestamp(notes.stat().st_mtime, timezone.utc).isoformat()
+                if record.get("kind") == "picture":  # a picture is held for its seconds in the sequence
+                    seconds = holds.get(clip_id, PICTURE_SECONDS)
                 clips.append({"id": clip_id, "name": record.get("name") or "Clip", "duration": record.get("duration"),
                               "media": "picture" if record.get("kind") == "picture" else "video",
                               "seconds": seconds, "width": record.get("width"), "height": record.get("height"),
@@ -419,42 +424,24 @@ class EditorClips:
             by_id = {clip["id"]: {"kind": "clip", **clip} for clip in clips}
             by_id.update({card["id"]: {**card, "type": card["kind"], "kind": "card"} for card in session["cards"]})
             items = [by_id[token] for token in session["order"] if token in by_id]
-            result.append({**session, "clips": clips, "items": items, "updated_at": updated,
-                           "pictures": bool(clips) and all(clip["media"] == "picture" for clip in clips)})
+            result.append({**session, "clips": clips, "items": items, "updated_at": updated})
         return sorted(result, key=lambda session: session["updated_at"], reverse=True)
 
     def has_session(self, project_id: str, session_id: str) -> bool:
         return any(session["id"] == session_id for session in self._read_sessions(project_id))
-
-    def holds_pictures(self, project_id: str, session_id: str) -> bool:
-        """Whether session `session_id` is a session of pictures (videos cannot join it)."""
-        present = set(self._clip_ids(project_id))
-        for session in self._read_sessions(project_id):
-            if session["id"] == session_id:
-                kinds = [self.get(project_id, clip)[0].get("kind") for clip in session["clips"] if clip in present]
-                return bool(kinds) and all(kind == "picture" for kind in kinds)
-        return False
 
     def add_to_session(self, project_id: str, clip_id: str, session_id: str | None = None, name: str = "",
                        frames: bool = False) -> dict[str, Any]:
         """Put a clip in session `session_id`, or in a new session (named `name`; `frames`: the project's session for
         frames sent from the app's players). Returns the session.
 
-        Pictures and videos keep to sessions of their own kind: a session of videos plays and exports as one video,
-        which a picture is not part of."""
-        record, _ = self.get(project_id, clip_id)
-        picture = record.get("kind") == "picture"
+        A session holds pictures, videos or both, in any order: in its sequence a picture is held for its seconds."""
+        self.get(project_id, clip_id)  # the clip must be in the project
         sessions = self._read_sessions(project_id)
-        if session_id:
-            target = next((session for session in sessions if session["id"] == session_id), None)
-            others = [self.get(project_id, other)[0].get("kind") == "picture"
-                      for other in (target or {}).get("clips", []) if other != clip_id and other in self._clip_ids(project_id)]
-            if others and any(kind != picture for kind in others):
-                raise ValueError("Pictures and videos go in separate sessions: a session of videos plays as one video."
-                                 if picture else "This session holds pictures. Put videos in a session of their own.")
         for session in sessions:
             if clip_id in session["clips"] and session["id"] != session_id:
                 session["clips"].remove(clip_id)
+                session.get("holds", {}).pop(clip_id, None)
         target = next((session for session in sessions if session["id"] == session_id), None) if session_id else None
         if session_id and target is None:
             raise LookupError("That annotate session is not in the project any more.")
@@ -528,6 +515,20 @@ class EditorClips:
         target["updated_at"] = _now()
         self._write_sessions(project_id, sessions)
 
+    def hold_picture(self, project_id: str, session_id: str, clip_id: str, seconds: Any) -> dict[str, Any]:
+        """Set how long picture `clip_id` is held in session `session_id`'s sequence (0.5 to 30 seconds)."""
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not CARD_SECONDS[0] <= seconds <= CARD_SECONDS[1]:
+            raise ValueError("A picture is held for 0.5 to 30 seconds.")
+        sessions, target = self._session(project_id, session_id)
+        if clip_id not in target["clips"]:
+            raise LookupError("That picture is not in the session any more.")
+        if self.get(project_id, clip_id)[0].get("kind") != "picture":
+            raise ValueError("Only a picture is held for a set time; a video plays for its own length.")
+        target["holds"] = {**target.get("holds", {}), clip_id: round(float(seconds), 3)}
+        target["updated_at"] = _now()
+        self._write_sessions(project_id, sessions)
+        return target
+
     def rename_session(self, project_id: str, session_id: str, name: str) -> dict[str, Any]:
         clean = re.sub(r"\s+", " ", str(name or "")).strip()[:120]
         if not clean:
@@ -576,6 +577,7 @@ SESSION_ID = re.compile(r"^s[a-f0-9]{16}$")
 CARD_ID = re.compile(r"^k[a-f0-9]{16}$")
 MAX_CARDS = 50
 CARD_SECONDS = (0.5, 30.0)
+PICTURE_SECONDS = 5.0  # how long a picture is held in a session's sequence, until it is changed
 CARD_TEXT = 200
 
 
@@ -624,6 +626,15 @@ def output_seconds(record: dict[str, Any], saved: dict[str, Any]) -> float:
     cut = cuts.cut_frames(saved.get("parts") or None, frames)
     held = sum(float(freeze.get("seconds") or 0) for freeze in saved.get("freezes") or [] if isinstance(freeze, dict))
     return round(cut / float(record["fps"]) + held, 3)
+
+
+def _clean_holds(value: Any, clips: list[str]) -> dict[str, float]:
+    """A session's picture holds as saved: seconds within the card limits, for clips still in the session."""
+    if not isinstance(value, dict):
+        return {}
+    return {clip: float(seconds) for clip, seconds in value.items()
+            if clip in clips and not isinstance(seconds, bool) and isinstance(seconds, (int, float))
+            and CARD_SECONDS[0] <= seconds <= CARD_SECONDS[1]}
 
 
 def _now() -> str:

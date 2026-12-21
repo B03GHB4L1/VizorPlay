@@ -114,6 +114,7 @@ export async function showSequence(root, projectId, startClipId, { onItems, onSe
   let session;
   let pictures = [];
   let editing = null; // the card being edited, or "new"
+  let holding = null; // the picture whose seconds are being set
   let layout = null; // the editor's layout: [{id, start, length}] in seconds, with the open clip's live length
 
   const request = async (action, body) => {
@@ -150,22 +151,25 @@ export async function showSequence(root, projectId, startClipId, { onItems, onSe
       holder.style.left = `${places[index].start * 100}%`;
       holder.style.width = `${places[index].width * 100}%`;
       const card = item.kind === "card";
+      const still = item.media === "picture"; // a picture of the session: held for its seconds
       const seconds = layout?.find((entry) => entry.id === item.id)?.length ?? clipSeconds(item);
       const label = card ? cardName(item, pictures) : item.name;
-      const block = el(card ? "button" : "a", `annotate-sequence-block${card ? " is-card" : ""}`);
+      const block = el(card ? "button" : "a", `annotate-sequence-block${card ? " is-card" : ""}${still ? " is-picture" : ""}`);
       if (card) block.type = "button"; else block.href = editorUrl(projectId, item.id);
-      block.title = `${card ? `${item.type === "picture" ? "Picture" : "Text"} card` : "Clip"} ${index + 1}: ${label} · ${clock(seconds)}. `
-        + `Click to go to it${card ? " and edit it" : ""}; drag, or Alt and an arrow key, to move it.`;
+      const kind = card ? `${item.type === "picture" ? "Picture" : "Text"} card` : still ? "Picture" : "Clip";
+      block.title = `${kind} ${index + 1}: ${label} · ${clock(seconds)}. `
+        + `Click to go to it${card ? " and edit it" : still ? " and set how long it shows" : ""}; drag, or Alt and an arrow key, to move it.`;
       block.dataset.index = String(index);
       block.draggable = false; // a pointer drag reorders; the browser's link drag would not
       if (item.id === clipId) block.setAttribute("aria-current", "true");
-      if (card && editing === item.id) block.setAttribute("aria-pressed", "true");
+      if ((card && editing === item.id) || (still && holding === item.id)) block.setAttribute("aria-pressed", "true");
       block.append(el("span", "annotate-sequence-index", String(index + 1)), el("span", "annotate-block-label", label));
       block.onclick = (event) => {
         event.preventDefault();
         if (block.dataset.dragged) { delete block.dataset.dragged; return; }
         onSeek(item.id);
         if (card) editCard(item);
+        else if (still) editHold(item);
       };
       block.onkeydown = (event) => {
         if (!event.altKey || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
@@ -184,13 +188,46 @@ export async function showSequence(root, projectId, startClipId, { onItems, onSe
       option.value = clip.id;
       return option;
     });
-    // Videos from outside the app join a session of videos (a session of pictures takes pictures only).
-    const local = session.pictures ? [] : [Object.assign(el("option", "", "From this computer…"), { value: LOCAL })];
-    const placeholder = el("option", "", others.length || local.length ? "Add clip…" : "No other clips");
-    placeholder.value = "";
-    add.replaceChildren(placeholder, ...local, ...choices);
-    add.disabled = adding || !(others.length || local.length);
+    // Videos and pictures from this computer, or a clip or picture from another session, join this one.
+    const local = Object.assign(el("option", "", "From this computer…"), { value: LOCAL });
+    const placeholder = Object.assign(el("option", "", "Add…"), { value: "" });
+    add.replaceChildren(placeholder, local, ...choices);
+    add.disabled = adding;
+    showHold();
   };
+
+  // ----- how long a picture shows ------------------------------------------
+  const holdForm = root.querySelector("[data-hold-form]");
+  const holdField = (key) => holdForm.querySelector(`[data-hold-${key}]`);
+  const showHold = () => {
+    const item = holding && session?.items.find((entry) => entry.id === holding);
+    if (!item) holding = null;
+    holdForm.hidden = !item;
+    if (!item) return;
+    holdField("name").textContent = item.name;
+    holdField("open").href = editorUrl(projectId, item.id);
+  };
+  const editHold = (item) => {
+    if (holding === item.id) { closeHold(); return; }
+    if (editing !== null) { editing = null; showForm(); }
+    holding = item.id;
+    holdField("seconds").value = String(item.seconds ?? 5);
+    holdField("error").textContent = "";
+    render();
+    holdField("seconds").focus();
+  };
+  const closeHold = () => { holding = null; render(); };
+  holdForm.onsubmit = async (event) => {
+    event.preventDefault();
+    const value = Number(holdField("seconds").value);
+    if (!(value >= CARD_SECONDS[0] && value <= CARD_SECONDS[1])) {
+      holdField("error").textContent = `Show a picture for ${CARD_SECONDS[0]} to ${CARD_SECONDS[1]} seconds.`;
+      return;
+    }
+    if (await request("hold", { session_id: session.id, clip_id: holding, seconds: value })) closeHold();
+  };
+  holdForm.querySelector("[data-hold-close]").onclick = closeHold;
+  holdForm.onkeydown = (event) => { if (event.key === "Escape") { event.stopPropagation(); closeHold(); } };
 
   // ----- cards -----------------------------------------------------------
   const field = (key) => form.querySelector(`[data-card-${key}]`);
@@ -212,6 +249,7 @@ export async function showSequence(root, projectId, startClipId, { onItems, onSe
   };
   const openForm = async (card) => {
     await loadPictures();
+    holding = null;
     editing = card ? card.id : "new";
     field("kind").value = card ? card.type : "text";
     field("kind").disabled = Boolean(card); // a card keeps its kind; make a new one to change it
@@ -291,7 +329,7 @@ export async function showSequence(root, projectId, startClipId, { onItems, onSe
     block.addEventListener("pointercancel", finish);
   };
 
-  // Videos chosen on this computer (one or several), copied in after the session's last clip.
+  // Videos and pictures chosen on this computer (one or several), copied in after the session's last item.
   const addStatus = root.querySelector("[data-sequence-add-status]");
   const addBar = root.querySelector("[data-sequence-add-progress]");
   const addStop = root.querySelector("[data-sequence-add-cancel]");
@@ -303,7 +341,7 @@ export async function showSequence(root, projectId, startClipId, { onItems, onSe
       const result = await addLocalClips(projectId, session.id, { status: addStatus, bar: addBar, stop: addStop });
       if (result) {
         sessions = await loadSessions(projectId);
-        addStatus.textContent = result.clips.length > 1 ? `Added ${result.clips.length} clips.` : `Added ${result.clip.name}.`;
+        addStatus.textContent = result.clips.length > 1 ? `Added ${result.clips.length} files.` : `Added ${result.clip.name}.`;
         adding = false;
         render(true);
       }

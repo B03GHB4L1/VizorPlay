@@ -1,31 +1,38 @@
-// Where an Annotate button sends its clip (ui/annotate-target.js): only sessions of videos are offered, and with
-// none to join (or no list to read) the clip goes to a new session without asking.
+// Where an Annotate button sends its clip (ui/annotate-target.js): every session with something in it is offered,
+// whatever it holds, and with none to join (or no list to read) the clip goes to a new session without asking.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chooseSession, sessionChoices } from "../ui/annotate-target.js";
+import { chooseSession, sessionChoices, sessionContents } from "../ui/annotate-target.js";
 
-const session = (id, name, clips, pictures = false) => ({ id, name, pictures, clips: Array.from({ length: clips }, (_, i) => ({ id: `${id}${i}` })) });
+const session = (id, name, videos, pictures = 0) => ({ id, name, clips: [
+  ...Array.from({ length: videos }, (_, i) => ({ id: `${id}v${i}`, media: "video" })),
+  ...Array.from({ length: pictures }, (_, i) => ({ id: `${id}p${i}`, media: "picture" })),
+] });
 
-test("only sessions of videos with clips are offered, in the engine's order, with their clip count", () => {
+test("every session with clips or pictures is offered, in the engine's order, saying what it holds", () => {
   const choices = sessionChoices([
     session("s1", "Pressing", 3),
-    session("s2", "Boards", 2, true), // pictures: a video cannot join it
+    session("s2", "Boards", 0, 2),
     session("s3", "", 1),
-    session("s4", "Empty", 0),
+    session("s4", "Talk", 2, 1),
+    session("s5", "Empty", 0),
     null,
   ]);
   assert.deepEqual(choices, [
     { id: "s1", name: "Pressing", detail: "3 clips" },
+    { id: "s2", name: "Boards", detail: "2 pictures" },
     { id: "s3", name: "Session", detail: "1 clip" },
+    { id: "s4", name: "Talk", detail: "2 clips, 1 picture" },
   ]);
   assert.deepEqual(sessionChoices(undefined), []);
+  assert.equal(sessionContents([{ media: "picture" }]), "1 picture");
 });
 
-test("with no session of videos to join, or no list to read, the clip goes to a new session unasked", async () => {
+test("with no session to join, or no list to read, the clip goes to a new session unasked", async () => {
   const asked = [];
   globalThis.fetch = async (path) => {
     asked.push(path);
-    return { ok: true, json: async () => ({ sessions: [session("s2", "Boards", 2, true)] }) };
+    return { ok: true, json: async () => ({ sessions: [session("s5", "Empty", 0)] }) };
   };
   assert.deepEqual(await chooseSession("p 1", null), { sessionId: null });
   assert.deepEqual(asked, ["/api/editor-sessions/p%201"]);

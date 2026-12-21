@@ -1,14 +1,21 @@
-// Where an Annotate button sends its clip: a new session, or a session of videos the project already has. Used by
-// every Annotate button outside the Annotate tab (save-clip.js, filters.js). With no session to join there is nothing
-// to ask, so the clip goes straight to a new session as before.
+// Where an Annotate button sends its clip or frame: a new session, or any session the project already has (a session
+// holds videos, pictures or both). Used by every Annotate button outside the Annotate tab (save-clip.js, filters.js,
+// picture-to-annotate.js). With no session to join there is nothing to ask, so it goes straight to a new session.
 
 const enc = encodeURIComponent;
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
-/** The sessions a video can join (sessions of pictures cannot), newest first as the engine lists them. */
+/** "3 clips", "2 pictures" or "2 clips, 1 picture": what a session holds. */
+export const sessionContents = (clips) => {
+  const pictures = clips.filter((clip) => clip?.media === "picture").length;
+  const videos = clips.length - pictures;
+  return [videos ? plural(videos, "clip") : "", pictures ? plural(pictures, "picture") : ""].filter(Boolean).join(", ");
+};
+
+/** The sessions a clip or picture can join: every session with something in it, newest first as the engine lists them. */
 export const sessionChoices = (sessions) => (Array.isArray(sessions) ? sessions : [])
-  .filter((session) => session && !session.pictures && Array.isArray(session.clips) && session.clips.length)
-  .map((session) => ({ id: session.id, name: String(session.name || "Session"), detail: plural(session.clips.length, "clip") }));
+  .filter((session) => session && Array.isArray(session.clips) && session.clips.length)
+  .map((session) => ({ id: session.id, name: String(session.name || "Session"), detail: sessionContents(session.clips) }));
 
 const loadChoices = async (projectId) => {
   const response = await fetch(`/api/editor-sessions/${enc(projectId)}`);
@@ -22,7 +29,7 @@ let open = null; // the menu on show, so a second press closes it rather than st
 /**
  * Ask where `count` clip(s) go, in a menu under `anchor`. Resolves to {sessionId: null} for a new session,
  * {sessionId, name} for an existing one, or null when the analyst closes the menu (Esc, a click elsewhere, Tab).
- * When the project has no session of videos it resolves to a new session without asking. If the sessions cannot be
+ * When the project has no session yet it resolves to a new session without asking. If the sessions cannot be
  * read the clip still goes to a new session (what every Annotate button did before sessions could be joined).
  */
 export async function chooseSession(projectId, anchor, { count = 1 } = {}) {

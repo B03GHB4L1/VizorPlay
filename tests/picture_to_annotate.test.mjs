@@ -33,8 +33,8 @@ test("sendPicture posts bytes and a name, never a path", async (t) => {
 });
 
 test("sendPicture reports the engine's refusal", async (t) => {
-  t.mock.method(globalThis, "fetch", async () => ({ ok: false, status: 400, json: async () => ({ error: "Pictures and videos go in separate sessions." }) }));
-  await assert.rejects(sendPicture("p1", new Blob([]), "x.png"), /separate sessions/);
+  t.mock.method(globalThis, "fetch", async () => ({ ok: false, status: 400, json: async () => ({ error: "A picture must be under 20 MB." }) }));
+  await assert.rejects(sendPicture("p1", new Blob([]), "x.png"), /under 20 MB/);
   await assert.rejects(sendPicture("", new Blob([]), "x.png"), /Open a saved project/);
 });
 

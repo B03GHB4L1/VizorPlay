@@ -589,36 +589,76 @@ class EditorApiTests(unittest.TestCase):
         self.assertEqual([clip["name"] for clip in sessions[0]["clips"]], ["Saka 34'", "Press", "Turnover", "Rice 61'"])
         self.assertEqual([item["name"] for item in sessions[0]["items"]], ["Saka 34'", "Press", "Turnover", "Rice 61'"])
 
-    def test_a_clip_from_the_app_cannot_join_a_session_of_pictures_and_leaves_nothing_behind(self):
+    def png(self, colour="green", size=(64, 36)):
         from io import BytesIO
         from PIL import Image
-        png = BytesIO()
-        Image.new("RGB", (64, 36), "green").save(png, "PNG")
-        picture = self.server.editor_clips.import_picture(self.project["id"], png.getvalue(), "board.png")
-        boards = self.server.editor_clips.add_to_session(self.project["id"], picture["id"], None, "Boards")
-        clips_dir = self.data / "projects" / self.project["id"] / "clips"
-        before = sorted(path.name for path in clips_dir.iterdir()) if clips_dir.is_dir() else []
+        data = BytesIO()
+        Image.new("RGB", size, colour).save(data, "PNG")
+        return data.getvalue()
+
+    def test_one_session_holds_pictures_and_videos_from_every_path_in_any_order(self):
+        # A picture first, then a clip from the app, then a video and a picture from this computer, then a frame-style
+        # picture from the page: all in one session, in the order they came, nothing refused.
+        picture = self.server.editor_clips.import_picture(self.project["id"], self.png(), "board.png")
+        session = self.server.editor_clips.add_to_session(self.project["id"], picture["id"], None, "Mixed")
         status, result = self.call("/api/editor/clips", {"project_id": self.project["id"], "media": "previewtoken",
-                                                          "name": "Saka 34'.mp4", "session_id": boards["id"]})
-        self.assertEqual(status, 400, result)
-        self.assertIn("pictures", result["error"])
-        after = sorted(path.name for path in clips_dir.iterdir()) if clips_dir.is_dir() else []
-        self.assertEqual(after, before, "the refused clip was not copied in")
-        self.assertEqual([[clip["name"] for clip in session["clips"]] for session in self.sessions()], [["board"]])
+                                                          "name": "Saka 34'.mp4", "session_id": session["id"]})
+        self.assertEqual(status, 201, result)
+        video = make_clip(self.data / "Downloads" / "Press.mp4", seconds=1)
+        still = self.data / "Downloads" / "Shape.png"
+        still.write_bytes(self.png("blue", (80, 45)))
+        status, result = self.add_local([video, still], session_id=session["id"])
+        self.assertEqual(status, 201, result)
+        self.assertEqual([clip.get("kind", "video") for clip in result["clips"]], ["video", "picture"])
+        request = Request(f"{self.base}/api/editor-pictures/{self.project['id']}?to={session['id']}", data=self.png("red"),
+                          method="POST", headers={"Content-Type": "application/octet-stream", "X-File-Name": "Late.png"})
+        with urlopen(request, timeout=10) as response:
+            self.assertEqual(json.loads(response.read())["session"]["id"], session["id"])
+        [mixed] = self.sessions()
+        self.assertEqual([(clip["name"], clip["media"]) for clip in mixed["clips"]],
+                         [("board", "picture"), ("Saka 34'", "video"), ("Press", "video"), ("Shape", "picture"), ("Late", "picture")])
+        self.assertNotIn("pictures", mixed)  # no kind of session any more
+        # A picture is held for five seconds until it is changed; a video plays for its own length.
+        self.assertEqual([clip["seconds"] for clip in mixed["clips"] if clip["media"] == "picture"], [5.0, 5.0, 5.0])
+        # Moving a video into a session that began with a picture, and a picture into one of videos, both work.
+        other = self.server.editor_clips.add_to_session(self.project["id"], picture["id"], None, "Elsewhere")
+        status, _ = self.call(f"/api/editor-sessions/{self.project['id']}/move-clip",
+                              {"session_id": other["id"], "clip_id": result["clips"][0]["id"]})
+        self.assertEqual(status, 200)
+        moved = next(each for each in self.sessions() if each["id"] == other["id"])
+        self.assertEqual([clip["media"] for clip in moved["clips"]], ["picture", "video"])
+
+    def test_a_picture_is_held_for_the_seconds_set_in_its_session(self):
+        picture = self.server.editor_clips.import_picture(self.project["id"], self.png(), "board.png")
+        session = self.server.editor_clips.add_to_session(self.project["id"], picture["id"], None, "Talk")
+        status, result = self.call("/api/editor/clips", {"project_id": self.project["id"], "media": "previewtoken",
+                                                          "name": "Saka 34'.mp4", "session_id": session["id"]})
+        self.assertEqual(status, 201, result)
+        hold = f"/api/editor-sessions/{self.project['id']}/hold"
+        status, answer = self.call(hold, {"session_id": session["id"], "clip_id": picture["id"], "seconds": 7.5})
+        self.assertEqual(status, 200, answer)
+        [held] = answer["sessions"]
+        self.assertEqual(held["items"][0]["seconds"], 7.5)
+        self.assertEqual(held["clips"][1]["media"], "video")
+        for refused in (0.2, 31, True, "5", None):
+            status, _ = self.call(hold, {"session_id": session["id"], "clip_id": picture["id"], "seconds": refused})
+            self.assertEqual(status, 400, refused)
+        status, answer = self.call(hold, {"session_id": session["id"], "clip_id": result["clip"]["id"], "seconds": 3})
+        self.assertEqual(status, 400)
+        self.assertIn("video plays for its own length", answer["error"])
+        status, _ = self.call(hold, {"session_id": "s" + "b" * 16, "clip_id": picture["id"], "seconds": 3})
+        self.assertEqual(status, 404)
+        # The hold goes with the picture: moved to another session, it starts again at five seconds.
+        other = self.server.editor_clips.add_to_session(self.project["id"], result["clip"]["id"], None, "Other")
+        self.server.editor_clips.add_to_session(self.project["id"], picture["id"], other["id"])
+        moved = next(each for each in self.sessions() if each["id"] == other["id"])
+        self.assertEqual(moved["clips"][1]["seconds"], 5.0)
 
     def test_clips_from_this_computer_are_refused_where_they_cannot_go(self):
         clip = make_clip(self.data / "Downloads" / "One.mp4", seconds=1)
-        # A picture session takes no videos, and is refused before any dialog opens.
-        from io import BytesIO
-        from PIL import Image
-        png = BytesIO()
-        Image.new("RGB", (64, 36), "green").save(png, "PNG")
-        picture = self.server.editor_clips.import_picture(self.project["id"], png.getvalue(), "board.png")
-        session = self.server.editor_clips.add_to_session(self.project["id"], picture["id"], None, "Boards")
+        notes = self.data / "Downloads" / "notes.txt"
+        notes.write_text("not a video", encoding="utf-8")
         with patch("packaging.clipmaker_api_server.choose_video_files") as dialog:
-            status, result = self.call("/api/editor/clips/local", {"project_id": self.project["id"], "session_id": session["id"]})
-            self.assertEqual(status, 400, result)
-            self.assertIn("pictures", result["error"])
             status, _ = self.call("/api/editor/clips/local", {"project_id": self.project["id"], "session_id": "s" + "a" * 16})
             self.assertEqual(status, 404)
             status, _ = self.call("/api/editor/clips/local", {"project_id": self.project["id"], "session_id": "../x"})
@@ -629,6 +669,12 @@ class EditorApiTests(unittest.TestCase):
         status, result = self.add_local([clip] * 21)
         self.assertEqual(status, 400, result)
         self.assertIn("up to 20", result["error"])
+        status, result = self.add_local([clip, notes])
+        self.assertEqual(status, 400, result)
+        self.assertIn("not a video or a picture", result["error"])
+        self.assertEqual(self.sessions(), [], "nothing was kept from a refused choice")
+        status, _ = self.call(f"/api/editor-pictures/{self.project['id']}?to=s{'c' * 16}", {"x": 1})
+        self.assertEqual(status, 404)
 
     def test_a_clip_the_player_cannot_open_is_converted(self):
         mine = self.data / "Downloads" / "Odegaard.mkv"

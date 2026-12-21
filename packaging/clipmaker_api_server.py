@@ -460,7 +460,9 @@ def choose_video_file(title: str = PICKER_TITLES["1H"]) -> Path | None:
             parent=root,
             title=title,
             filetypes=[
-                ("Video files", " ".join(f"*{suffix}" for suffix in sorted(VIDEO_SUFFIXES))),
+                ("Videos and pictures", " ".join(f"*{suffix}" for suffix in sorted(VIDEO_SUFFIXES | PICTURE_SUFFIXES))),
+                ("Videos", " ".join(f"*{suffix}" for suffix in sorted(VIDEO_SUFFIXES))),
+                ("Pictures", " ".join(f"*{suffix}" for suffix in sorted(PICTURE_SUFFIXES))),
                 ("All files", "*.*"),
             ],
         )
@@ -469,11 +471,12 @@ def choose_video_file(title: str = PICKER_TITLES["1H"]) -> Path | None:
     return Path(selected).resolve() if selected else None
 
 
-MAX_PICKED_VIDEOS = 20  # videos added to Annotate at once
+MAX_PICKED_VIDEOS = 20  # videos and pictures added to Annotate at once
+PICTURE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}  # the pictures the engine keeps (telestration/pictures.py)
 
 
 def choose_video_files(title: str) -> list[Path]:
-    """The system's own file dialog, several videos allowed (Ctrl or Shift on Windows and Linux, Cmd or Shift on
+    """The system's own file dialog for videos and pictures, several allowed (Ctrl or Shift on Windows and Linux, Cmd or Shift on
     a Mac). [] when the analyst cancels.
 
     VIZORPLAY_TEST_VIDEO_PICK (set only by the test harness) names a text file holding the paths to return, one a
@@ -514,7 +517,9 @@ def choose_video_files(title: str) -> list[Path]:
             parent=root,
             title=title,
             filetypes=[
-                ("Video files", " ".join(f"*{suffix}" for suffix in sorted(VIDEO_SUFFIXES))),
+                ("Videos and pictures", " ".join(f"*{suffix}" for suffix in sorted(VIDEO_SUFFIXES | PICTURE_SUFFIXES))),
+                ("Videos", " ".join(f"*{suffix}" for suffix in sorted(VIDEO_SUFFIXES))),
+                ("Pictures", " ".join(f"*{suffix}" for suffix in sorted(PICTURE_SUFFIXES))),
                 ("All files", "*.*"),
             ],
         )
@@ -2263,9 +2268,6 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if session_id is not None and not self.editor_clips.has_session(project_id, session_id):
             self.send_post_error(HTTPStatus.NOT_FOUND, "That annotate session is not in the project any more.")
             return
-        if session_id is not None and self.editor_clips.holds_pictures(project_id, session_id):
-            # Checked before the copy, so a refused clip leaves nothing behind in the project.
-            raise ValueError("That session holds pictures. Put videos in a session of their own.")
         clip = self.editor_clips.import_clip(project_id, source, str(body.get("name") or ""))
         try:
             # Several clips sent together share one session; a single clip starts its own.
@@ -2277,8 +2279,8 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         self.send_json(HTTPStatus.CREATED, {"clip": clip, "session": session})
 
     def annotate_local_clip(self, body: dict[str, Any]) -> None:
-        """Open the system's file dialog and copy the videos chosen there (one or several) into the project: into the
-        annotate session `session_id`, or together into a new session.
+        """Open the system's file dialog and copy the videos and pictures chosen there (one or several, of either kind)
+        into the project: into the annotate session `session_id`, or together into a new session.
 
         The browser never names a path: the engine asks the analyst, so only files they pick can be read."""
         if not isinstance(body, dict) or set(body) - {"project_id", "session_id"}:
@@ -2294,17 +2296,20 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             if not clips.has_session(project_id, session_id):
                 self.send_post_error(HTTPStatus.NOT_FOUND, "That annotate session is not in the project any more.")
                 return
-            if clips.holds_pictures(project_id, session_id):
-                raise ValueError("This session holds pictures. Put videos in a session of their own.")
         selected = choose_video_files("Choose clips to annotate")
         if not selected:
             self.send_json(HTTPStatus.OK, {"cancelled": True})
             return
         if len(selected) > MAX_PICKED_VIDEOS:
-            raise ValueError(f"Choose up to {MAX_PICKED_VIDEOS} videos at a time.")
+            raise ValueError(f"Choose up to {MAX_PICKED_VIDEOS} files at a time.")
+        from telestration import pictures
         for each in selected:
-            if each.suffix.lower() not in VIDEO_SUFFIXES or not each.is_file():
-                raise ValueError(f"{each.name} is not a video: choose MP4, MKV, MOV, AVI, WebM, M4V or TS files.")
+            suffix = each.suffix.lower()
+            if suffix not in VIDEO_SUFFIXES | PICTURE_SUFFIXES or not each.is_file():
+                raise ValueError(f"{each.name} is not a video or a picture: choose MP4, MKV, MOV, AVI, WebM, M4V or TS "
+                                 "videos, or PNG, JPEG or WebP pictures.")
+            if suffix in PICTURE_SUFFIXES and each.stat().st_size > pictures.MAX_BYTES:
+                raise ValueError(f"{each.name} is over 20 MB; a picture must be smaller.")
 
         def work(cancel: Any, update: Any) -> dict[str, Any]:
             from telestration.clips import ImportCancelled
@@ -2318,8 +2323,11 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 for number, each in enumerate(selected):
                     def share(done: int, total: int, number: int = number) -> None:
                         update(number * max(1, total) + min(done, total), len(selected) * max(1, total))
-                    clip = clips.import_clip(project_id, each, each.stem, local=True, progress=share, cancel=cancel,
-                                             playable=playable)
+                    if each.suffix.lower() in PICTURE_SUFFIXES:
+                        clip = clips.import_picture(project_id, each.read_bytes(), each.name)
+                    else:
+                        clip = clips.import_clip(project_id, each, each.stem, local=True, progress=share, cancel=cancel,
+                                                 playable=playable)
                     added.append(clip)
                     update(number + 1, len(selected))
                     if cancel.is_set():
@@ -2339,7 +2347,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             return {"clip": added[0], "clips": added, "session": session}
 
         # Copying or converting long clips takes a while: it runs in the background and the page polls its progress.
-        names = selected[0].name if len(selected) == 1 else f"{len(selected)} videos"
+        names = selected[0].name if len(selected) == 1 else f"{len(selected)} files"
         self.send_json(HTTPStatus.ACCEPTED, {"job": self.tracking_jobs.start(work), "file": names, "count": len(selected)})
 
     def _forget_clips(self, project_id: str, added: list[dict[str, Any]]) -> None:
@@ -2351,17 +2359,21 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                 pass
 
     def annotate_picture(self, project_id: str) -> None:
-        """POST /api/editor-pictures/<project id>?to=new|frames: a picture to annotate, as the body (PNG, JPEG or
-        WebP; the page converts anything else to PNG first), its name in X-File-Name. It becomes a one-frame clip in
-        a new session of its own ("new", a picture chosen on this computer) or in the project's "Match frames"
-        session ("frames", a frame sent from one of the app's players). The body is bytes, never a path."""
+        """POST /api/editor-pictures/<project id>?to=new|frames|<session id>: a picture to annotate, as the body (PNG,
+        JPEG or WebP; the page converts anything else to PNG first), its name in X-File-Name. It becomes a one-frame
+        clip in a new session of its own ("new"), in the project's "Match frames" session ("frames", a frame sent from
+        one of the app's players), or at the end of a saved session (its id), beside any videos and pictures there.
+        The body is bytes, never a path."""
         from telestration import pictures
         from telestration.clips import FRAMES_SESSION, PROJECT_ID
         target = parse_qs(urlparse(self.path).query).get("to", ["new"])[0]
-        if target not in ("new", "frames"):
+        if target not in ("new", "frames") and not SESSION_ID.match(target):
             raise ValueError("Unknown picture destination.")
         if not PROJECT_ID.match(project_id or "") or self.store.get(project_id) is None:
             raise ValueError("Open a saved project before adding a picture.")
+        if target not in ("new", "frames") and not self.editor_clips.has_session(project_id, target):
+            self.send_post_error(HTTPStatus.NOT_FOUND, "That annotate session is not in the project any more.")
+            return
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length <= 0 or length > pictures.MAX_BYTES:
             raise ValueError("A picture must be under 20 MB.")
@@ -2375,6 +2387,8 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             if target == "frames":
                 session = clips.add_to_session(project_id, clip["id"], clips.frames_session(project_id), FRAMES_SESSION,
                                                frames=True)
+            elif target != "new":
+                session = clips.add_to_session(project_id, clip["id"], target)
             else:
                 session = clips.add_to_session(project_id, clip["id"], None, clip["name"])
         except BaseException:
@@ -2442,6 +2456,13 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                     clips.update_card(project_id, session_id, card_id, body.get("card") if isinstance(body.get("card"), dict) else {})
                 else:
                     clips.remove_card(project_id, session_id, card_id)
+            elif action == "hold":
+                # How long a picture is held in the session's sequence.
+                if not SESSION_ID.match(session_id):
+                    raise ValueError("Invalid annotate session.")
+                if not CLIP_ID.match(clip_id):
+                    raise ValueError("Invalid clip id.")
+                clips.hold_picture(project_id, session_id, clip_id, body.get("seconds"))
             elif action == "move-clip":
                 # Bring a clip from another session into this one (the sequence's Add clip).
                 if not SESSION_ID.match(session_id) or not clips.has_session(project_id, session_id):

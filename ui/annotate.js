@@ -241,7 +241,7 @@ const showTime = () => {
   const at = source();
   const frozen = at.freeze !== null ? ` · <span class="is-frozen">${boardNow() ? "board" : "frozen"}</span>` : "";
   // Times are the sequence's: this clip alone when it is not in one.
-  const where = card ? ' · <span class="is-frozen">card</span>'
+  const where = card ? ` · <span class="is-frozen">${cardEntry()?.media === "picture" ? "picture" : "card"}</span>`
     : ` · frame ${at.frame + 1}/${timing.frames}${doc.value.parts?.length > 1 ? ` · part ${partAt(doc.value, clip, at.frame).index + 1}/${doc.value.parts.length}` : ""}${frozen}`;
   $("[data-time]").innerHTML = `${formatTime(seqTime())} / ${formatTime(seqTotal())}${where}`;
   if (speedTrack) showSpeed();
@@ -4067,17 +4067,31 @@ const exportSequence = async (session) => {
   exporting = run;
   $("[data-export]").disabled = true;
   exportStatus("Starting sequence export...", 0);
-  const count = session.clips.length;
+  const videos = session.clips.filter((each) => each.media !== "picture");
+  const count = videos.length;
   const items = []; // what the engine joins, in play order
   let done = 0;
   try {
     for (const entry of session.items) {
+      if (entry.media === "picture") {
+        // A picture is drawn here with its drawings, at its own size, and held for its seconds (fitted to the
+        // first video's frame, on black, by the engine).
+        exportStatus(`Drawing ${entry.name}...`, (done / Math.max(1, count)) * DRAWING_SHARE);
+        const canvas = await stillOf(entry.id);
+        const png = await new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The picture could not be drawn."))), "image/png"));
+        const response = await fetch("/api/editor-sequences/cards", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: png });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
+        items.push({ card: payload.card, seconds: entry.seconds });
+        if (run.cancelled) return;
+        continue;
+      }
       if (entry.kind === "card") {
         if (entry.type === "picture") {
           items.push({ picture: entry.picture_id, seconds: entry.seconds });
         } else {
-          // A text card is drawn here, at the first clip's size, and sent as a picture.
-          const first = session.clips[0];
+          // A text card is drawn here, at the first video's size, and sent as a picture.
+          const first = videos[0] || clip;
           const png = await drawTextCard(entry.text, first.width || clip.width, first.height || clip.height);
           const response = await fetch("/api/editor-sequences/cards", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: png });
           const payload = await response.json().catch(() => ({}));
@@ -4249,8 +4263,10 @@ const clipCache = new Map(); // clip id -> the engine's answer for it ({clip, an
 let card = null; // the card under the playhead: {id, elapsed}
 let cardRun = null; // while a card plays: {wall, from}
 let layoutKey = "";
+// A picture in the session is held for its seconds, as a card is; a video plays for its parts and freezes.
+const heldStill = (item) => item.kind === "card" || item.media === "picture";
 const lengthOf = (item) => {
-  if (item.kind !== "clip") return clipSeconds(item);
+  if (item.kind !== "clip" || item.media === "picture") return clipSeconds(item);
   if (item.id === clipId) return total();
   return clipCache.get(item.id)?.seconds ?? clipSeconds(item);
 };
@@ -4300,8 +4316,8 @@ function renderGhosts(layout, all) {
     return mark;
   };
   for (const entry of layout) {
-    if (entry.kind === "card") {
-      rows.parts.push(block("annotate-ghost is-card", entry.start, entry.length, cardName(entry, pictureList)));
+    if (heldStill(entry)) {
+      rows.parts.push(block("annotate-ghost is-card", entry.start, entry.length, entry.kind === "card" ? cardName(entry, pictureList) : entry.name));
       continue;
     }
     if (entry.id === clipId) continue;
@@ -4331,7 +4347,7 @@ async function seekSequence(t, andPlay = false) {
   const entry = entryAt(layout, Math.min(end, Math.max(0, t)));
   if (!entry) return;
   const at = Math.min(entry.length, Math.max(0, t - entry.start));
-  if (entry.kind === "card") { enterCard(entry, at, andPlay); return; }
+  if (heldStill(entry)) { enterCard(entry, at, andPlay); return; }
   if (entry.id === clipId) {
     seekOutput(at);
     if (andPlay) play();
@@ -4359,20 +4375,61 @@ function advanceFrom(entry) {
 // Load the next clip after the playhead into the standby video, so the cut to it is instant.
 const preloadNext = () => {
   const now = seqTime();
-  const next = seqLayout().find((entry) => entry.kind === "clip" && entry.id !== clipId && entry.start >= now - 1e-6);
+  const next = seqLayout().find((entry) => entry.kind === "clip" && entry.media !== "picture" && entry.id !== clipId && entry.start >= now - 1e-6);
   if (next) preloadClip(next.id);
 };
 
-// A card under the playhead fills the stage, as it will in the export.
+// A picture of the session, drawn once at its own size with its drawings finished, as the sequence shows and
+// exports it (its drawings are edited with the picture open). Resolves a canvas.
+const STILL_STATE = { alpha: 1, draw: 1, scale: 1, offsetY: 0, pulse: null };
+const stills = new Map(); // picture clip id -> Promise<canvas>
+const loadImage = (url) => new Promise((resolve, reject) => {
+  const image = new Image();
+  image.onload = () => resolve(image);
+  image.onerror = () => reject(new Error("A picture in this session could not be shown. It may have been moved out of the project."));
+  image.src = url;
+});
+const drawStill = async (opened) => {
+  const image = await loadImage(opened.url);
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth || opened.clip.width;
+  canvas.height = image.naturalHeight || opened.clip.height;
+  const context = canvas.getContext("2d");
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const value = opened.annotations || { items: [] };
+  await cutoutsReady(value.items || []);
+  const { shown } = overlayKey(value, 0, null, opened.clip);
+  for (let index = 0; index < shown.length; index += 2) drawItem(context, projectItems([shown[index]], null)[0], canvas.width, canvas.height, STILL_STATE, image);
+  return canvas;
+};
+const stillOf = (id) => {
+  if (!stills.has(id)) {
+    const drawn = fetchClip(id).then(drawStill);
+    stills.set(id, drawn);
+    drawn.catch(() => stills.delete(id));
+  }
+  return stills.get(id);
+};
+
+// A card or a picture under the playhead fills the stage, as it will in the export.
 const showCardOn = (entry) => {
   stage.classList.add("is-card");
-  const key = `${entry.id}|${entry.type}|${entry.text || ""}|${entry.picture_id || ""}`;
+  const still = entry.media === "picture";
+  const key = still ? `${entry.id}|still` : `${entry.id}|${entry.type}|${entry.text || ""}|${entry.picture_id || ""}`;
   let shown = stage.querySelector(".annotate-card-show");
   if (shown?.dataset.card === key) return;
   shown?.remove();
-  shown = Object.assign(document.createElement("div"), { className: "annotate-card-show" });
+  shown = Object.assign(document.createElement("div"), { className: `annotate-card-show${still ? " is-still" : ""}` });
   shown.dataset.card = key;
-  if (entry.type === "picture") {
+  if (still) {
+    const holder = shown;
+    stillOf(entry.id).then((canvas) => {
+      const copy = Object.assign(document.createElement("canvas"), { width: canvas.width, height: canvas.height });
+      copy.getContext("2d").drawImage(canvas, 0, 0);
+      copy.setAttribute("aria-label", entry.name);
+      holder.replaceChildren(copy);
+    }).catch((error) => holder.replaceChildren(Object.assign(document.createElement("p"), { textContent: error.message })));
+  } else if (entry.type === "picture") {
     const picture = pictureList.find((each) => each.id === entry.picture_id);
     shown.append(picture ? Object.assign(document.createElement("img"), { src: picture.url, alt: "" })
       : Object.assign(document.createElement("p"), { textContent: "This card's picture is not in the project any more." }));
@@ -4632,6 +4689,7 @@ const start = async () => {
           .forEach((item) => fetchClip(item.id).then(() => { layoutKey = ""; movePlayhead(); }).catch(() => {}));
         layoutKey = "";
         movePlayhead();
+        showTime(); // a card's or picture's new seconds change the sequence's length
       },
       onSeek: (id) => {
         const entry = seqLayout().find((each) => each.id === id);
@@ -4676,8 +4734,8 @@ async function showPicture(opened) {
       if (!target) return null;
       return Object.assign(document.createElement("a"), { href: editorUrl(projectId, target.id), textContent: text, title: `${label}: ${target.name}`, ariaLabel: `${label}: ${target.name}` });
     };
-    note.replaceChildren(`In session “${session.name}”${session.clips.length > 1 ? ` · picture ${place + 1} of ${session.clips.length}` : ""}`,
-      ...[link("‹ Previous", "Previous picture", place - 1), link("Next ›", "Next picture", place + 1)].filter(Boolean));
+    note.replaceChildren(`In session “${session.name}”${session.clips.length > 1 ? ` · ${place + 1} of ${session.clips.length}` : ""}`,
+      ...[link("‹ Previous", "Previous in the session", place - 1), link("Next ›", "Next in the session", place + 1)].filter(Boolean));
     note.hidden = false;
   } catch {
     // The note only says where the picture is; the picture itself is open.

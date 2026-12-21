@@ -6,10 +6,10 @@
     <link rel="icon" href="assets/brand/vizorplay-mark.svg" type="image/svg+xml" />
   <title>VizorPlay - Annotate</title>
   <link rel="stylesheet" href="styles.css?v=14" /><link rel="stylesheet" href="filters.css?v=2" /><link rel="stylesheet" href="compact.css?v=15" />
-  <link rel="stylesheet" href="design.css?v=12" /><link rel="stylesheet" href="analysis/native.css?v=12" /><link rel="stylesheet" href="annotate.css?v=41" />
+  <link rel="stylesheet" href="design.css?v=12" /><link rel="stylesheet" href="analysis/native.css?v=12" /><link rel="stylesheet" href="annotate.css?v=42" />
     <link rel="stylesheet" href="theme-dark.css?v=3" /><link rel="stylesheet" href="theme.css?v=3" />
   <link rel="preload" href="assets/fonts/GeistMono-Variable.ttf" as="font" type="font/ttf" crossorigin />
-  <script type="module" src="annotate.js?v=44"></script>
+  <script type="module" src="annotate.js?v=46"></script>
   <script type="module" src="update.js?v=1"></script>
   <script type="module" src="audio-warm.js?v=2"></script>
 </head>
@@ -52,12 +52,12 @@
     <section class="annotate-library" data-library aria-labelledby="library-title" hidden>
       <div class="annotate-library-head">
         <h2 id="library-title">Sessions in this project</h2>
-        <p class="annotate-muted">Each session keeps its clips and drawings. To start one, tick clips on the Filter page and choose Annotate, press Annotate on any clip, add videos or a picture that are already on this computer, or send a frame from any player with Frame to Annotate.</p>
+        <p class="annotate-muted">Each session keeps its clips and drawings. To start one, tick clips on the Filter page and choose Annotate, press Annotate on any clip, add videos and pictures that are already on this computer, or send a frame from any player with Frame to Annotate.</p>
         <div class="annotate-library-add">
-          <button type="button" class="annotate-primary" data-library-add title="Choose one or more video files from this computer (hold Ctrl, Cmd or Shift to pick several): they go into one new session. A copy goes into the project, so the originals are never changed.">Add clips from this computer</button>
+          <button type="button" class="annotate-primary" data-library-add title="Choose videos and pictures from this computer (hold Ctrl, Cmd or Shift to pick several): they go into one new session. A copy goes into the project, so the originals are never changed.">Add from this computer</button>
           <label class="annotate-session-tool annotate-library-picture" title="Choose a picture (PNG, JPEG, WebP, GIF, BMP, AVIF) to draw on. A copy goes into the project as a session of its own."><input type="file" accept="image/*" data-library-picture /><span>Add a picture</span></label>
           <span class="annotate-muted" data-library-add-status role="status"></span>
-          <progress class="annotate-library-progress" data-library-add-progress max="1" aria-label="Adding the clip" hidden></progress>
+          <progress class="annotate-library-progress" data-library-add-progress max="1" aria-label="Adding from this computer" hidden></progress>
           <button type="button" class="annotate-session-tool" data-library-add-cancel hidden>Cancel</button>
         </div>
       </div>
@@ -152,7 +152,7 @@
             <button type="button" class="annotate-tl-split" data-split title="Cut the clip into two parts at the playhead (X)">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v13"/><path d="M3.5 4.5l3 3.5-3 3.5M12.5 4.5l-3 3.5 3 3.5"/></svg>Split</button>
             <span class="annotate-tl-seq" data-sequence-tools hidden>
-              <select data-sequence-add aria-label="Add a clip from this computer or another session" title="Add clips to this session: videos from this computer (you can pick several), or a clip from another session"></select>
+              <select data-sequence-add aria-label="Add videos or pictures from this computer or another session" title="Add to this session: videos and pictures from this computer (you can pick several), or a clip or picture from another session"></select>
               <span class="annotate-muted annotate-seq-add-status" data-sequence-add-status role="status"></span>
               <progress class="annotate-library-progress" data-sequence-add-progress max="1" aria-label="Adding clips" hidden></progress>
               <button type="button" class="annotate-session-tool" data-sequence-add-cancel hidden>Cancel</button>
@@ -173,6 +173,14 @@
             <button type="button" data-card-remove>Delete</button>
             <button type="button" data-card-cancel>Close</button>
             <span class="annotate-card-error" data-card-error role="alert"></span>
+          </form>
+          <form class="annotate-card-form" data-hold-form aria-label="Picture in the sequence" hidden>
+            <span class="annotate-hold-name" data-hold-name></span>
+            <label>Seconds<input type="number" data-hold-seconds min="0.5" max="30" step="0.5" value="5"></label>
+            <button type="submit">Save</button>
+            <a class="annotate-hold-open" data-hold-open>Open to draw on it</a>
+            <button type="button" data-hold-close>Close</button>
+            <span class="annotate-card-error" data-hold-error role="alert"></span>
           </form>
           <div class="annotate-tl-scroll" data-tl-scroll>
             <div class="annotate-tl-body" data-tl-body>
