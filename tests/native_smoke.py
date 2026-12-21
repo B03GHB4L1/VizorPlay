@@ -160,6 +160,33 @@ def check_app_player(driver, wait, base, element, evidence, project_id):
     stage(evidence, f"libmpv played and stepped one frame from {before:.3f} s")
 
 
+# A page that never got going: which of its scripts import, whether the engine answers, and what it is showing.
+PAGE_REPORT = """
+const done = arguments[arguments.length - 1];
+const scripts = [...document.querySelectorAll('script[type="module"]')].map((s) => s.getAttribute("src"));
+const attempt = (url) => import(new URL(url, location.href).href).then(() => "ok", (e) => String(e && e.stack || e));
+const timed = (promise) => Promise.race([promise, new Promise((r) => setTimeout(() => r("no answer in 5 s"), 5000))]);
+Promise.all([
+  ...scripts.map((url) => timed(attempt(url)).then((result) => [url, result])),
+  timed(fetch("/api/health").then((r) => r.status, (e) => String(e))).then((r) => ["/api/health", r]),
+  timed(window.vizorCodecsReady || Promise.resolve("none")).then((r) => ["vizorCodecsReady", JSON.stringify(r)]),
+]).then((results) => done({
+  url: location.href, readyState: document.readyState, visibility: document.visibilityState,
+  userAgent: navigator.userAgent, tauri: Boolean(window.__TAURI__?.core?.invoke),
+  engineState: document.querySelector("[data-engine-state]")?.outerHTML.slice(0, 300),
+  results: Object.fromEntries(results),
+}), (error) => done({ error: String(error) }));
+"""
+
+
+def page_report(driver) -> dict:
+    try:
+        driver.set_script_timeout(20)
+        return driver.execute_async_script(PAGE_REPORT)
+    except Exception as error:  # the page did not answer at all
+        return {"error": f"{type(error).__name__}: {error}"}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", required=True, type=Path)
@@ -394,6 +421,8 @@ def main():
                     try:
                         stage(evidence, "capture failure HTML before screenshot")
                         (evidence / "failure.html").write_text(driver.page_source, encoding="utf-8")
+                        stage(evidence, "ask the page what it loaded")
+                        (evidence / "failure-page.json").write_text(json.dumps(page_report(driver), indent=2), encoding="utf-8")
                         driver.save_screenshot(str(evidence / "failure.png"))
                     except Exception:
                         (evidence / "diagnostics-failure.txt").write_text(traceback.format_exc(), encoding="utf-8")
