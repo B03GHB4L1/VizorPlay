@@ -188,7 +188,10 @@ DRAW = """
 const done = arguments[arguments.length - 1];
 const player = document.querySelector('[data-match-video]').player;
 const boxes = [{x: 0.1, y: 0.2, w: 0.3, h: 0.25, style: 'blur'}, {x: 0.6, y: 0.1, w: 0.3, h: 0.2, style: 'black'}];
+// A paused player only redraws its last picture; a step renders a fresh frame through the new shader, and
+// mpv lists that frame's render passes ("vo-passes").
 (arguments[0] ? player.setCover(boxes).then(() => player.setText('caption', 'VizorPlay launch test'))
+                .then(() => player.step(true))
               : player.setCover([]).then(() => player.setText('caption', null)))
   .then(() => done('ok'), (error) => done(String(error)));
 """
@@ -370,8 +373,8 @@ def main():
                         wait.until(lambda current: current.execute_script(
                             "const v=document.querySelector('[data-match-video]'); return v.videoWidth > 0 && v.currentTime > 0"))
                         element(PLAY_BUTTON).click()
-                        if sys.platform.startswith("linux"):
-                            check_linux_player(base, evidence)
+                        if sys.platform.startswith("linux") and not (launch == 0 and args.upgrade_from):
+                            check_linux_player(base, evidence)  # the released predecessor has no support report
                         if sys.platform == "win32" and not args.upgrade_from:
                             check_app_player(driver, wait, base, element, evidence, project_id)
                             driver.get(f"{base}/?project={project_id}")
