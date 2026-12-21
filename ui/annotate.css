@@ -599,3 +599,4 @@ body.annotate-page { overflow-y: auto; height: auto; min-height: 100vh; }
 .annotate-library-picture input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .annotate-library-picture:focus-within { outline: 2px solid var(--annotate-freeze); outline-offset: 2px; }
 .annotate-library-picture.is-busy { opacity: 0.6; pointer-events: none; }
+.annotate-session-adding { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }

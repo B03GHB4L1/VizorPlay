@@ -91,7 +91,9 @@ export async function showLibrary(root, projectId, onStatus = () => {}) {
     const titleBlock = el("div", "annotate-session-title");
     titleBlock.append(title, meta);
     const tools = el("div", "annotate-session-tools");
-    tools.append(open, rename, remove);
+    tools.append(open);
+    if (!session.pictures) tools.append(addTo(session, card));
+    tools.append(rename, remove);
     head.append(titleBlock, tools);
     card.append(head);
     if (session.clips.length === 1) return card; // one clip: the header already says it all
@@ -118,6 +120,58 @@ export async function showLibrary(root, projectId, onStatus = () => {}) {
     card.append(clips);
     return card;
   };
+
+  // "Add from this computer" on a saved session of videos: the chosen videos join the end of it, without opening it.
+  // Its own status line, bar and Cancel sit on the card while the copy runs.
+  const addTo = (session, card) => {
+    const button = el("button", "annotate-session-tool", "Add from this computer");
+    button.type = "button";
+    button.dataset.sessionAdd = session.id;
+    button.title = `Choose one or more videos from this computer to add to the end of "${session.name}" (hold Ctrl, Cmd or Shift to pick several)`;
+    button.onclick = async () => {
+      if (adding) return;
+      adding = true;
+      cardsBusy(true);
+      add.disabled = true;
+      fail("");
+      const row = el("div", "annotate-session-adding");
+      const status = el("span", "annotate-muted");
+      status.setAttribute("role", "status");
+      const bar = el("progress", "annotate-library-progress");
+      bar.max = 1;
+      bar.hidden = true;
+      bar.setAttribute("aria-label", `Adding clips to ${session.name}`);
+      const stop = el("button", "annotate-session-tool", "Cancel");
+      stop.type = "button";
+      stop.hidden = true;
+      row.append(status, bar, stop);
+      card.append(row);
+      let result = null;
+      try {
+        result = await addLocalClips(projectId, session.id, { status, bar, stop });
+      } catch (problem) {
+        fail(problem.message);
+      }
+      adding = false;
+      add.disabled = false;
+      if (!result) {
+        // Cancelled or refused: say so on the card for a moment, then leave the card as it was.
+        cardsBusy(false);
+        if (status.textContent) setTimeout(() => row.remove(), 4000);
+        else row.remove();
+        return;
+      }
+      const count = result.clips?.length || 1;
+      try {
+        render(await loadSessions(projectId));
+      } catch (problem) {
+        fail(problem.message);
+      }
+      addStatus.textContent = `Added ${count === 1 ? result.clip.name : `${count} clips`} to "${result.session.name}".`;
+    };
+    return button;
+  };
+  let adding = false;
 
   const renameInline = (title, session, button) => {
     const input = el("input", "annotate-session-rename");
@@ -153,15 +207,25 @@ export async function showLibrary(root, projectId, onStatus = () => {}) {
   const stop = root.querySelector("[data-library-add-cancel]");
   const idle = (text = "") => { add.disabled = false; addStatus.textContent = text; };
 
+  const cardsBusy = (busy) => { for (const button of root.querySelectorAll("[data-session-add]")) button.disabled = busy; };
   add.onclick = async () => {
+    if (adding) return;
+    adding = true;
     add.disabled = true;
+    cardsBusy(true);
     fail("");
     try {
       const result = await addLocalClips(projectId, null, { status: addStatus, bar, stop });
-      if (!result) return idle(addStatus.textContent);
+      if (!result) {
+        adding = false;
+        cardsBusy(false);
+        return idle(addStatus.textContent);
+      }
       addStatus.textContent = "Added. Opening it...";
       location.href = editorUrl(projectId, result.clip.id);
     } catch (problem) {
+      adding = false;
+      cardsBusy(false);
       idle();
       fail(problem.message);
     }

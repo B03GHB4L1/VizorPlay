@@ -388,6 +388,33 @@ class SharedUiTests(unittest.TestCase):
         self.assertIn('apiRequest("/api/previews/render"', handler)
         self.assertIn("annotateClip(result.file.url", handler)
 
+    def test_every_annotate_button_can_add_its_clip_to_a_saved_session(self):
+        # User request: a clip from inside the app can join a session the project already has, not only a new one.
+        save_clip = (UI / "save-clip.js").read_text(encoding="utf-8")
+        self.assertIn('import { chooseSession } from "./annotate-target.js";', save_clip)
+        self.assertIn("const chosen = target || await chooseSession(projectId, button);", save_clip)
+        self.assertIn("...(chosen.sessionId ? { session_id: chosen.sessionId } : {})", save_clip)
+        filters = (UI / "filters.js").read_text(encoding="utf-8")
+        handler = filters[filters.index('annotateButton.addEventListener("click"'):filters.index("async function annotateMany")]
+        # Asked before the clip is cut, so nobody waits for a render only to close the menu.
+        self.assertLess(handler.index("await chooseSession(activeMatch.id, annotateButton)"), handler.index('"/api/previews/render"'))
+        self.assertIn("activeMatch.id, target);", handler)
+        many = filters[filters.index("async function annotateMany"):]
+        self.assertIn("await chooseSession(activeMatch.id, annotateButton, { count: targets.length })", many)
+        self.assertIn("let session = target.sessionId ? { id: target.sessionId, name: target.name } : null;", many)
+        # The menu: a labelled menu of buttons, keyboard-driven, shown over a full-screen player too.
+        menu = (UI / "annotate-target.js").read_text(encoding="utf-8")
+        for hook in ('setAttribute("role", "menu")', 'setAttribute("role", "menuitem")', '"Escape"', '"ArrowDown"',
+                     "document.fullscreenElement || document.body", "!session.pictures"):
+            self.assertIn(hook, menu)
+        self.assertIn(".annotate-target {", (UI / "design.css").read_text(encoding="utf-8"))
+        for page in ("index.html", "code.html", "filters.html", "analysis.html", "annotate.html"):
+            self.assertIn("design.css?v=12", (UI / page).read_text(encoding="utf-8"), page)
+        # Saved sessions of videos take videos from this computer straight from the sessions page.
+        library = (UI / "annotate" / "library.js").read_text(encoding="utf-8")
+        self.assertIn("if (!session.pictures) tools.append(addTo(session, card));", library)
+        self.assertIn("await addLocalClips(projectId, session.id, { status, bar, stop })", library)
+
     def test_board_from_frame_is_wired_and_hides_the_transport_while_marking(self):
         # M7: the board button opens the pitch marks; transport and timeline step aside so the frame stays put.
         html = (UI / "annotate.html").read_text(encoding="utf-8")

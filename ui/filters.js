@@ -1,5 +1,6 @@
 import { saveProject, flushProject, newProject, rememberProject } from "./projects.js";
 import { annotateClip, revealFolder, saveClip, showSaved, showSaveError } from "./save-clip.js";
+import { chooseSession } from "./annotate-target.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
 import { createPlayer } from "./player.js?v=5";
 import { frameButton } from "./picture-to-annotate.js";
@@ -2770,12 +2771,15 @@ document.querySelector(".editor").addEventListener("keydown", (event) => {
 
 exportButton.addEventListener("click", startExport);
 
-// Annotate (export line): cut the clip in the player, then open it in the analyst editor.
+// Annotate (export line): ask which session it joins (a new one, or one the project has), cut the clip in the
+// player, then open it in the analyst editor.
 annotateButton.addEventListener("click", async () => {
   const targets = annotateTargets();
   if (targets.length > 1) return annotateMany(targets);
   const clip = targets[0];
   if (!clip || !activeMatch) return;
+  const target = await chooseSession(activeMatch.id, annotateButton);
+  if (!target) return; // the menu was closed: nothing changes
   const content = [...annotateButton.childNodes]; // icon and label, put back after the busy text
   annotateButton.disabled = true;
   annotateButton.textContent = "Preparing clip...";
@@ -2786,7 +2790,7 @@ annotateButton.addEventListener("click", async () => {
         ...(clip.match_id ? { source_match_id: clip.match_id } : {}), ...encodingSettings() }),
     });
     // annotateClip reports its own errors and leaves the page only once the clip is in the project.
-    const opened = await annotateClip(result.file.url, clipName(clip) || `Clip ${focusIndex + 1}`, annotateButton, activeMatch.id);
+    const opened = await annotateClip(result.file.url, clipName(clip) || `Clip ${focusIndex + 1}`, annotateButton, activeMatch.id, target);
     if (!opened) annotateButton.replaceChildren(...content);
   } catch (error) {
     field("summary-note").textContent = `Could not prepare the clip for annotating: ${error.message}`;
@@ -2795,7 +2799,8 @@ annotateButton.addEventListener("click", async () => {
   }
 });
 
-// Several ticked clips: cut each, copy it into the project under one shared session, then open the first.
+// Several ticked clips: cut each, copy it into the project under one shared session (a new one, or one the analyst
+// picks), then open the first.
 async function annotateMany(targets) {
   if (!activeMatch) return;
   const note = field("summary-note");
@@ -2803,11 +2808,14 @@ async function annotateMany(targets) {
     note.textContent = `Tick at most ${MAX_ANNOTATE} clips to annotate together (${targets.length} are ticked).`;
     return;
   }
+  const target = await chooseSession(activeMatch.id, annotateButton, { count: targets.length });
+  if (!target) return; // the menu was closed: nothing changes
   const content = [...annotateButton.childNodes];
   annotateButton.disabled = true;
   const sessionName = `${activeMatch.home_team} vs ${activeMatch.away_team}: ${targets.length} clips`;
-  let session = null;
+  let session = target.sessionId ? { id: target.sessionId, name: target.name } : null;
   let first = null;
+  let done = 0;
   try {
     for (const [index, clip] of targets.entries()) {
       annotateButton.textContent = `Preparing ${index + 1} of ${targets.length}...`;
@@ -2826,13 +2834,14 @@ async function annotateMany(targets) {
       });
       session = added.session;
       first = first || added.clip;
+      done += 1;
     }
     clearTimeout(persistTimer);
     await persistFilters();
     window.location.href = `/annotate.html?project=${encodeURIComponent(activeMatch.id)}&clip=${encodeURIComponent(first.id)}`;
   } catch (error) {
     note.textContent = first
-      ? `Annotated ${session.clips.length} of ${targets.length} clips, then stopped: ${error.message.replace(/\.?$/, ".")} The ones done are on the Annotate tab.`
+      ? `Annotated ${done} of ${targets.length} clips, then stopped: ${error.message.replace(/\.?$/, ".")} The ones done are in the session "${session.name}" on the Annotate tab.`
       : `Could not prepare the clips for annotating: ${error.message}`;
     annotateButton.replaceChildren(...content);
     annotateButton.disabled = false;

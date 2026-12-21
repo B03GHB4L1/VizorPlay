@@ -2263,6 +2263,9 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if session_id is not None and not self.editor_clips.has_session(project_id, session_id):
             self.send_post_error(HTTPStatus.NOT_FOUND, "That annotate session is not in the project any more.")
             return
+        if session_id is not None and self.editor_clips.holds_pictures(project_id, session_id):
+            # Checked before the copy, so a refused clip leaves nothing behind in the project.
+            raise ValueError("That session holds pictures. Put videos in a session of their own.")
         clip = self.editor_clips.import_clip(project_id, source, str(body.get("name") or ""))
         try:
             # Several clips sent together share one session; a single clip starts its own.

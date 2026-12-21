@@ -1,0 +1,132 @@
+// Where an Annotate button sends its clip: a new session, or a session of videos the project already has. Used by
+// every Annotate button outside the Annotate tab (save-clip.js, filters.js). With no session to join there is nothing
+// to ask, so the clip goes straight to a new session as before.
+
+const enc = encodeURIComponent;
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+/** The sessions a video can join (sessions of pictures cannot), newest first as the engine lists them. */
+export const sessionChoices = (sessions) => (Array.isArray(sessions) ? sessions : [])
+  .filter((session) => session && !session.pictures && Array.isArray(session.clips) && session.clips.length)
+  .map((session) => ({ id: session.id, name: String(session.name || "Session"), detail: plural(session.clips.length, "clip") }));
+
+const loadChoices = async (projectId) => {
+  const response = await fetch(`/api/editor-sessions/${enc(projectId)}`);
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "Could not read the project's annotate sessions.");
+  return sessionChoices(result.sessions);
+};
+
+let open = null; // the menu on show, so a second press closes it rather than stacking another
+
+/**
+ * Ask where `count` clip(s) go, in a menu under `anchor`. Resolves to {sessionId: null} for a new session,
+ * {sessionId, name} for an existing one, or null when the analyst closes the menu (Esc, a click elsewhere, Tab).
+ * When the project has no session of videos it resolves to a new session without asking. If the sessions cannot be
+ * read the clip still goes to a new session (what every Annotate button did before sessions could be joined).
+ */
+export async function chooseSession(projectId, anchor, { count = 1 } = {}) {
+  if (open) {
+    open.close(null);
+    return null;
+  }
+  let choices;
+  try {
+    choices = await loadChoices(projectId);
+  } catch {
+    return { sessionId: null };
+  }
+  if (!choices.length) return { sessionId: null };
+  return new Promise((resolve) => {
+    const host = document.fullscreenElement || document.body; // a full-screen player shows only its own subtree
+    const menu = document.createElement("div");
+    menu.className = "annotate-target";
+    menu.setAttribute("role", "menu");
+    const title = count > 1 ? `Annotate ${count} clips in` : "Annotate in";
+    menu.setAttribute("aria-label", title);
+    const heading = document.createElement("p");
+    heading.className = "annotate-target-title";
+    heading.textContent = title;
+    heading.setAttribute("aria-hidden", "true");
+    menu.append(heading);
+    const item = (label, detail, value) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("role", "menuitem");
+      button.className = "annotate-target-item";
+      const name = document.createElement("span");
+      name.className = "annotate-target-name";
+      name.textContent = label;
+      button.append(name);
+      if (detail) {
+        const meta = document.createElement("span");
+        meta.className = "annotate-target-meta";
+        meta.textContent = detail;
+        button.append(meta);
+      }
+      button.addEventListener("click", () => close(value));
+      return button;
+    };
+    const items = [
+      item("New session", "", { sessionId: null }),
+      ...choices.map((choice) => item(choice.name, choice.detail, { sessionId: choice.id, name: choice.name })),
+    ];
+    const list = document.createElement("div");
+    list.className = "annotate-target-list";
+    list.append(...items.slice(1));
+    menu.append(items[0], list);
+    host.append(menu);
+
+    const place = () => {
+      const rect = anchor?.getBoundingClientRect?.() || { left: 16, right: 16, top: 16, bottom: 16 };
+      const width = menu.offsetWidth;
+      const height = menu.offsetHeight;
+      const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8);
+      const below = rect.bottom + 6;
+      const top = below + height <= window.innerHeight - 8 ? below : Math.max(8, rect.top - height - 6);
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+    };
+    place();
+
+    const onKey = (event) => {
+      const index = items.indexOf(document.activeElement);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation(); // the page's own Esc (leave full screen, clear a selection) does not run as well
+        close(null);
+      } else if (event.key === "Tab") {
+        close(null);
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        items[(index + step + items.length) % items.length].focus();
+      } else if (event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        items[event.key === "Home" ? 0 : items.length - 1].focus();
+      }
+    };
+    const onPointer = (event) => {
+      if (!menu.contains(event.target) && !anchor?.contains?.(event.target)) close(null);
+    };
+    const onAway = () => close(null);
+    function close(value) {
+      if (open !== handle) return;
+      open = null;
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("pointerdown", onPointer, true);
+      window.removeEventListener("resize", onAway);
+      document.removeEventListener("fullscreenchange", onAway);
+      menu.remove();
+      if (value === null && anchor?.isConnected) anchor.focus?.();
+      resolve(value);
+    }
+    const handle = { close };
+    open = handle;
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("pointerdown", onPointer, true);
+    window.addEventListener("resize", onAway);
+    document.addEventListener("fullscreenchange", onAway);
+    items[0].focus();
+  });
+}

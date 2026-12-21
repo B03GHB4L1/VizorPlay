@@ -3,6 +3,7 @@
 // works the same in the desktop windows (which ignore <a download>) and in a
 // browser. A small pop-up then says where it went and offers to open the folder.
 
+import { chooseSession } from "./annotate-target.js";
 import { FULLSCREEN_ICON, openChartFullscreen } from "./chart-fullscreen.js";
 import { frameButton } from "./picture-to-annotate.js";
 import { fullscreenButton } from "./fullscreen-player.js";
@@ -292,17 +293,24 @@ export const saveClip = async (url, name, button, what = "Clip") => {
   }
 };
 
-/** Open the clip behind `url` in the analyst editor; it is first copied into the project. */
-export const annotateClip = async (url, name, button, projectId = activeProjectId()) => {
+/**
+ * Open the clip behind `url` in the analyst editor; it is first copied into the project, into a new session or one
+ * the analyst picks (annotate-target.js). `target` is a choice already made ({sessionId}); without one the analyst is
+ * asked here. Resolves to the clip, or null when nothing was added (the menu was closed, or it failed).
+ */
+export const annotateClip = async (url, name, button, projectId = activeProjectId(), target) => {
   const media = String(url || "").split("/").pop();
   const label = button?.textContent;
-  if (button) {
-    button.disabled = true;
-    button.textContent = "Opening...";
-  }
   try {
     if (!projectId) throw new Error("Open a saved project first.");
-    const { clip } = await post("/api/editor/clips", { project_id: projectId, media, name });
+    const chosen = target || await chooseSession(projectId, button);
+    if (!chosen) return null; // the menu was closed: nothing changes
+    if (button) {
+      button.disabled = true;
+      button.textContent = "Opening...";
+    }
+    const { clip } = await post("/api/editor/clips", { project_id: projectId, media, name,
+      ...(chosen.sessionId ? { session_id: chosen.sessionId } : {}) });
     const { flushProject } = await import("./projects.js");
     await flushProject();
     window.location.href = `/annotate.html?project=${encodeURIComponent(projectId)}&clip=${encodeURIComponent(clip.id)}`;

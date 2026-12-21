@@ -569,6 +569,43 @@ class EditorApiTests(unittest.TestCase):
         folder = self.data / "projects" / self.project["id"] / "clips"
         self.assertFalse(folder.exists() and any(path.suffix == ".mp4" for path in folder.iterdir()))
 
+    def test_a_clip_from_the_app_and_videos_from_this_computer_share_one_saved_session(self):
+        # A clip sent from a player inside the app starts the session...
+        status, sent = self.call("/api/editor/clips", {"project_id": self.project["id"], "media": "previewtoken",
+                                                        "name": "Saka 34'.mp4"})
+        self.assertEqual(status, 201, sent)
+        session_id = sent["session"]["id"]
+        # ...videos from this computer join it later, after it was saved...
+        sources = [make_clip(self.data / "Downloads" / f"{name}.mp4", seconds=1) for name in ("Press", "Turnover")]
+        status, result = self.add_local(sources, session_id=session_id)
+        self.assertEqual(status, 201, result)
+        self.assertEqual(result["session"]["id"], session_id)
+        # ...and another clip from the app joins the same session too.
+        status, again = self.call("/api/editor/clips", {"project_id": self.project["id"], "media": "previewtoken",
+                                                         "name": "Rice 61'.mp4", "session_id": session_id})
+        self.assertEqual(status, 201, again)
+        sessions = self.sessions()
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual([clip["name"] for clip in sessions[0]["clips"]], ["Saka 34'", "Press", "Turnover", "Rice 61'"])
+        self.assertEqual([item["name"] for item in sessions[0]["items"]], ["Saka 34'", "Press", "Turnover", "Rice 61'"])
+
+    def test_a_clip_from_the_app_cannot_join_a_session_of_pictures_and_leaves_nothing_behind(self):
+        from io import BytesIO
+        from PIL import Image
+        png = BytesIO()
+        Image.new("RGB", (64, 36), "green").save(png, "PNG")
+        picture = self.server.editor_clips.import_picture(self.project["id"], png.getvalue(), "board.png")
+        boards = self.server.editor_clips.add_to_session(self.project["id"], picture["id"], None, "Boards")
+        clips_dir = self.data / "projects" / self.project["id"] / "clips"
+        before = sorted(path.name for path in clips_dir.iterdir()) if clips_dir.is_dir() else []
+        status, result = self.call("/api/editor/clips", {"project_id": self.project["id"], "media": "previewtoken",
+                                                          "name": "Saka 34'.mp4", "session_id": boards["id"]})
+        self.assertEqual(status, 400, result)
+        self.assertIn("pictures", result["error"])
+        after = sorted(path.name for path in clips_dir.iterdir()) if clips_dir.is_dir() else []
+        self.assertEqual(after, before, "the refused clip was not copied in")
+        self.assertEqual([[clip["name"] for clip in session["clips"]] for session in self.sessions()], [["board"]])
+
     def test_clips_from_this_computer_are_refused_where_they_cannot_go(self):
         clip = make_clip(self.data / "Downloads" / "One.mp4", seconds=1)
         # A picture session takes no videos, and is refused before any dialog opens.

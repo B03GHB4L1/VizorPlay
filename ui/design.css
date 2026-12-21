@@ -331,3 +331,37 @@ button.cover-toggle svg { flex: none; }
   .player-controls :is(.frame-to-annotate, .cover-toggle) { min-width: 36px; padding: 0; }
   .player-controls :is(.frame-to-annotate, .cover-toggle) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
+
+/* Where an Annotate button sends its clip (ui/annotate-target.js): a new session or one the project has. */
+.annotate-target {
+  position: fixed;
+  z-index: 2147483000; /* over the full-screen player's controls too */
+  width: min(320px, calc(100vw - 16px));
+  padding: 6px;
+  border: 1px solid var(--cm-rule);
+  border-radius: 8px;
+  background: var(--cm-surface, #fff);
+  color: var(--cm-ink);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+.annotate-target-title { margin: 2px 6px 6px; font-size: 10px; text-transform: uppercase; color: var(--cm-muted); }
+.annotate-target-list { max-height: min(280px, 50vh); overflow-y: auto; border-top: 1px solid var(--cm-rule); margin-top: 4px; padding-top: 4px; }
+.annotate-target-item {
+  display: flex;
+  width: 100%;
+  min-height: 32px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.annotate-target-item:hover, .annotate-target-item:focus-visible { background: color-mix(in srgb, var(--cm-accent) 35%, transparent); outline: none; }
+.annotate-target-item:focus-visible { box-shadow: inset 0 0 0 2px var(--cm-accent); }
+.annotate-target-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.annotate-target-meta { flex: none; font-size: 10px; color: var(--cm-muted); }
