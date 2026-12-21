@@ -349,7 +349,12 @@ export const createPlayer = async (video) => {
     pauseAt: (seconds) => call("player_set", {
       name: "pauseAt", value: Number.isFinite(seconds) ? Math.max(0, seconds) : null,
     }),
-    /** The picture on screen as an ImageBitmap (for drawing, colours or a still picture). */
+    /** Draw the match's cover boxes ({x, y, w, h, style} fractions of the picture) on the picture itself,
+     * as the export does: page content over the video would be hidden under the app's picture. [] clears. */
+    setCover: (boxes) => call("player_set", { name: "cover", value: Array.isArray(boxes) ? boxes : [] }),
+    /** Show a short text on the picture: id "caption" (the clip's name) or "badge" ("Freeze frame"); null hides it. */
+    setText: (id, text) => call("player_set", { name: "text", value: { id, text: text || null } }),
+    /** The decoded picture on show, without covers or texts, as an ImageBitmap (for drawing, colours or a still). */
     grabFrame: async () => {
       const bytes = await call("player_frame");
       return createImageBitmap(new Blob([bytes instanceof ArrayBuffer ? bytes : new Uint8Array(bytes)]));

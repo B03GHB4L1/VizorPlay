@@ -118,9 +118,39 @@ export const coverLayer = (frame, video, { onChange = () => {} } = {}) => {
   bar.append(add, blur, black, remove, done);
   frame.append(layer, bar);
 
+  // The app's own player (ui/player.js) draws above the page, so it draws the boxes on the picture itself;
+  // while they are edited, a still of the frame (without them) stands in for it, under the page's boxes.
+  const native = () => Boolean(video.player?.native && !video.player.web);
+  const drawOnPlayer = () => { if (native()) video.player.setCover(video.coverBoxes).catch(() => {}); };
+  let still = null;
+  let stillRequest = 0;
+  const showStill = async (on) => {
+    const request = ++stillRequest;
+    if (!on || !native()) {
+      still?.remove();
+      still = null;
+      if (native()) video.player.cover(false);
+      return;
+    }
+    try {
+      const picture = await video.player.grabFrame();
+      if (request !== stillRequest || !editing) { picture.close?.(); return; }
+      const canvas = still || Object.assign(document.createElement("canvas"), { className: "cover-still" });
+      Object.assign(canvas, { width: picture.width, height: picture.height });
+      canvas.getContext("2d").drawImage(picture, 0, 0);
+      picture.close?.();
+      if (!still) frame.insertBefore(canvas, layer);
+      still = canvas;
+      place();
+      video.player.cover(true);
+    } catch {
+      // No picture to show yet: the boxes are edited over the player as it is.
+    }
+  };
   const changed = () => {
     video.coverBoxes = cleanBoxes(boxes);
     onChange(video.coverBoxes);
+    drawOnPlayer();
   };
 
   const place = () => {
@@ -129,10 +159,12 @@ export const coverLayer = (frame, video, { onChange = () => {} } = {}) => {
     if (!rect) return;
     const frameBox = frame.getBoundingClientRect();
     const videoBox = video.getBoundingClientRect();
-    Object.assign(layer.style, {
+    const where = {
       left: `${videoBox.left - frameBox.left + rect.left}px`, top: `${videoBox.top - frameBox.top + rect.top}px`,
       width: `${rect.width}px`, height: `${rect.height}px`,
-    });
+    };
+    Object.assign(layer.style, where);
+    if (still) Object.assign(still.style, where);
     layer.style.setProperty("--cover-blur", `${blurPixels(rect.height, video.videoHeight).toFixed(1)}px`);
   };
 
@@ -264,6 +296,9 @@ export const coverLayer = (frame, video, { onChange = () => {} } = {}) => {
 
   new ResizeObserver(place).observe(frame);
   ["loadedmetadata", "resize"].forEach((type) => video.addEventListener(type, place));
+  // Editing works on a still: a new frame (a seek) refreshes it, and playing ends the editing.
+  video.addEventListener("seeked", () => { if (editing && still) showStill(true); });
+  video.addEventListener("play", () => { if (editing && native()) api.edit(false); });
 
   const api = {
     get boxes() { return boxes; },
@@ -273,9 +308,14 @@ export const coverLayer = (frame, video, { onChange = () => {} } = {}) => {
       video.coverBoxes = boxes;
       chosen = Math.min(chosen, boxes.length - 1);
       render();
+      drawOnPlayer();
     },
     edit(on = !editing) {
       editing = Boolean(on);
+      if (native()) {
+        if (editing) video.pause();
+        showStill(editing);
+      }
       if (editing && !boxes.length) {
         boxes = [newBox(boxes)];
         changed();

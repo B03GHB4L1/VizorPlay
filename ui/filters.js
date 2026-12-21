@@ -1,7 +1,7 @@
 import { saveProject, flushProject, newProject, rememberProject } from "./projects.js";
 import { annotateClip, revealFolder, saveClip, showSaved, showSaveError } from "./save-clip.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
-import { createPlayer } from "./player.js?v=4";
+import { createPlayer } from "./player.js?v=5";
 import { frameButton } from "./picture-to-annotate.js";
 import { fullscreenButton } from "./fullscreen-player.js";
 import {
@@ -2117,6 +2117,17 @@ if (nativePlayback) {
   const coverForNotice = () => video.player.cover(!notice.hidden);
   new MutationObserver(coverForNotice).observe(notice, { attributes: true, attributeFilter: ["hidden"] });
   coverForNotice();
+}
+// The clip's title and the freeze badge are drawn by the app's player on the picture, from the page's own
+// elements (which it would otherwise hide): whatever they show, it shows.
+if (nativePlayback) {
+  for (const [id, element] of [["caption", field("viewer-caption")], ["badge", holdBadge]]) {
+    const mirror = () => video.player.setText(id, element.hidden ? null : element.textContent).catch(() => {});
+    new MutationObserver(mirror).observe(element, {
+      attributes: true, attributeFilter: ["hidden"], childList: true, characterData: true, subtree: true,
+    });
+    mirror();
+  }
 }
 video.addEventListener("pause", () => { setPlayIcon(false); updatePlayhead(); });
 video.addEventListener("seeked", updatePlayhead);

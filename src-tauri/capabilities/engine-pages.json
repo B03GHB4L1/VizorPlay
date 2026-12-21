@@ -22,6 +22,7 @@
     "allow-player-step",
     "allow-player-bounds",
     "allow-player-stop",
-    "allow-player-frame"
+    "allow-player-frame",
+    "allow-player-drawn"
   ]
 }

@@ -298,6 +298,8 @@ input[type=file]::file-selector-button { background: #e9ede4; font: inherit; fon
 button.cover-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
 button.cover-toggle svg { flex: none; }
 .cover-layer { position: absolute; z-index: 3; pointer-events: none; }
+/* The frame the boxes are edited on, in place of the app's own player (ui/cover-boxes.js). */
+.cover-still { position: absolute; z-index: 2; pointer-events: none; }
 .cover-layer.is-editing { pointer-events: auto; cursor: crosshair; touch-action: none; }
 .cover-box { position: absolute; box-sizing: border-box; }
 .cover-box[data-style="black"] { background: #000; }

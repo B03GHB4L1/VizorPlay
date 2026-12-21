@@ -169,6 +169,54 @@ def check_app_player(driver, wait, base, element, evidence, project_id):
     wait.until(lambda current: abs(current.execute_script(
         "return document.querySelector('[data-match-video]').currentTime") - (before + 1 / 24)) < 0.02)
     stage(evidence, f"libmpv played and stepped one frame from {before:.3f} s")
+    check_player_drawing(driver, wait, evidence)
+
+
+# Cover boxes and a text drawn by the app's player itself (src-tauri/src/overlay.rs), on this system's GPU.
+DRAW = """
+const done = arguments[arguments.length - 1];
+const player = document.querySelector('[data-match-video]').player;
+const boxes = [{x: 0.1, y: 0.2, w: 0.3, h: 0.25, style: 'blur'}, {x: 0.6, y: 0.1, w: 0.3, h: 0.2, style: 'black'}];
+(arguments[0] ? player.setCover(boxes).then(() => player.setText('caption', 'VizorPlay launch test'))
+              : player.setCover([]).then(() => player.setText('caption', null)))
+  .then(() => done('ok'), (error) => done(String(error)));
+"""
+DRAWN = """
+const done = arguments[arguments.length - 1];
+window.__TAURI__.core.invoke('player_drawn').then(done, (error) => done({error: String(error)}));
+"""
+GRAB = """
+const done = arguments[arguments.length - 1];
+document.querySelector('[data-match-video]').player.grabFrame()
+  .then((frame) => done([frame.width, frame.height]), (error) => done(String(error)));
+"""
+
+
+def check_player_drawing(driver, wait, evidence):
+    stage(evidence, "draw cover boxes and a caption with the app's own player")
+    driver.set_script_timeout(20)
+    assert driver.execute_async_script(DRAW, True) == "ok"
+    drawn = {}
+
+    def passes_ran(current):
+        nonlocal drawn
+        drawn = current.execute_async_script(DRAWN)
+        return any("VizorPlay cover boxes" in str(name) for name in drawn.get("passes", []))
+
+    try:
+        wait.until(passes_ran)
+    except Exception as error:
+        raise AssertionError(f"The player did not run the cover shader: {drawn}") from error
+    assert drawn["boxes"] == 2 and drawn["texts"] == ["caption"], drawn
+    names = [str(name) for name in drawn["passes"]]
+    assert {"VizorPlay cover boxes, small copy", "VizorPlay cover boxes, across",
+            "VizorPlay cover boxes, down", "VizorPlay cover boxes"} <= set(names), names
+    # A captured frame is the decoded picture (without the drawing), still at the video's size.
+    assert driver.execute_async_script(GRAB) == [320, 180]
+    assert driver.execute_async_script(DRAW, False) == "ok"
+    cleared = driver.execute_async_script(DRAWN)
+    assert cleared["boxes"] == 0 and cleared["texts"] == [], cleared
+    stage(evidence, f"the player drew the cover boxes ({len(names)} render passes) and a caption")
 
 
 # A page that never got going: which of its scripts import, whether the engine answers, and what it is showing.

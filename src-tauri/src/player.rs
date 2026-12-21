@@ -14,7 +14,8 @@
 #![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code, unused_imports))]
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use crate::overlay::{self, CoverBox, TextKind};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -190,7 +191,7 @@ const WATCHED: [(&str, c_int); 12] = [
 /// Options VizorPlay needs from libmpv, set before it starts (besides vo and hwdec, which depend on
 /// the system). packaging/libmpv/check_options.py sets each one against a new build before it is
 /// packaged, so a build without one fails there instead of in the app.
-const PLAYER_OPTIONS: [(&str, &str); 16] = [
+const PLAYER_OPTIONS: [(&str, &str); 18] = [
     ("keep-open", "yes"),
     ("idle", "yes"),
     ("osd-level", "0"),
@@ -209,6 +210,11 @@ const PLAYER_OPTIONS: [(&str, &str); 16] = [
     ("cover-art-auto", "no"),
     ("screenshot-format", "png"),
     ("screenshot-png-compression", "1"),
+    // A captured frame is the decoded picture, without the cover boxes or texts the player draws on it
+    // (Frame to Annotate paints the covers itself, as the export does).
+    ("screenshot-sw", "yes"),
+    // The caption and badge the player draws (src/overlay.rs) sit in a filled box, as the page drew them.
+    ("osd-border-style", "opaque-box"),
 ];
 
 /// Built-in mpv scripts VizorPlay never uses.
@@ -563,6 +569,20 @@ struct Player {
     /// Where playback pauses by itself (the end of a clip); checked on every frame in the event thread,
     /// so the stop does not wait for the page.
     pause_at: Mutex<Option<f64>>,
+    /// What the player draws on the picture (src/overlay.rs).
+    drawn: Mutex<Drawn>,
+}
+
+/// The cover shader's file and the texts on show, kept so they can be drawn again at a new size and
+/// taken off for a captured frame.
+#[derive(Default)]
+struct Drawn {
+    boxes: Vec<CoverBox>,
+    shader: Option<PathBuf>,
+    serial: u64,
+    texts: BTreeMap<TextKind, String>,
+    /// The video box in CSS pixels, which the texts are sized to.
+    size: (f64, f64),
 }
 
 unsafe impl Send for Player {}
@@ -616,6 +636,7 @@ impl Player {
             decoding: Mutex::new(Decoding::default()),
             page: Mutex::new(0),
             pause_at: Mutex::new(None),
+            drawn: Mutex::new(Drawn { size: (1280.0, 720.0), ..Drawn::default() }),
         });
         if let Err(error) = player.configure() {
             player.destroy();
@@ -748,6 +769,9 @@ impl Player {
     }
 
     fn show(&self, x: f64, y: f64, width: f64, height: f64, scale: f64, visible: bool) {
+        if visible {
+            self.resize_texts(width, height);
+        }
         #[cfg(windows)]
         {
             let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
@@ -796,6 +820,94 @@ impl Player {
         };
         if switch {
             self.apply_decoding(true);
+        }
+    }
+
+    /// Draw the match's cover boxes on the picture (none: no shader at all). The shader is written to
+    /// a new file each time, so mpv loads the new one; the old file goes.
+    fn set_cover(&self, boxes: Vec<CoverBox>) -> Result<(), String> {
+        let mut drawn = self.drawn.lock().map_err(|_| "The video player stopped working.".to_string())?;
+        if drawn.boxes == boxes && (boxes.is_empty() || drawn.shader.is_some()) {
+            return Ok(());
+        }
+        let old = drawn.shader.take();
+        drawn.boxes.clear();
+        let result = match overlay::cover_shader(&boxes) {
+            None => self.set("glsl-shaders", ""),
+            Some(source) => {
+                drawn.serial += 1;
+                let file = std::env::temp_dir().join(format!(
+                    "vizorplay-cover-{}-{:x}-{}.glsl",
+                    std::process::id(),
+                    self.ctx as usize,
+                    drawn.serial
+                ));
+                std::fs::write(&file, source)
+                    .map_err(|error| format!("The cover boxes could not be drawn: {error}"))
+                    .and_then(|()| self.set("glsl-shaders", &file.to_string_lossy()))
+                    .map(|()| drawn.shader = Some(file.clone()))
+                    .inspect_err(|_| {
+                        let _ = std::fs::remove_file(&file);
+                    })
+            }
+        };
+        if let Some(old) = old {
+            let _ = std::fs::remove_file(old);
+        }
+        if result.is_ok() {
+            drawn.boxes = boxes;
+        } else {
+            let _ = self.set("glsl-shaders", "");
+        }
+        result
+    }
+
+    /// Show `text` as the caption or badge, or take it away (None).
+    fn set_text(&self, kind: TextKind, text: Option<String>) -> Result<(), String> {
+        let mut drawn = self.drawn.lock().map_err(|_| "The video player stopped working.".to_string())?;
+        match text {
+            Some(text) => {
+                if drawn.texts.get(&kind) == Some(&text) {
+                    return Ok(());
+                }
+                self.draw_text(kind, &text, drawn.size)?;
+                drawn.texts.insert(kind, text);
+            }
+            None => {
+                drawn.texts.remove(&kind);
+                self.clear_text(kind)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_text(&self, kind: TextKind, text: &str, (width, height): (f64, f64)) -> Result<(), String> {
+        let (event, res_x) = overlay::ass_event(kind, text, width, height);
+        let (res_x, res_y) = (res_x.to_string(), (overlay::OSD_HEIGHT as i64).to_string());
+        self.command(&["osd-overlay", kind.id(), "ass-events", &event, &res_x, &res_y, "0", "no", "no"])
+    }
+
+    fn clear_text(&self, kind: TextKind) -> Result<(), String> {
+        self.command(&["osd-overlay", kind.id(), "none", "", "0", "0", "0", "no", "no"])
+    }
+
+    /// The video box changed size: the texts are sized to it, so draw them again.
+    fn resize_texts(&self, width: f64, height: f64) {
+        let Ok(mut drawn) = self.drawn.lock() else { return };
+        if width < 1.0 || height < 1.0 || ((drawn.size.0 - width).abs() < 0.5 && (drawn.size.1 - height).abs() < 0.5) {
+            return;
+        }
+        drawn.size = (width, height);
+        for (kind, text) in &drawn.texts {
+            let _ = self.draw_text(*kind, text, (width, height));
+        }
+    }
+
+    /// Take everything drawn off (a page that goes away), and its shader file.
+    fn clear_drawn(&self) {
+        let _ = self.set_cover(Vec::new());
+        for kind in [TextKind::Caption, TextKind::Badge] {
+            let _ = self.set_text(kind, None);
         }
     }
 
@@ -879,9 +991,19 @@ impl Player {
         }
     }
 
-    /// The picture on screen as an encoded image (PNG on Windows, JPEG on macOS).
+    /// The picture on show as an encoded image, without the cover boxes or texts the player draws on it:
+    /// the decoded frame as PNG (screenshot-sw), or on macOS with nothing drawn the view's picture as JPEG.
     fn frame(&self) -> Result<Vec<u8>, String> {
         let file = std::env::temp_dir().join(format!("vizorplay-frame-{}-{:x}", std::process::id(), self.ctx as usize));
+        #[cfg(target_os = "macos")]
+        if self.drawn.lock().map(|d| !d.boxes.is_empty() || !d.texts.is_empty()).unwrap_or(false) {
+            // The view's picture has the covers and texts on it; the decoded frame (screenshot-sw) has not.
+            let file = file.with_extension("png");
+            self.command(&["screenshot-to-file", &file.to_string_lossy(), "video"])?;
+            let bytes = std::fs::read(&file).map_err(|e| e.to_string());
+            let _ = std::fs::remove_file(&file);
+            return bytes;
+        }
         #[cfg(target_os = "macos")]
         {
             let file = file.with_extension("jpg");
@@ -905,6 +1027,11 @@ impl Player {
     }
 
     fn destroy(&self) {
+        if let Ok(mut drawn) = self.drawn.lock() {
+            if let Some(file) = drawn.shader.take() {
+                let _ = std::fs::remove_file(file);
+            }
+        }
         unsafe {
             #[cfg(target_os = "macos")]
             if !self.ns_view.is_null() {
@@ -1144,6 +1271,14 @@ pub fn player_set(window: WebviewWindow, name: String, value: Value, players: ta
         players.get(&window)?.set_pause_point(at);
         return Ok(());
     }
+    if name == "cover" {
+        let boxes = overlay::parse_boxes(&value)?;
+        return players.get(&window)?.set_cover(boxes);
+    }
+    if name == "text" {
+        let (kind, text) = overlay::parse_text(&value)?;
+        return players.get(&window)?.set_text(kind, text);
+    }
     let (key, value) = setting(&name, &value)?;
     players.get(&window)?.set(key, &value)
 }
@@ -1190,6 +1325,29 @@ pub fn player_bounds(
     Ok(())
 }
 
+/// What the player is drawing on the picture: how many cover boxes, which texts, and the render
+/// passes mpv ran for its last frame ("vo-passes"), where the cover shader's passes are named. The
+/// launch test reads it to check the shader compiled and ran on the system's GPU.
+#[tauri::command]
+pub fn player_drawn(window: WebviewWindow, players: tauri::State<'_, Players>) -> Result<Value, String> {
+    let player = players.get(&window)?;
+    let (boxes, texts) = {
+        let drawn = player.drawn.lock().map_err(|_| "The video player stopped working.".to_string())?;
+        let texts: Vec<&str> = drawn.texts.keys().map(|kind| match kind {
+            TextKind::Caption => "caption",
+            TextKind::Badge => "badge",
+        }).collect();
+        (drawn.boxes.len(), json!(texts))
+    };
+    let passes = serde_json::from_str::<Value>(&player.string("vo-passes")).unwrap_or(Value::Null);
+    let names: Vec<Value> = ["fresh", "redraw"]
+        .iter()
+        .flat_map(|list| passes.get(*list).and_then(Value::as_array).cloned().unwrap_or_default())
+        .filter_map(|pass| pass.get("desc").cloned())
+        .collect();
+    Ok(json!({ "boxes": boxes, "texts": texts, "passes": names }))
+}
+
 /// Stop and hide the video (the page closed it or chose another).
 #[tauri::command]
 pub fn player_stop(window: WebviewWindow, players: tauri::State<'_, Players>) -> Result<(), String> {
@@ -1215,6 +1373,7 @@ pub fn page_changed(window: &WebviewWindow) {
     }
     player.show(0.0, 0.0, 1.0, 1.0, 1.0, false);
     let _ = player.command(&["stop"]);
+    player.clear_drawn();
 }
 
 #[cfg(test)]

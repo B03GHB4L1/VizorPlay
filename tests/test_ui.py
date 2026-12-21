@@ -723,3 +723,18 @@ class SharedUiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_the_app_player_draws_the_clip_title_badge_and_cover_boxes():
+    # The native player (src-tauri/src/player.rs) draws above the page, so the page hands it what it shows.
+    filters = (UI / "filters.js").read_text(encoding="utf-8")
+    assert '[["caption", field("viewer-caption")], ["badge", holdBadge]]' in filters
+    assert 'video.player.setText(id, element.hidden ? null : element.textContent)' in filters
+    covers = (UI / "cover-boxes.js").read_text(encoding="utf-8")
+    assert "video.player.setCover(video.coverBoxes)" in covers
+    player = (UI.parent / "src-tauri" / "src" / "player.rs").read_text(encoding="utf-8")
+    assert 'if name == "cover" {\n        let boxes = overlay::parse_boxes(&value)?;' in player
+    assert 'if name == "text" {\n        let (kind, text) = overlay::parse_text(&value)?;' in player
+    assert "player.clear_drawn();" in player.split("pub fn page_changed", 1)[1].split("\n}\n", 1)[0]
+    capabilities = (UI.parent / "src-tauri" / "capabilities" / "engine-pages.json").read_text(encoding="utf-8")
+    assert '"allow-player-drawn"' in capabilities

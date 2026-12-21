@@ -11,6 +11,8 @@ use tauri::{AppHandle, Manager, RunEvent, Url, WebviewWindow, WebviewWindowBuild
 
 // The app's own video player (libmpv) on Windows and macOS.
 mod player;
+// What that player draws on the picture itself: cover boxes and short texts.
+mod overlay;
 use tauri_plugin_updater::UpdaterExt;
 
 struct BackendProcess(Mutex<Option<(Child, u16)>>);
@@ -626,7 +628,8 @@ pub fn run() {
             player::player_step,
             player::player_bounds,
             player::player_stop,
-            player::player_frame
+            player::player_frame,
+            player::player_drawn
         ])
         .manage(BackendProcess(Mutex::new(None)))
         .manage(player::Players::new())

@@ -28,6 +28,14 @@ This document is the plan for putting it in the app, and the checklist that has 
   owned by the main window, as the PoC's Annotate overlay did. Screens that only need a menu, toast or dialog to
   appear over the video now and then use the **still cover** instead: the player grabs the current frame, shows it
   as an image in the page where the video was, and hides the native window until the overlap ends.
+- **Drawn by the player.** What sits on the picture while it plays is drawn by libmpv itself
+  (`src-tauri/src/overlay.rs`):
+  - cover boxes: a GPU shader made for the match's boxes, blurring a copy of the picture 90 pixels high at the
+    export's strength, or filling black;
+  - the clip's title and the freeze badge: mpv OSD text (libass), at the page's sizes and places.
+
+  While boxes are edited, the page shows a still of the frame (the decoded picture, without them) under its own
+  boxes. Frame grabs (Frame to Annotate, colours, stills) are always the decoded picture, without the drawing.
 - **Events.** Time, duration, pause, speed, seeking, end of file and errors are observed in mpv and sent to the
   page as one event stream per instance, at least once per displayed frame while playing, so timing checks such as
   "stop at the clip's end" stay as tight as they are with `<video>`.
@@ -90,6 +98,8 @@ Mac, not just written.
 | Filters | Trim a clip's edges to the current time, with and without seeking | Wired: keyframe jumps while an edge is dragged, the exact frame when it is let go; not yet run with libmpv in the app |
 | Filters | Step through a clip; change clips while playing | Wired: "Play all" carries on from the pause point into the next clip; not yet run with libmpv in the app |
 | Filters | Converted fallback file when a source cannot be played | libmpv opens every file, so there is no freeze watch; a rendered clip still plays when the preview cannot. Viewer messages hide the picture so they can be read |
+| Intake, Filters | Cover boxes over the playing video, blurred or black, as the export draws them | Drawn by the player's shader; checked on this PC with the LGPL libmpv build and in the Windows launch test (the shader's passes run); edited over a still of the frame |
+| Filters | Clip title and freeze badge over the video | Drawn by the player (mpv OSD), mirrored from the page's own elements; unit tested; the launch test draws a caption |
 | Annotate | Sequence playback across clips, cutting at the right frame | Not started |
 | Annotate | Preloaded next clip, so a cut does not stall | Not started |
 | Annotate | Drawings shown over the playing video | Not started |
@@ -118,6 +128,6 @@ Mac, not just written.
   library's own licence. The Homebrew app does not yet: it shows the "video player could not start" message and
   plays with the web view's player.
 - Page content drawn over the video box (menus, toasts) is hidden under the native picture until the still cover
-  and overlay window are wired. Intake draws nothing over a loaded video, which is why it goes first.
+  and overlay window are wired. The cover boxes, clip title and freeze badge are drawn by the player instead.
 - The launch tests check the packaged app's own player: Windows plays the match video and steps a frame with it;
   the Mac test checks the page reported the app's player and logs libmpv's load result (`app.log`).

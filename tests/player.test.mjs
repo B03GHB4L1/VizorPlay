@@ -312,3 +312,18 @@ test("a player that never answers lets the page start with the built-in player, 
   assert.equal(page.notices.length, 1);
   assert.match(page.notices[0].children[0].textContent, /did not answer in time/);
 });
+
+test("the player draws cover boxes and texts on the picture when the page asks", async () => {
+  const page = fakePage({ available: true });
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  const boxes = [{ x: 0.1, y: 0.2, w: 0.3, h: 0.25, style: "blur" }];
+  await video.player.setCover(boxes);
+  assert.deepEqual(page.calls.at(-1), ["player_set", { name: "cover", value: boxes }]);
+  await video.player.setCover(null);
+  assert.deepEqual(page.calls.at(-1), ["player_set", { name: "cover", value: [] }]);
+  await video.player.setText("caption", "Saka - Pass @ 34:10");
+  assert.deepEqual(page.calls.at(-1), ["player_set", { name: "text", value: { id: "caption", text: "Saka - Pass @ 34:10" } }]);
+  await video.player.setText("badge", "");
+  assert.deepEqual(page.calls.at(-1), ["player_set", { name: "text", value: { id: "badge", text: null } }]);
+});
