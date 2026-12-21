@@ -137,6 +137,17 @@ def ready_element(driver, wait, selector):
     return wait.until(clickable)
 
 
+def check_linux_player(base, evidence):
+    """Linux keeps WebKitGTK's player. WebKitGTK 2.40 and later play no HLS, so the engine converts nothing there
+    (no "Save MP4 copy" offer) and every file plays directly with GStreamer's decoders (app/playback.py)."""
+    support = request(base, "/api/playback/support")["support"]
+    stage(evidence, f"WebKitGTK reports {json.dumps(support, sort_keys=True)}")
+    assert support.get("native") is False, support
+    assert support.get("hls") is False, f"WebKitGTK reports HLS, so Linux would convert videos as they play: {support}"
+    # The package depends on gstreamer1.0-libav, whose decoders cover the usual match sound.
+    assert support.get("h264") and support.get("aac") and support.get("ac3"), support
+
+
 def check_app_player(driver, wait, base, element, evidence, project_id):
     """Windows: the installed app plays the match video with its own player (libmpv), not the web view's."""
     from selenium.common.exceptions import TimeoutException
@@ -359,6 +370,8 @@ def main():
                         wait.until(lambda current: current.execute_script(
                             "const v=document.querySelector('[data-match-video]'); return v.videoWidth > 0 && v.currentTime > 0"))
                         element(PLAY_BUTTON).click()
+                        if sys.platform.startswith("linux"):
+                            check_linux_player(base, evidence)
                         if sys.platform == "win32" and not args.upgrade_from:
                             check_app_player(driver, wait, base, element, evidence, project_id)
                             driver.get(f"{base}/?project={project_id}")

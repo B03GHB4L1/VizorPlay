@@ -289,7 +289,7 @@ class PrepareApiTests(unittest.TestCase):
         self.assertEqual(playback.choose_tier(playback.probe(ffmpeg_exe, ts_mp4), ".mp4"), "direct")
         second_ts = Path(video_layout.repackage(ts, ffmpeg_exe)["path"])
         self.assertNotEqual(second_ts, ts_mp4)
-        self.assertIn("(Mac)", second_ts.name)
+        self.assertIn("(copy)", second_ts.name)
 
         # Full API flow for MKV on Mac: can_repackage -> repackage job -> project switches to direct MP4
         self.server.playback.platform = "darwin"

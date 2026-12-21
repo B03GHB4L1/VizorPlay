@@ -219,7 +219,31 @@ class ProbeTests(unittest.TestCase):
         self.assertIn("Media Feature Pack", playback.missing_codecs_message(h264, {"h264": False}, "win32"))
         self.assertIn("WebView2", playback.missing_codecs_message(h264, {"h264": True}, "win32"))
         self.assertIn("gstreamer1.0-libav", playback.missing_codecs_message(h264, {"h264": False}, "linux"))
-        self.assertIn("plugins-bad", playback.missing_codecs_message(h264, {"h264": True}, "linux"))
+        linux = playback.missing_codecs_message(h264, {"h264": True}, "linux")
+        self.assertIn("AC3 sound", linux.replace("AC-3", "AC3"))
+        self.assertIn("gstreamer1.0-libav", linux)  # its decoders play the file directly
+        self.assertNotIn("HLS", linux)  # WebKitGTK 2.40+ plays no HLS, whatever is installed
+        eac3 = {"video": {"codec": "h264"}, "audio": {"codec": "eac3"}}
+        self.assertIn("E-AC-3 sound", playback.missing_codecs_message(eac3, {"h264": True}, "linux"))
+
+    def test_linux_plays_every_file_directly_and_never_offers_an_mp4_copy(self):
+        # WebKitGTK 2.40 and later answer "" for HLS, so an MKV with AC-3 sound is never converted as it plays:
+        # with GStreamer's AC-3 decoder it plays directly; without it the page says what to install.
+        with tempfile.TemporaryDirectory() as folder:
+            video = Path(folder) / "match.mkv"
+            video.write_bytes(b"not read")
+            probed = {"format": "matroska,webm", "duration": 60.0, "start": 0.0,
+                      "audio": {"index": 1, "codec": "ac3", "layout": "stereo"},
+                      "video": {"index": 0, "codec": "h264", "pix_fmt": "yuv420p", "tag": "", "profile": "High"}}
+            manager = playback.Playback(Path(folder) / "cache", lambda: "ffmpeg", "linux")
+            with patch.object(playback, "probe", return_value=probed):
+                manager.set_support({"h264": True, "aac": True, "ac3": True, "hls": False})
+                self.assertFalse(manager.enabled)
+                self.assertEqual(manager.url("a" * 32, video), f"/api/media/{'a' * 32}")
+                self.assertEqual(manager.problem(video), "")
+                manager.set_support({"h264": True, "aac": True, "ac3": False, "hls": False})
+                self.assertEqual(manager.url("a" * 32, video), f"/api/media/{'a' * 32}")
+                self.assertIn("gstreamer1.0-libav", manager.problem(video))
 
     def test_only_stereo_aac_is_copied_into_hls(self):
         self.assertEqual(playback.Session._sound({"codec": "aac", "layout": "stereo"}), ["-c:a", "copy"])

@@ -738,3 +738,11 @@ def test_the_app_player_draws_the_clip_title_badge_and_cover_boxes():
     assert "player.clear_drawn();" in player.split("pub fn page_changed", 1)[1].split("\n}\n", 1)[0]
     capabilities = (UI.parent / "src-tauri" / "capabilities" / "engine-pages.json").read_text(encoding="utf-8")
     assert '"allow-player-drawn"' in capabilities
+
+
+def test_the_mp4_copy_offer_names_no_system():
+    # Offered wherever the web view's player converts a file as it plays (a Mac without the app's player, a
+    # browser), so it says what it saves, not which computer it is for.
+    app = (UI / "app.js").read_text(encoding="utf-8")
+    assert "Mac-ready" not in app
+    assert '"Save MP4 copy"' in app

@@ -195,7 +195,7 @@ def missing_codecs_message(info: dict, support: dict, platform: str = sys.platfo
     names = {"mpeg2": "MPEG-2", "mpeg4": "MPEG-4 Part 2", "wmv": "Windows Media", "hevc": "HEVC (H.265)", "h264": "H.264"}
     lacks_picture = bool(picture) and not support.get(picture)
     what = (f"{names.get(picture, picture.upper())} video" if lacks_picture
-            else f"{(audio.get('codec') or 'its').upper().replace('AC3', 'AC-3').replace('EAC3', 'E-AC-3')} sound")
+            else f"{(audio.get('codec') or 'its').upper().replace('EAC3', 'E-AC-3').replace('AC3', 'AC-3')} sound")
     windows = platform.startswith("win")
     if lacks_picture and picture == "h264":  # the base codec itself: nothing would play
         if windows:
@@ -212,10 +212,11 @@ def missing_codecs_message(info: dict, support: dict, platform: str = sys.platfo
     if windows:
         return (f"This computer cannot play {what}, and its player is too old to play the converted form. Update "
                 "Microsoft Edge WebView2 Runtime (it updates with Microsoft Edge), restart VizorPlay, then open the video again.")
-    return (f"This computer cannot play {what}, and its player cannot play the converted form (HLS). Install "
-            "GStreamer's \"bad\" plugins, then restart VizorPlay: Debian or Ubuntu: sudo apt install gstreamer1.0-plugins-bad "
-            "gstreamer1.0-libav. Fedora: sudo dnf install gstreamer1-plugins-bad-free gstreamer1-plugin-libav. "
-            "Arch: sudo pacman -S gst-plugins-bad gst-libav.")
+    # Linux: WebKitGTK 2.40 and later do not play HLS (only with WEBKIT_GST_ENABLE_HLS_SUPPORT=1), so nothing is
+    # converted there; GStreamer's own decoders play the file directly once installed.
+    return (f"This computer cannot play {what}. Install GStreamer's decoders, then restart VizorPlay: Debian or Ubuntu: "
+            "sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad. Fedora: sudo dnf install "
+            "gstreamer1-plugin-libav gstreamer1-plugins-bad-free. Arch: sudo pacman -S gst-libav gst-plugins-bad.")
 
 
 def probe(ffmpeg: str, path: Path) -> dict:
@@ -901,8 +902,9 @@ class Playback:
     @property
     def enabled(self) -> bool:
         """The Mac always converts what WebKit cannot open. Windows and Linux do once their player has said which
-        codecs it lacks, and only when it plays HLS (Chromium in WebView2 and WebKitGTK with GStreamer do). Nothing
-        is converted for the app's own player."""
+        codecs it lacks, and only when it plays HLS: Chromium in WebView2 does; WebKitGTK 2.40 and later do not
+        (WebKit turned its HLS off, ui/codecs.js asks), so Linux plays every file directly and says what to install
+        when it cannot. Nothing is converted for the app's own player."""
         if self.native:
             return False
         return self.platform == "darwin" or bool(self.support and self.support.get("hls"))

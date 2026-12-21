@@ -674,7 +674,7 @@ const prepareStart = prepareNote.querySelector("[data-prepare-start]");
 const prepareStop = prepareNote.querySelector("[data-prepare-stop]");
 const prepareIntro = prepareText.textContent;
 const prepareStartLabel = prepareStart.textContent;
-const repackageIntro = "This format plays by converting on the fly. You can save a Mac-ready MP4 copy beside it in a few seconds for instant loading and scrubbing. Picture stays untouched and your original file is kept.";
+const repackageIntro = "This format plays by converting on the fly. Save an MP4 copy beside it for instant loading and scrubbing: the picture is copied as it is, and your original file is kept.";
 let prepareMode = ""; // "" | "prepare" | "repackage"
 let preparing = null; // { job, match, mode }
 
@@ -683,7 +683,7 @@ function showPrepareNote(mode) {
   prepareMode = mode === true ? "prepare" : (mode || "");
   prepareNote.hidden = !prepareMode;
   prepareText.textContent = prepareMode === "repackage" ? repackageIntro : prepareIntro;
-  prepareStart.textContent = prepareMode === "repackage" ? "Save Mac-ready MP4" : prepareStartLabel;
+  prepareStart.textContent = prepareMode === "repackage" ? "Save MP4 copy" : prepareStartLabel;
   prepareBar.hidden = true;
   prepareStart.hidden = false;
   prepareStart.disabled = false;
@@ -720,7 +720,7 @@ prepareStart.addEventListener("click", async () => {
       const shown = Math.round((current.progress || 0) * 100);
       prepareBar.value = shown;
       prepareText.textContent = mode === "repackage"
-        ? `Saving Mac-ready MP4 for ${current.name}: ${shown}%. Your original file stays untouched.`
+        ? `Saving an MP4 copy of ${current.name}: ${shown}%. Your original file stays untouched.`
         : `Preparing ${current.name} for fast loading: ${shown}%. You can keep working; the player comes back when it is done.`;
       await new Promise((resolve) => setTimeout(resolve, 700));
       current = (await apiRequest(`/api/files/prepare/${current.id}`)).job;
@@ -730,7 +730,7 @@ prepareStart.addEventListener("click", async () => {
       if (mode === "repackage" && current.output_path) {
         activeMatch.video_path = current.output_path;
         activeMatch.video_name = current.output_name || activeMatch.video_name;
-        showToast(`Saved ${current.output_name || "Mac-ready MP4"}: it now opens straight away.`);
+        showToast(`Saved ${current.output_name || "the MP4 copy"}: it now opens straight away.`);
       } else {
         showToast("Video prepared: it now opens straight away.");
       }
