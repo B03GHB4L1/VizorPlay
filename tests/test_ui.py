@@ -272,11 +272,26 @@ class SharedUiTests(unittest.TestCase):
         self.assertGreaterEqual(hold, 1000)  # stays up a moment longer than the page load
         self.assertLessEqual(hold, 2000)
         # The engine connects straight away; only the reveal waits.
-        self.assertRegex(app, r'addEventListener\("load", \(\) => \{\s*connectApi\(\);\s*setTimeout')
+        self.assertRegex(app, r'const startPage = \(\) => \{\s*connectApi\(\);\s*setTimeout')
+        # Intake waits for the video player (a top-level await), so the page may have loaded already:
+        # it starts at once then, or it would sit on "Connecting engine" for good (WebKitGTK on Linux).
+        self.assertIn('if (document.readyState === "complete") startPage();\nelse window.addEventListener("load", startPage, { once: true });', app)
         self.assertIn("transform: translateY(-100%);", styles)  # peels up rather than snapping shut
         self.assertIn("page-wipe-name 0.6s ease-out backwards", styles)  # the name can fade out again
         reduced = styles[styles.index("@media (prefers-reduced-motion"):]
         self.assertRegex(reduced, r"\.page-wipe \{\s*display: none;")
+
+    def test_pages_that_wait_at_the_top_never_miss_their_load_event(self):
+        # A module with a top-level await may run on after the page's load event (WebKitGTK does not hold it),
+        # so a load listener there must also start when document.readyState is already "complete".
+        for script in sorted(UI.rglob("*.js")):
+            source = script.read_text(encoding="utf-8")
+            if not re.search(r"^await ", source, re.M):
+                continue
+            for match in re.finditer(r'window\.addEventListener\("load"', source):
+                before = source[max(0, match.start() - 200):match.start()]
+                with self.subTest(script=script.name):
+                    self.assertIn('document.readyState === "complete"', before)
 
     def test_attack_label_adds_room_rather_than_shrinking_tactical_pitches(self):
         source = (UI / "analysis" / "tabs" / "tactical.js").read_text(encoding="utf-8")

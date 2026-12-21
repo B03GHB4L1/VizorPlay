@@ -139,6 +139,7 @@ def ready_element(driver, wait, selector):
 
 def check_app_player(driver, wait, base, element, evidence, project_id):
     """Windows: the installed app plays the match video with its own player (libmpv), not the web view's."""
+    from selenium.common.exceptions import TimeoutException
     stage(evidence, "play the match video with the app's own player (libmpv)")
     driver.get(f"{base}/?project={project_id}")
     wait.until(lambda current: current.execute_script(
@@ -147,10 +148,20 @@ def check_app_player(driver, wait, base, element, evidence, project_id):
     support = request(base, "/api/playback/support")["support"]
     assert native is True and support.get("native") is True, \
         f"The installed app did not start its own video player: page {native}, engine told {support}"
-    element(PLAY_BUTTON).click()
-    wait.until(lambda current: current.execute_script(
-        "const v=document.querySelector('[data-match-video]');"
-        " return v.videoWidth === 320 && v.videoHeight === 180 && v.currentTime > 0.5 && !v.paused"))
+    state = lambda: driver.execute_script(
+        "const v=document.querySelector('[data-match-video]'); return {readyState: v.readyState, paused: v.paused,"
+        " currentTime: v.currentTime, width: v.videoWidth, height: v.videoHeight, src: Boolean(v.src || v.currentSrc),"
+        " error: v.error && v.error.message, failure: document.querySelector('[data-player-failure]')?.textContent}")
+    try:
+        # The footage is open in the player before Play is pressed.
+        wait.until(lambda current: current.execute_script(
+            "return document.querySelector('[data-match-video]').readyState >= 2"))
+        element(PLAY_BUTTON).click()
+        wait.until(lambda current: current.execute_script(
+            "const v=document.querySelector('[data-match-video]');"
+            " return v.videoWidth === 320 && v.videoHeight === 180 && v.currentTime > 0.5 && !v.paused"))
+    except TimeoutException as error:
+        raise AssertionError(f"The app's own player did not play the match video: {state()}") from error
     element(PLAY_BUTTON).click()
     wait.until(lambda current: current.execute_script("return document.querySelector('[data-match-video]').paused"))
     before = driver.execute_script("return document.querySelector('[data-match-video]').currentTime")
@@ -174,6 +185,8 @@ Promise.all([
   url: location.href, readyState: document.readyState, visibility: document.visibilityState,
   userAgent: navigator.userAgent, tauri: Boolean(window.__TAURI__?.core?.invoke),
   engineState: document.querySelector("[data-engine-state]")?.outerHTML.slice(0, 300),
+  video: (() => { const v = document.querySelector("video"); return v && { readyState: v.readyState, paused: v.paused,
+    currentTime: v.currentTime, width: v.videoWidth, height: v.videoHeight, native: Boolean(v.player?.native) }; })(),
   projectStatus: document.querySelector("[data-project-status]")?.textContent,
   apiRequests: performance.getEntriesByType("resource")
     .filter((entry) => new URL(entry.name).pathname.startsWith("/api/"))

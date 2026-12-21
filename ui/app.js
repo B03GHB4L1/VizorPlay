@@ -514,10 +514,14 @@ document
 // The VizorPlay screen stays up a moment after the page loads, then peels away
 // (styles.css .page-wipe). The engine connects straight away underneath it.
 const WIPE_HOLD_MS = 1200;
-window.addEventListener("load", () => {
+const startPage = () => {
   connectApi();
   setTimeout(() => requestAnimationFrame(() => body.classList.add("is-loaded")), WIPE_HOLD_MS);
-});
+};
+// This script waits for the video player further down (a top-level await), so the page may have finished
+// loading before it gets here: WebKitGTK on Linux does not hold the load event for it. Start now if so.
+if (document.readyState === "complete") startPage();
+else window.addEventListener("load", startPage, { once: true });
 
 document
   .querySelector("[data-fetch]")
