@@ -1,4 +1,5 @@
 """CI-only installed Tauri window test; Windows/Linux, never a browser substitute."""
+import re
 import argparse
 import faulthandler
 import json
@@ -222,9 +223,10 @@ def check_player_drawing(driver, wait, evidence):
     except Exception as error:
         raise AssertionError(f"The player did not run the cover shader: {drawn}") from error
     assert drawn["boxes"] == 2 and drawn["texts"] == ["caption"], drawn
-    names = [str(name) for name in drawn["passes"]]
+    # mpv names a shader pass "user shader: <DESC> (<plane>)", as in "user shader: VizorPlay cover boxes (rgb)".
+    names = {re.sub(r"^user shader: | \([^)]*\)$", "", str(name)) for name in drawn["passes"]}
     assert {"VizorPlay cover boxes, small copy", "VizorPlay cover boxes, across",
-            "VizorPlay cover boxes, down", "VizorPlay cover boxes"} <= set(names), names
+            "VizorPlay cover boxes, down", "VizorPlay cover boxes"} <= names, drawn["passes"]
     # A captured frame is the decoded picture (without the drawing), still at the video's size.
     assert driver.execute_async_script(GRAB) == [320, 180]
     assert driver.execute_async_script(DRAW, False) == "ok"
