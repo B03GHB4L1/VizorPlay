@@ -174,6 +174,10 @@ Promise.all([
   url: location.href, readyState: document.readyState, visibility: document.visibilityState,
   userAgent: navigator.userAgent, tauri: Boolean(window.__TAURI__?.core?.invoke),
   engineState: document.querySelector("[data-engine-state]")?.outerHTML.slice(0, 300),
+  projectStatus: document.querySelector("[data-project-status]")?.textContent,
+  apiRequests: performance.getEntriesByType("resource")
+    .filter((entry) => new URL(entry.name).pathname.startsWith("/api/"))
+    .map((entry) => ({path: new URL(entry.name).pathname, duration: Math.round(entry.duration)})),
   results: Object.fromEntries(results),
 }), (error) => done({ error: String(error) }));
 """

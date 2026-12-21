@@ -11,6 +11,8 @@ const drawer = document.querySelector("#nav-drawer");
 const overlay = document.querySelector("[data-drawer-overlay]");
 const toast = document.querySelector("[data-toast]");
 const engineState = document.querySelector("[data-engine-state]");
+const projectStatus = document.querySelector("[data-project-status]");
+const STARTUP_REQUEST_TIMEOUT_MS = 30_000;
 let toastTimer;
 let cover = null; // the cover box layer over the player, made with the player below
 let apiAvailable = false;
@@ -51,6 +53,21 @@ const apiRequest = async (path, options = {}) => {
     throw new Error(payload.error || `Request failed (${response.status})`);
   }
   return payload;
+};
+
+const startupRequest = async (label, request) => {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), STARTUP_REQUEST_TIMEOUT_MS);
+  try {
+    return await request(controller.signal);
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw new Error(`No response within ${STARTUP_REQUEST_TIMEOUT_MS / 1000} seconds.`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 };
 
 const setEngineState = (label, connected) => {
@@ -432,21 +449,37 @@ document.addEventListener("vizorplay:project-deleted", async ({ detail }) => {
 });
 
 const connectApi = async () => {
+  let stage = "Connecting to the engine";
+  let engineConnected = false;
   try {
-    await apiRequest("/api/health");
+    projectStatus.textContent = stage;
+    await startupRequest(stage, (signal) => apiRequest("/api/health", { signal }));
+    engineConnected = true;
     apiAvailable = true;
-    const result = await apiRequest("/api/projects");
+    setEngineState("Engine ready — loading project...", true);
+    stage = "Loading saved projects";
+    projectStatus.textContent = stage;
+    const result = await startupRequest(stage, (signal) => apiRequest("/api/projects", { signal }));
     renderHistory(result.projects || []);
     const requested = new URLSearchParams(location.search).get("project") || sessionStorage.getItem("clipmaker.active-match");
-    const project = result.projects.find((item) => item.id === requested) || result.projects[0] || await newProject();
-    await openProject(project);
+    let project = result.projects.find((item) => item.id === requested) || result.projects[0];
+    if (!project) {
+      stage = "Creating a new project";
+      projectStatus.textContent = stage;
+      project = await startupRequest(stage, (signal) => newProject(signal));
+    }
+    stage = "Opening the saved project";
+    projectStatus.textContent = stage;
+    await startupRequest(stage, (signal) => openProject(project, signal));
     setEngineState("Engine ready", true);
+    projectStatus.textContent = "Saved locally";
     document.querySelector("[data-new-project]").disabled = false;
     document.querySelector("main").inert = false;
   } catch (error) {
-    setEngineState("Engine unavailable — retrying...", false);
-    showToast(error.message);
-    document.querySelector("main").inert = false;
+    setEngineState(engineConnected ? "Engine ready — project retrying..." : "Engine unavailable — retrying...", engineConnected);
+    projectStatus.textContent = `${stage}: ${error.message}`;
+    showToast(`${stage}: ${error.message}`);
+    if (!engineConnected) document.querySelector("main").inert = false;
     setTimeout(connectApi, 3000);
   }
 };
@@ -910,7 +943,7 @@ const persistIntake = () => {
   return saving;
 };
 
-const openProject = async (project) => {
+const openProject = async (project, signal) => {
   clearFootage();
   showEvents(null);
   document.querySelector("[data-event-search]").value = "";
@@ -926,7 +959,7 @@ const openProject = async (project) => {
   history.replaceState({}, "", url);
   if (project.csv_path) {
     try {
-      const result = await apiRequest("/api/events", { method: "POST", body: JSON.stringify({ csv_path: project.csv_path }) });
+      const result = await apiRequest("/api/events", { method: "POST", body: JSON.stringify({ csv_path: project.csv_path }), signal });
       if (activeMatch.id !== project.id) return;
       showEvents(result.events);
       document.querySelector(".event-footer span").textContent = `${result.event_count.toLocaleString()} saved rows`;
@@ -937,14 +970,20 @@ const openProject = async (project) => {
         document.querySelector("[data-away-score]").textContent = result.away_score;
         document.querySelector("[data-frame-score]").textContent = `${result.home_score} - ${result.away_score}`;
       }
-    } catch (error) { if (activeMatch.id === project.id) showToast("Saved event data is unavailable. Import the CSV or scrape the match again."); }
+    } catch (error) {
+      if (error.name === "AbortError") throw error;
+      if (activeMatch.id === project.id) showToast("Saved event data is unavailable. Import the CSV or scrape the match again.");
+    }
   }
   if (project.video_path) {
     try {
-      const result = await apiRequest("/api/files/reopen", { method: "POST", body: JSON.stringify({ match_id: project.id }) });
+      const result = await apiRequest("/api/files/reopen", { method: "POST", body: JSON.stringify({ match_id: project.id }), signal });
       if (activeMatch.id !== project.id) return;
       showSelectedVideo(result.file, false);
-    } catch (error) { if (activeMatch.id === project.id) showMissingVideo(project.video_name || project.video_path.split(/[\\/]/).pop(), error.message); }
+    } catch (error) {
+      if (error.name === "AbortError") throw error;
+      if (activeMatch.id === project.id) showMissingVideo(project.video_name || project.video_path.split(/[\\/]/).pop(), error.message);
+    }
   }
   // Separate period videos: flag any that are no longer where they were.
   Object.entries(project.period_videos || {}).filter(([, path]) => path).forEach(([period, path]) => {

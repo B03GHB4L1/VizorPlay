@@ -8,6 +8,19 @@ UI = Path(__file__).resolve().parents[1] / "ui"
 
 
 class SharedUiTests(unittest.TestCase):
+    def test_native_startup_bounds_and_reports_project_restoration(self):
+        app = (UI / "app.js").read_text(encoding="utf-8")
+        projects = (UI / "projects.js").read_text(encoding="utf-8")
+        smoke = (UI.parent / "tests/native_smoke.py").read_text(encoding="utf-8")
+        self.assertIn("STARTUP_REQUEST_TIMEOUT_MS = 30_000", app)
+        self.assertIn("const startupRequest = async (label, request)", app)
+        self.assertIn('setEngineState("Engine ready — loading project...", true)', app)
+        self.assertIn('projectStatus.textContent = `${stage}: ${error.message}`', app)
+        self.assertIn("openProject(project, signal)", app)
+        self.assertIn("projectRequest = async (path, body, signal)", projects)
+        self.assertIn("projectStatus:", smoke)
+        self.assertIn("apiRequests:", smoke)
+
     def test_ball_respects_reduced_motion_and_limits_rendering_cost(self):
         source = (UI / "app.js").read_text(encoding="utf-8")
         self.assertIn('if (reducedMotion.matches) return;', source)
