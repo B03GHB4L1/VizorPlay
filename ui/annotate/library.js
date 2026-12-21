@@ -144,47 +144,23 @@ export async function showLibrary(root, projectId, onStatus = () => {}) {
     input.onblur = () => finish(true);
   };
 
-  // A video already on this computer: the engine opens the system file dialog, then copies the choice into
-  // the project in the background (re-encoding it if the player could not open it as it is) and starts a
-  // session with it. The bar shows how far it has got; Cancel stops it and keeps nothing.
+  // Videos already on this computer: the engine opens the system file dialog (several may be chosen), copies them
+  // into the project in the background and starts a session with them. The bar shows how far it has got; Cancel
+  // stops it and keeps nothing.
   const add = root.querySelector("[data-library-add]");
   const addStatus = root.querySelector("[data-library-add-status]");
   const bar = root.querySelector("[data-library-add-progress]");
   const stop = root.querySelector("[data-library-add-cancel]");
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const idle = (text = "") => { add.disabled = false; bar.hidden = true; stop.hidden = true; addStatus.textContent = text; };
+  const idle = (text = "") => { add.disabled = false; addStatus.textContent = text; };
 
   add.onclick = async () => {
     add.disabled = true;
     fail("");
-    addStatus.textContent = "Choose a video in the window that opened...";
-    let jobId = "";
     try {
-      const started = await projectRequest("/api/editor/clips/local", { project_id: projectId });
-      if (started.cancelled) return idle();
-      jobId = started.job.id;
-      bar.removeAttribute("value"); // no figure yet: the bar moves back and forth
-      bar.hidden = false;
-      stop.hidden = false;
-      stop.disabled = false;
-      stop.onclick = async () => {
-        stop.disabled = true;
-        addStatus.textContent = "Cancelling...";
-        try { await projectRequest(`/api/editor-jobs/${jobId}/cancel`, {}); } catch { /* it may have just finished */ }
-      };
-      for (let job = started.job; ; ) {
-        if (job.status === "done") {
-          addStatus.textContent = "Added. Opening it...";
-          location.href = editorUrl(projectId, job.result.clip.id);
-          return;
-        }
-        if (job.status === "failed") throw new Error(job.error || "The clip could not be added.");
-        if (job.status === "cancelled") return idle("Cancelled. Nothing was added.");
-        if (job.progress > 0) bar.value = job.progress;
-        if (!stop.disabled) addStatus.textContent = job.progress > 0 ? `Preparing ${started.file}... ${Math.round(job.progress * 100)}%` : `Adding ${started.file}...`;
-        await sleep(300);
-        job = (await projectRequest(`/api/editor-jobs/${jobId}`)).job;
-      }
+      const result = await addLocalClips(projectId, null, { status: addStatus, bar, stop });
+      if (!result) return idle(addStatus.textContent);
+      addStatus.textContent = "Added. Opening it...";
+      location.href = editorUrl(projectId, result.clip.id);
     } catch (problem) {
       idle();
       fail(problem.message);
@@ -220,5 +196,49 @@ export async function showLibrary(root, projectId, onStatus = () => {}) {
   } catch (problem) {
     onStatus("Sessions need attention");
     fail(problem.message);
+  }
+}
+
+/**
+ * Add videos from this computer: the engine opens the system file dialog (several may be chosen) and copies them in
+ * the background, into session `sessionId` or together into a new one. `status` (text), `bar` (a <progress>) and
+ * `stop` (a Cancel button) show how it goes. Resolves to the job's result ({clip, clips, session}), or null when
+ * the dialog or the copy was cancelled (nothing is kept then); rejects with the engine's reason.
+ */
+export async function addLocalClips(projectId, sessionId, { status, bar, stop }) {
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const done = () => { bar.hidden = true; stop.hidden = true; };
+  status.textContent = "Choose one or more videos in the window that opened...";
+  try {
+    const started = await projectRequest("/api/editor/clips/local",
+      sessionId ? { project_id: projectId, session_id: sessionId } : { project_id: projectId });
+    if (started.cancelled) {
+      status.textContent = "";
+      return null;
+    }
+    const jobId = started.job.id;
+    bar.removeAttribute("value"); // no figure yet: the bar moves back and forth
+    bar.hidden = false;
+    stop.hidden = false;
+    stop.disabled = false;
+    stop.onclick = async () => {
+      stop.disabled = true;
+      status.textContent = "Cancelling...";
+      try { await projectRequest(`/api/editor-jobs/${jobId}/cancel`, {}); } catch { /* it may have just finished */ }
+    };
+    for (let job = started.job; ; ) {
+      if (job.status === "done") return job.result;
+      if (job.status === "failed") throw new Error(job.error || "The clip could not be added.");
+      if (job.status === "cancelled") {
+        status.textContent = "Cancelled. Nothing was added.";
+        return null;
+      }
+      if (job.progress > 0) bar.value = job.progress;
+      if (!stop.disabled) status.textContent = job.progress > 0 ? `Adding ${started.file}... ${Math.round(job.progress * 100)}%` : `Adding ${started.file}...`;
+      await sleep(300);
+      job = (await projectRequest(`/api/editor-jobs/${jobId}`)).job;
+    }
+  } finally {
+    done();
   }
 }

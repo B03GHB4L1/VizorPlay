@@ -181,6 +181,48 @@ const rgba = (hex, alpha) => {
 
 const px = (point, w, h) => [point[0] * w, point[1] * h];
 
+// Bent lines and arrows: a curve (a quadratic Bézier) through a handle the analyst drags off the straight line.
+// The handle is kept as geometry.bend [along, across], relative to the two ends (`along` the share of the way from
+// the first end, `across` how far off the line, both in lengths of the line), so the curve keeps its shape when an
+// end is moved, follows a player or is carried with the camera. No bend: a straight line.
+export const BENT_KINDS = new Set(["arrow", "line"]);
+const CURVE_STEPS = 48;
+const bendOf = (item) => (BENT_KINDS.has(item.kind) && Array.isArray(item.geometry?.bend) ? item.geometry.bend : null);
+
+/** Where the bend handle sits for ends `a` and `b` (in one square space: pixels, or fractions scaled to the aspect). */
+export const bendPoint = (a, b, bend = [0.5, 0]) => {
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  return [a[0] + bend[0] * dx - bend[1] * dy, a[1] + bend[0] * dy + bend[1] * dx];
+};
+
+/** The bend [along, across] that puts the handle at `point`. */
+export const bendFor = (a, b, point) => {
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  const length = dx * dx + dy * dy || 1;
+  const [rx, ry] = [point[0] - a[0], point[1] - a[1]];
+  return [(rx * dx + ry * dy) / length, (ry * dx - rx * dy) / length];
+};
+
+/** The curve from `a` to `b` through the bend handle, as points (just [a, b] when straight). */
+export const curvePoints = (a, b, bend) => {
+  if (!bend || !bend[1]) return [a, b];
+  const through = bendPoint(a, b, bend);
+  // A quadratic Bézier passes through `through` halfway when its control point is this.
+  const control = [2 * through[0] - (a[0] + b[0]) / 2, 2 * through[1] - (a[1] + b[1]) / 2];
+  const curve = [];
+  for (let step = 0; step <= CURVE_STEPS; step += 1) {
+    const t = step / CURVE_STEPS;
+    const [u, v, k] = [(1 - t) * (1 - t), 2 * (1 - t) * t, t * t];
+    curve.push([u * a[0] + v * control[0] + k * b[0], u * a[1] + v * control[1] + k * b[1]]);
+  }
+  return curve;
+};
+
+/** A line's or arrow's path in pixels: the curve when it is bent, its two ends when straight. */
+const linePath = (item, points) => (bendOf(item) && points.length === 2 ? curvePoints(points[0], points[1], bendOf(item)) : points);
+
+const pathLength = (path) => path.slice(1).reduce((sum, point, index) => sum + Math.hypot(point[0] - path[index][0], point[1] - path[index][1]), 0);
+
 export const textLines = (item) => String(item.text || "").split("\n");
 
 export const textFont = (item, scale) => {
@@ -562,7 +604,7 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
     }
     case "line":
     case "freehand":
-      tracePath(ctx, partialPath(points, state.draw));
+      tracePath(ctx, partialPath(item.kind === "line" ? linePath(item, points) : points, state.draw));
       ctx.stroke();
       break;
     case "minimap": {
@@ -635,7 +677,13 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
       if (item.projected?.head && state.draw >= 1) {
         // Flat on the pitch (P1): the head lies on the grass, smaller the further away it is.
         const [tip, left, right] = item.projected.head.map((point) => px(point, w, h));
-        tracePath(ctx, [points[0], px(item.projected.neck, w, h)]);
+        const neck = px(item.projected.neck, w, h);
+        const path = linePath(item, points);
+        if (path.length > 2) {
+          // Bent: the shaft follows the curve and stops where the head begins.
+          const total = pathLength(path) || 1;
+          tracePath(ctx, partialPath(path, Math.max(0, (total - Math.hypot(tip[0] - neck[0], tip[1] - neck[1])) / total)));
+        } else tracePath(ctx, [points[0], neck]);
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.fillStyle = style.stroke;
@@ -644,12 +692,30 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
         ctx.fill();
         break;
       }
+      const head = Math.max(10 * scale, width * 3.2);
+      const path = linePath(item, points);
+      if (path.length > 2) {
+        // Bent: the shaft follows the curve and the head points along it at the tip.
+        const total = pathLength(path) || 1;
+        const drawn = partialPath(path, state.draw);
+        const shown = pathLength(drawn);
+        const back = Math.min(head * 0.8, shown);
+        const tip = drawn[drawn.length - 1];
+        const shaft = partialPath(path, Math.max(0, (shown - back) / total));
+        tracePath(ctx, shaft);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = style.stroke;
+        const neck = shaft[shaft.length - 1];
+        const along = Math.hypot(tip[0] - neck[0], tip[1] - neck[1]) > 0.5 ? neck : drawn[Math.max(0, drawn.length - 2)];
+        arrowHead(ctx, along, tip, Math.min(head, Math.max(shown, 1)));
+        break;
+      }
       // The head rides the tip of the drawn part; the shaft stops short of it so
       // a thick line does not poke through.
       const drawn = partialPath(points, state.draw);
       const from = points[0];
       const to = drawn[drawn.length - 1];
-      const head = Math.max(10 * scale, width * 3.2);
       const length = Math.hypot(points[1][0] - from[0], points[1][1] - from[1]) || 1;
       const ux = (points[1][0] - from[0]) / length;
       const uy = (points[1][1] - from[1]) / length;
@@ -954,9 +1020,11 @@ export const hitTest = (item, x, y, w, h, tolerance = 6, measure) => {
     case "arrow":
     case "line":
     case "measure":
-    case "freehand":
-      return points.some((point, index) => index > 0 && segmentDistance(at, points[index - 1], point) <= reach)
-        || (points.length === 1 && Math.hypot(x - points[0][0], y - points[0][1]) <= reach);
+    case "freehand": {
+      const path = linePath(item, points);
+      return path.some((point, index) => index > 0 && segmentDistance(at, path[index - 1], point) <= reach)
+        || (path.length === 1 && Math.hypot(x - path[0][0], y - path[0][1]) <= reach);
+    }
     case "zone":
     case "shape": {
       const outline = item.kind === "shape" ? (item.projected?.polygon ? item.projected.polygon.map((point) => px(point, w, h)) : shapePolygon(item, points)) : points;
@@ -1009,6 +1077,12 @@ export const handlesFor = (item, aspect = 16 / 9) => {
   if (["freehand", "token", "player", "follow"].includes(item.kind)) return []; // these move whole (a box has its own corners)
   const handles = item.points.map((point, index) => ({ index, point }));
   if (item.kind === "shape" && item.points.every(Array.isArray)) handles.push({ index: "rot", point: rotationHandle(item, aspect) });
+  // A line or arrow bends from the middle: the handle sits on the curve (in the middle of a straight one).
+  if (BENT_KINDS.has(item.kind) && item.points.length === 2 && item.points.every(Array.isArray) && !item.projected?.segments) {
+    const [a, b] = item.points.map(([x, y]) => [x * aspect, y]);
+    const [hx, hy] = bendPoint(a, b, bendOf(item) || [0.5, 0]);
+    handles.push({ index: "bend", point: [hx / aspect, hy] });
+  }
   if (item.kind === "text" && Array.isArray(item.points[0]) && !item.projected?.text) handles.push({ index: "rot", point: textTurnHandle(item, aspect) });
   if (OVAL_KINDS.has(item.kind)) {
     handles.push({ index: "r", point: [item.points[0][0] + item.geometry.rx, item.points[0][1]] });

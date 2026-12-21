@@ -49,6 +49,26 @@ class DocumentTests(unittest.TestCase):
         self.assertIsNone(clean["items"][5]["style"]["background"])  # transparent text background kept
         self.assertEqual(clean["items"][0]["show"]["animate"], "none")
 
+    def test_lines_and_arrows_can_bend_through_one_point(self):
+        for kind in ("line", "arrow"):
+            bent = {"id": "b", "kind": kind, "points": [[0.2, 0.5], [0.8, 0.5]], "geometry": {"bend": [0.5, -0.3]},
+                    "show": {"from": 0, "to": 1}}
+            clean = annotations.clean_document(document(bent), duration=2, frames=50)
+            self.assertEqual(clean["items"][0]["geometry"], {"bend": [0.5, -0.3]})
+            flat = annotations.clean_document(document({**bent, "geometry": {"bend": [0.5, 0]}}), duration=2, frames=50)
+            self.assertNotIn("geometry", flat["items"][0])  # no bend: a straight line, nothing stored
+        refused = [{"bend": [0.5]}, {"bend": [0.5, 2.5]}, {"bend": [0, 0.3]}, {"bend": ["0.5", 0.3]},
+                   {"bend": [0.5, float("nan")]}, {"bend": [0.5, 0.3], "rx": 0.1}, {"rx": 0.1}]
+        for geometry in refused:
+            item = {"id": "b", "kind": "line", "points": [[0.2, 0.5], [0.8, 0.5]], "geometry": geometry,
+                    "show": {"from": 0, "to": 1}}
+            with self.subTest(geometry=geometry), self.assertRaises(ValueError):
+                annotations.clean_document(document(item), duration=2, frames=50)
+        freehand = {"id": "f", "kind": "freehand", "points": [[0.1, 0.1], [0.2, 0.2]], "geometry": {"bend": [0.5, 0.3]},
+                    "show": {"from": 0, "to": 1}}
+        with self.assertRaises(ValueError):  # only lines and arrows bend
+            annotations.clean_document(document(freehand), duration=2, frames=50)
+
     def test_zones_can_be_shaded_with_lines(self):
         for pattern in ("solid", "lines", "cross"):
             zone = {"id": "z", "kind": "zone", "points": [[0.1, 0.1], [0.5, 0.1], [0.4, 0.6]],
@@ -485,12 +505,16 @@ class EditorApiTests(unittest.TestCase):
         choice.write_text("" if source is None else str(source), encoding="utf-8")
         return patch.dict("os.environ", {"VIZORPLAY_TEST_VIDEO_PICK": str(choice)})
 
-    def add_local(self, source, project_id=None):
-        """Choose `source` in the (stand-in) file dialog and wait for the background copy. Returns (status, body)."""
+    def add_local(self, source, project_id=None, session_id=None):
+        """Choose `source` (a path, or a list of paths for several) in the (stand-in) file dialog and wait for the
+        background copy. Returns (status, body)."""
         # The environment stays patched until the job ends: restoring os.environ while the background
         # thread starts ffmpeg races the exec on Linux ("[Errno 14] Bad address").
-        with self.pick(source):
-            status, started = self.call("/api/editor/clips/local", {"project_id": project_id or self.project["id"]})
+        body = {"project_id": project_id or self.project["id"]}
+        if session_id is not None:
+            body["session_id"] = session_id
+        with self.pick("\n".join(map(str, source)) if isinstance(source, list) else source):
+            status, started = self.call("/api/editor/clips/local", body)
             if status != 202:
                 return status, started
             for _ in range(200):
@@ -511,6 +535,63 @@ class EditorApiTests(unittest.TestCase):
         self.assertTrue(mine.is_file())  # the original is never changed or moved
         self.assertEqual([s["name"] for s in self.sessions()], ["Rice goal"])
         self.assertEqual(self.call(f"/api/editor/{self.project['id']}/{clip['id']}")[0], 200)
+
+    def test_several_clips_from_this_computer_share_one_new_session_in_the_order_chosen(self):
+        first = make_clip(self.data / "Downloads" / "Rice goal.mp4", seconds=1)
+        second = make_clip(self.data / "Downloads" / "Saka run.mkv", seconds=1)
+        status, result = self.add_local([first, second])
+        self.assertEqual(status, 201, result)
+        self.assertEqual([clip["name"] for clip in result["clips"]], ["Rice goal", "Saka run"])
+        self.assertEqual(result["clip"]["id"], result["clips"][0]["id"])  # the editor opens the first
+        [session] = self.sessions()
+        self.assertEqual(session["name"], "Rice goal and 1 more")
+        self.assertEqual([item["name"] for item in session["items"]], ["Rice goal", "Saka run"])
+
+    def test_clips_from_this_computer_join_the_open_session(self):
+        status, result = self.add_local(make_clip(self.data / "Downloads" / "Opener.mp4", seconds=1))
+        self.assertEqual(status, 201, result)
+        session_id = result["session"]["id"]
+        more = [make_clip(self.data / "Downloads" / f"Extra {n}.mp4", seconds=1) for n in (1, 2)]
+        status, result = self.add_local(more, session_id=session_id)
+        self.assertEqual(status, 201, result)
+        self.assertEqual(result["session"]["id"], session_id)
+        [session] = self.sessions()
+        self.assertEqual([item["name"] for item in session["items"]], ["Opener", "Extra 1", "Extra 2"])
+        self.assertEqual(session["name"], "Opener")  # an existing session keeps its name
+
+    def test_a_file_that_cannot_be_added_keeps_none_of_the_files_chosen_with_it(self):
+        good = make_clip(self.data / "Downloads" / "Good.mp4", seconds=1)
+        broken = self.data / "Downloads" / "broken.mp4"
+        broken.write_bytes(b"not really a video")
+        status, _ = self.add_local([good, broken])
+        self.assertEqual(status, 400)
+        self.assertEqual(self.sessions(), [])
+        folder = self.data / "projects" / self.project["id"] / "clips"
+        self.assertFalse(folder.exists() and any(path.suffix == ".mp4" for path in folder.iterdir()))
+
+    def test_clips_from_this_computer_are_refused_where_they_cannot_go(self):
+        clip = make_clip(self.data / "Downloads" / "One.mp4", seconds=1)
+        # A picture session takes no videos, and is refused before any dialog opens.
+        from io import BytesIO
+        from PIL import Image
+        png = BytesIO()
+        Image.new("RGB", (64, 36), "green").save(png, "PNG")
+        picture = self.server.editor_clips.import_picture(self.project["id"], png.getvalue(), "board.png")
+        session = self.server.editor_clips.add_to_session(self.project["id"], picture["id"], None, "Boards")
+        with patch("packaging.clipmaker_api_server.choose_video_files") as dialog:
+            status, result = self.call("/api/editor/clips/local", {"project_id": self.project["id"], "session_id": session["id"]})
+            self.assertEqual(status, 400, result)
+            self.assertIn("pictures", result["error"])
+            status, _ = self.call("/api/editor/clips/local", {"project_id": self.project["id"], "session_id": "s" + "a" * 16})
+            self.assertEqual(status, 404)
+            status, _ = self.call("/api/editor/clips/local", {"project_id": self.project["id"], "session_id": "../x"})
+            self.assertEqual(status, 400)
+            status, _ = self.call("/api/editor/clips/local", {"project_id": self.project["id"], "path": "C:/x.mp4"})
+            self.assertEqual(status, 400)  # the page never names a file
+            dialog.assert_not_called()
+        status, result = self.add_local([clip] * 21)
+        self.assertEqual(status, 400, result)
+        self.assertIn("up to 20", result["error"])
 
     def test_a_clip_the_player_cannot_open_is_converted(self):
         mine = self.data / "Downloads" / "Odegaard.mkv"

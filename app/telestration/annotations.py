@@ -60,6 +60,8 @@ STYLE_RULES: dict[str, tuple[str, float, float]] = {
 COLOUR_KEYS = {"stroke", "fill", "color", "background", "home", "away"}  # home and away: a minimap's two teams' dots
 FLAG_KEYS = {"dashed", "bold", "flat", "tag"}  # tag: a followed player's name tag in the video
 FLAT_KINDS = {"ring", "arrow", "line", "freehand", "zone", "shape", "text", "offside", "measure"}  # drawn flat on the pitch through the clip's calibration (P1, P3)
+BENT_KINDS = {"arrow", "line"}  # a line or arrow may bend through one point (geometry.bend)
+BEND_MAX = 2.0  # how far off the line a bend may go, in lengths of the line
 PITCH_KINDS = {"offside", "measure"}  # P3: only meaningful on the pitch, so always flat, fixed in place and on the video
 # The clip's pitch calibration (P1): pitch marks clicked on frames of the clip (keys), and the camera's
 # path between them (P2, camera.py): per frame, the homography to the first frame of its stretch.
@@ -201,6 +203,15 @@ def _geometry(kind: str, value: Any) -> dict[str, Any]:
             if angle:
                 clean["angle"] = round(angle, 2)
         return clean
+    if kind in BENT_KINDS and isinstance(value, dict) and set(value) == {"bend"}:
+        # A bent line or arrow (ui/annotate/shapes.js): its curve passes through the point `along` the way from the
+        # first end and `across` off the line, both in lengths of the line.
+        bend = value["bend"]
+        if not (isinstance(bend, list) and len(bend) == 2):
+            raise ValueError("A bend is two numbers: along the line and across it.")
+        along = _number(bend[0], 0.05, 0.95, "Where a line bends")
+        across = _number(bend[1], -BEND_MAX, BEND_MAX, "How far a line bends")
+        return {"bend": [round(along, 5), round(across, 5)]} if across else {}
     if kind not in {"ring", "spotlight", "vignette", "magnifier"}:
         if value not in (None, {}):
             raise ValueError(f"A {kind} has no geometry settings.")

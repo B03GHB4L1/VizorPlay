@@ -426,6 +426,15 @@ class EditorClips:
     def has_session(self, project_id: str, session_id: str) -> bool:
         return any(session["id"] == session_id for session in self._read_sessions(project_id))
 
+    def holds_pictures(self, project_id: str, session_id: str) -> bool:
+        """Whether session `session_id` is a session of pictures (videos cannot join it)."""
+        present = set(self._clip_ids(project_id))
+        for session in self._read_sessions(project_id):
+            if session["id"] == session_id:
+                kinds = [self.get(project_id, clip)[0].get("kind") for clip in session["clips"] if clip in present]
+                return bool(kinds) and all(kind == "picture" for kind in kinds)
+        return False
+
     def add_to_session(self, project_id: str, clip_id: str, session_id: str | None = None, name: str = "",
                        frames: bool = False) -> dict[str, Any]:
         """Put a clip in session `session_id`, or in a new session (named `name`; `frames`: the project's session for

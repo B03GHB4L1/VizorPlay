@@ -469,6 +469,60 @@ def choose_video_file(title: str = PICKER_TITLES["1H"]) -> Path | None:
     return Path(selected).resolve() if selected else None
 
 
+MAX_PICKED_VIDEOS = 20  # videos added to Annotate at once
+
+
+def choose_video_files(title: str) -> list[Path]:
+    """The system's own file dialog, several videos allowed (Ctrl or Shift on Windows and Linux, Cmd or Shift on
+    a Mac). [] when the analyst cancels.
+
+    VIZORPLAY_TEST_VIDEO_PICK (set only by the test harness) names a text file holding the paths to return, one a
+    line, so browser tests need no real dialog."""
+    test_pick = os.environ.get("VIZORPLAY_TEST_VIDEO_PICK")
+    if test_pick:
+        text = Path(test_pick).read_text(encoding="utf-8") if Path(test_pick).is_file() else ""
+        return [Path(line.strip()).resolve() for line in text.splitlines() if line.strip()]
+    if sys.platform == "darwin":
+        import subprocess
+        prompt = title.replace('"', "'")
+        script = (f'set chosen to choose file with prompt "{prompt}" with multiple selections allowed\n'
+                  'set answer to ""\n'
+                  'repeat with each in chosen\n'
+                  '  set answer to answer & POSIX path of each & linefeed\n'
+                  'end repeat\n'
+                  'return answer')
+        selected = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+        if selected.returncode:
+            if "-128" in selected.stderr:
+                return []
+            raise ValueError("The macOS file picker is unavailable, so no video was chosen.")
+        return [Path(line).resolve() for line in selected.stdout.splitlines() if line.strip()]
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except ImportError:
+        raise ValueError("Choosing a video needs Tk, which is missing. On Linux install python3-tk "
+                         "(for example: sudo apt install python3-tk), then restart VizorPlay.") from None
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        raise ValueError("The file picker could not open a window (Tk found no display).") from None
+    root.withdraw()
+    root.attributes("-topmost", True)
+    try:
+        selected = filedialog.askopenfilenames(
+            parent=root,
+            title=title,
+            filetypes=[
+                ("Video files", " ".join(f"*{suffix}" for suffix in sorted(VIDEO_SUFFIXES))),
+                ("All files", "*.*"),
+            ],
+        )
+    finally:
+        root.destroy()
+    return [Path(each).resolve() for each in selected or () if each]
+
+
 def remove_unused_imports(store: "MatchStore") -> int:
     """Delete video copies earlier versions made in an imports/ folder that no
     saved match uses any more, plus files left by interrupted imports.
@@ -2220,38 +2274,78 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         self.send_json(HTTPStatus.CREATED, {"clip": clip, "session": session})
 
     def annotate_local_clip(self, body: dict[str, Any]) -> None:
-        """Open the system's file dialog and copy the video chosen there into the project as a new annotate session.
+        """Open the system's file dialog and copy the videos chosen there (one or several) into the project: into the
+        annotate session `session_id`, or together into a new session.
 
-        The browser never names a path: the engine asks the analyst, so only a file they pick can be read."""
+        The browser never names a path: the engine asks the analyst, so only files they pick can be read."""
+        if not isinstance(body, dict) or set(body) - {"project_id", "session_id"}:
+            raise ValueError("Send the project, and the session to add to if any.")
         project_id = str(body.get("project_id") or "")
         if self.store.get(project_id) is None:
             raise ValueError("Open a saved project before adding a clip.")
-        selected = choose_video_file("Choose a clip to annotate")
-        if selected is None:
+        clips = self.editor_clips
+        session_id = body.get("session_id")
+        if session_id is not None:
+            if not (isinstance(session_id, str) and SESSION_ID.match(session_id)):
+                raise ValueError("Invalid annotate session.")
+            if not clips.has_session(project_id, session_id):
+                self.send_post_error(HTTPStatus.NOT_FOUND, "That annotate session is not in the project any more.")
+                return
+            if clips.holds_pictures(project_id, session_id):
+                raise ValueError("This session holds pictures. Put videos in a session of their own.")
+        selected = choose_video_files("Choose clips to annotate")
+        if not selected:
             self.send_json(HTTPStatus.OK, {"cancelled": True})
             return
-        if selected.suffix.lower() not in VIDEO_SUFFIXES or not selected.is_file():
-            raise ValueError("Choose a video file (MP4, MKV, MOV, AVI, WebM, M4V or TS).")
-        clips = self.editor_clips
+        if len(selected) > MAX_PICKED_VIDEOS:
+            raise ValueError(f"Choose up to {MAX_PICKED_VIDEOS} videos at a time.")
+        for each in selected:
+            if each.suffix.lower() not in VIDEO_SUFFIXES or not each.is_file():
+                raise ValueError(f"{each.name} is not a video: choose MP4, MKV, MOV, AVI, WebM, M4V or TS files.")
 
         def work(cancel: Any, update: Any) -> dict[str, Any]:
             from telestration.clips import ImportCancelled
             from telestration.tracker import Cancelled
+            support = self.server.playback.support  # type: ignore[attr-defined]
+            playable = {key for key in ("h264", "hevc", "vp9", "av1") if support.get(key)} if support else None
+            added: list[dict[str, Any]] = []
             try:
-                support = self.server.playback.support  # type: ignore[attr-defined]
-                playable = {key for key in ("h264", "hevc", "vp9", "av1") if support.get(key)} if support else None
-                clip = clips.import_clip(project_id, selected, selected.stem, local=True, progress=update, cancel=cancel,
-                                         playable=playable)
-                if cancel.is_set():
-                    clips.remove_clip(project_id, clip["id"])
-                    raise Cancelled()
-                session = clips.add_to_session(project_id, clip["id"], None, clip["name"])
+                # Each file is copied (or converted) in turn, and the bar covers them all. None joins a session until
+                # every one is in, so a cancel, or a file that cannot be added, keeps nothing.
+                for number, each in enumerate(selected):
+                    def share(done: int, total: int, number: int = number) -> None:
+                        update(number * max(1, total) + min(done, total), len(selected) * max(1, total))
+                    clip = clips.import_clip(project_id, each, each.stem, local=True, progress=share, cancel=cancel,
+                                             playable=playable)
+                    added.append(clip)
+                    update(number + 1, len(selected))
+                    if cancel.is_set():
+                        raise Cancelled()
+                target = session_id
+                name = added[0]["name"] if len(added) == 1 else f"{added[0]['name']} and {len(added) - 1} more"
+                session: dict[str, Any] = {}
+                for clip in added:
+                    session = clips.add_to_session(project_id, clip["id"], target, name)
+                    target = session["id"]
             except ImportCancelled:
+                self._forget_clips(project_id, added)
                 raise Cancelled() from None
-            return {"clip": clip, "session": session}
+            except BaseException:
+                self._forget_clips(project_id, added)
+                raise
+            return {"clip": added[0], "clips": added, "session": session}
 
-        # Copying or converting a long clip takes a while: it runs in the background and the page polls its progress.
-        self.send_json(HTTPStatus.ACCEPTED, {"job": self.tracking_jobs.start(work), "file": selected.name})
+        # Copying or converting long clips takes a while: it runs in the background and the page polls its progress.
+        names = selected[0].name if len(selected) == 1 else f"{len(selected)} videos"
+        self.send_json(HTTPStatus.ACCEPTED, {"job": self.tracking_jobs.start(work), "file": names, "count": len(selected)})
+
+    def _forget_clips(self, project_id: str, added: list[dict[str, Any]]) -> None:
+        """Take back the clips a cancelled or failed import copied in (to the project's trash, as removing one does)."""
+        for clip in added:
+            try:
+                self.editor_clips.remove_clip(project_id, clip["id"])
+            except (LookupError, OSError):
+                pass
 
     def annotate_picture(self, project_id: str) -> None:
         """POST /api/editor-pictures/<project id>?to=new|frames: a picture to annotate, as the body (PNG, JPEG or

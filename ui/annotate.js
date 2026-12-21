@@ -492,7 +492,8 @@ const render = () => {
   const selected = items.find((item) => item.id === selectedId);
   if (selected && !draft) {
     const source = doc.find(selected.id);
-    handlesFor(selected, aspect()).forEach(({ index, point }) => (typeof index === "string" ? drawSquareHandle(point)
+    handlesFor(selected, aspect()).forEach(({ index, point }) => (index === "bend" ? drawBendHandle(point)
+      : typeof index === "string" ? drawSquareHandle(point)
       : isLinked(source?.points[index]) ? drawLinkDot(point) : drawHandle(point)));
   }
   // Several drawings selected: a thin outline round each.
@@ -588,6 +589,26 @@ function drawLinkDot(point) {
   ctx.restore();
 }
 // A square handle: a size or a corner (resize), as opposed to a round point handle.
+/** The handle that bends a line or arrow: a diamond, apart from the round ends it sits between. */
+function drawBendHandle(point) {
+  const ratio = window.devicePixelRatio || 1;
+  const [x, y] = toPixels(point);
+  const half = 4.5 * ratio;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x, y - half);
+  ctx.lineTo(x + half, y);
+  ctx.lineTo(x, y + half);
+  ctx.lineTo(x - half, y);
+  ctx.closePath();
+  ctx.fillStyle = "#c8f135";
+  ctx.strokeStyle = "rgba(23, 24, 23, 0.9)";
+  ctx.lineWidth = ratio;
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawSquareHandle(point) {
   const ratio = window.devicePixelRatio || 1;
   const [x, y] = toPixels(point);
@@ -674,8 +695,8 @@ const HINTS = {
   spotlight: "Drag from a player's feet outwards; drag the top handle to change the beam.",
   vignette: "Drag from the middle of a player outwards: everything outside the oval darkens. Started on a followed player, it stays on them and grows with them. Drag its side or top handle to change its shape.",
   magnifier: "Drag from the middle of a player outwards to size the lens. Started on a followed player, it stays on them and grows with them. The zoom is in the settings.",
-  arrow: "Drag from where the arrow starts to where it points. An end on a followed player follows them.",
-  line: "Drag to draw a line. An end on a followed player follows them.",
+  arrow: "Drag from where the arrow starts to where it points. To bend it, select it and drag the diamond in its middle. An end on a followed player follows them.",
+  line: "Drag to draw a line. To bend it, select it and drag the diamond in its middle. An end on a followed player follows them.",
   freehand: "Hold and draw.",
   text: "Click where the text goes, type, then press Enter (Shift+Enter for a new line). Click on a followed player to make the text follow them.",
   zone: "Click each corner. Finish with Enter, a double-click or a click on the first corner.",
@@ -3654,7 +3675,7 @@ function cursorAt(at) {
   const corner = nearBoxCorner(at);
   if (corner && (!handle || corner.distance <= Math.hypot(...toPixels(handle.point).map((v, i) => v - toPixels(at)[i])))) return CORNER_CURSORS[corner.corner];
   if (handle) {
-    if (handle.index === "rot") return "grab";
+    if (handle.index === "rot" || handle.index === "bend") return "grab";
     if (handle.index === "r") return "ew-resize";
     if (handle.index === "h" || handle.index === "ry") return "ns-resize";
     // The centre of a ring, spotlight or text moves it whole; an end or a corner of a line or zone is a point to place.
@@ -3695,6 +3716,13 @@ function applyEdit({ type, id, index, base, preview, end: pointerAt, route }) {
       : linkToPlayerAt(preview.points[0], pointerAt || preview.points[0]) || preview.points[0];
     doc.replace({ ...original, points: [next] });
     if (!isLinked(point) && isLinked(next)) trackStatus(`The text now follows ${playerName(trackById(next.track))}. Drag it to change where it sits; Stop following keeps it where it is.`);
+    return;
+  }
+  if (type === "handle" && index === "bend") { // a line's or arrow's bend: only the curve changes, its ends stay as they are
+    const next = { ...original };
+    if (preview.geometry) next.geometry = preview.geometry;
+    else delete next.geometry;
+    doc.replace(next);
     return;
   }
   // A vignette or magnifier on a player's body is drawn larger as the player grows: its stored size and offset are

@@ -530,7 +530,8 @@ class SharedUiTests(unittest.TestCase):
         self.assertIn("window.confirm(", library)  # removing clips asks first
         # A clip already on this computer is added from the Annotate tab itself, through the engine's file dialog.
         self.assertIn("data-library-add", html)
-        self.assertIn('projectRequest("/api/editor/clips/local", { project_id: projectId })', library)
+        self.assertIn('projectRequest("/api/editor/clips/local",', library)
+        self.assertIn("sessionId ? { project_id: projectId, session_id: sessionId } : { project_id: projectId }", library)
         self.assertIn("data-library-add-progress", html)  # a long conversion shows a bar and can be cancelled
         self.assertIn("/api/editor-jobs/${jobId}/cancel", library)
         css = (UI / "annotate.css").read_text(encoding="utf-8")

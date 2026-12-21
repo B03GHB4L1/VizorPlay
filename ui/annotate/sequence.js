@@ -3,9 +3,10 @@
 // (or Alt+arrow) to reorder, add a clip from another session or a picture / text card. The editor (annotate.js)
 // owns the playhead, playback and export; this module keeps the session's order (sessions.json, through the engine).
 import { projectRequest } from "../projects.js";
-import { editorUrl, loadSessions } from "./library.js";
+import { addLocalClips, editorUrl, loadSessions } from "./library.js";
 
 const enc = encodeURIComponent;
+const LOCAL = "this-computer"; // the Add clip menu's entry for videos from outside the app
 const sessionsPath = (projectId) => `/api/editor-sessions/${enc(projectId)}`;
 const picturesPath = (projectId) => `/api/projects/${enc(projectId)}/pictures`;
 export const CARD_SECONDS = [0.5, 30];
@@ -183,10 +184,12 @@ export async function showSequence(root, projectId, startClipId, { onItems, onSe
       option.value = clip.id;
       return option;
     });
-    const placeholder = el("option", "", others.length ? "Add clip…" : "No other clips");
+    // Videos from outside the app join a session of videos (a session of pictures takes pictures only).
+    const local = session.pictures ? [] : [Object.assign(el("option", "", "From this computer…"), { value: LOCAL })];
+    const placeholder = el("option", "", others.length || local.length ? "Add clip…" : "No other clips");
     placeholder.value = "";
-    add.replaceChildren(placeholder, ...choices);
-    add.disabled = !others.length;
+    add.replaceChildren(placeholder, ...local, ...choices);
+    add.disabled = adding || !(others.length || local.length);
   };
 
   // ----- cards -----------------------------------------------------------
@@ -288,9 +291,36 @@ export async function showSequence(root, projectId, startClipId, { onItems, onSe
     block.addEventListener("pointercancel", finish);
   };
 
+  // Videos chosen on this computer (one or several), copied in after the session's last clip.
+  const addStatus = root.querySelector("[data-sequence-add-status]");
+  const addBar = root.querySelector("[data-sequence-add-progress]");
+  const addStop = root.querySelector("[data-sequence-add-cancel]");
+  let adding = false;
+  const addLocal = async () => {
+    adding = true;
+    render();
+    try {
+      const result = await addLocalClips(projectId, session.id, { status: addStatus, bar: addBar, stop: addStop });
+      if (result) {
+        sessions = await loadSessions(projectId);
+        addStatus.textContent = result.clips.length > 1 ? `Added ${result.clips.length} clips.` : `Added ${result.clip.name}.`;
+        adding = false;
+        render(true);
+      }
+    } catch (problem) {
+      addStatus.textContent = "";
+      onError(problem.message);
+    } finally {
+      adding = false;
+      render();
+    }
+  };
+
   add.onchange = () => {
     const chosen = add.value;
-    if (chosen) request("move-clip", { session_id: session.id, clip_id: chosen });
+    add.value = "";
+    if (chosen === LOCAL) addLocal();
+    else if (chosen) request("move-clip", { session_id: session.id, clip_id: chosen });
   };
 
   try {
