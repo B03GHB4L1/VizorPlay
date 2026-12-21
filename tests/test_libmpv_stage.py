@@ -73,3 +73,26 @@ class StageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+spec_options = importlib.util.spec_from_file_location("check_options", ROOT / "packaging/libmpv/check_options.py")
+check_options = importlib.util.module_from_spec(spec_options)
+spec_options.loader.exec_module(check_options)
+
+
+class PlayerOptionTests(unittest.TestCase):
+    def test_every_option_the_player_needs_is_read_from_player_rs(self):
+        options = dict(check_options.player_options((ROOT / "src-tauri/src/player.rs").read_text(encoding="utf-8")))
+        self.assertEqual(options["keep-open"], "yes")
+        self.assertEqual(options["hr-seek"], "yes")
+        # osc belongs to mpv's scripting, which the LGPL build leaves out: requiring it stopped the
+        # player from starting in the packaged app (December 2026).
+        self.assertNotIn("osc", options)
+
+    def test_a_miscounted_list_is_refused(self):
+        source = 'const PLAYER_OPTIONS: [(&str, &str); 2] = [\n    ("idle", "yes"),\n];'
+        with self.assertRaises(ValueError):
+            check_options.player_options(source)
+
+    def test_staging_checks_the_options(self):
+        self.assertIn("check_options.py", (ROOT / "packaging/libmpv/stage.py").read_text(encoding="utf-8"))

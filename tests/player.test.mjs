@@ -30,7 +30,8 @@ const fakePage = (openAnswer) => {
   globalThis.document = {
     visibilityState: "visible",
     querySelector: () => null,
-    createElement: () => ({ dataset: {}, setAttribute() {}, append() {}, addEventListener() {} }),
+    createElement: () => ({ dataset: {}, children: [], setAttribute() {}, append(...children) { this.children.push(...children); },
+      addEventListener() {} }),
     body: { prepend: (element) => notices.push(element) },
   };
   // The web view's own player: what the element does when libmpv is not driving it.
@@ -280,4 +281,34 @@ test("a pause point stops playback by itself and fires pausepoint after pause", 
   page.events.length = 0;
   page.send({ type: "property", name: "pause", value: true });
   assert.deepEqual(page.events, ["pause"]);
+});
+
+test("Linux pages do not ask for the app player, so nothing there can hold them up", async () => {
+  const page = fakePage({ available: true });
+  const real = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true,
+    value: { userAgent: "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)" } });
+  try {
+    const { createPlayer } = await load();
+    const video = await createPlayer(page.video);
+    assert.deepEqual(video.player, { native: false });
+    assert.equal(page.calls.length, 0);
+    assert.equal(page.notices.length, 0);
+  } finally {
+    if (real) Object.defineProperty(globalThis, "navigator", real);
+    else delete globalThis.navigator;
+  }
+});
+
+test("a player that never answers lets the page start with the built-in player, and says so", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = fakePage(new Promise(() => {})); // player_open never answers
+  const { createPlayer, OPEN_TIMEOUT_MS } = await load();
+  const ready = createPlayer(page.video);
+  await Promise.resolve();
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  const video = await ready;
+  assert.deepEqual(video.player, { native: false });
+  assert.equal(page.notices.length, 1);
+  assert.match(page.notices[0].children[0].textContent, /did not answer in time/);
 });

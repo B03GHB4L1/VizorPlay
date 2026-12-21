@@ -1,7 +1,7 @@
 import { saveProject, flushProject, newProject, rememberProject } from "./projects.js";
 import { annotateClip, revealFolder, saveClip } from "./save-clip.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
-import { createPlayer } from "./player.js?v=3";
+import { createPlayer } from "./player.js?v=4";
 import {
   duration, exportWindows, formatClock, isTrimmed, normaliseClips, parseClock,
   restoreSelection, totalDuration, trimClip,

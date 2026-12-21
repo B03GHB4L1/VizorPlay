@@ -4,7 +4,8 @@
 
 BUILD_DIR is build.sh's output (the libmpv-lgpl-* artifact). The licence check runs again here,
 and the build must carry its notice, the LGPL text and a licence for every library in it, so an
-app is never packaged with libmpv but without them.
+app is never packaged with libmpv but without them. It must also take every option the app's player
+sets (check_options.py).
 
 - Windows: everything goes to src-tauri/resources/libmpv/, installed beside the app as libmpv\\
   (src-tauri/libmpv-windows.json). The app loads libmpv-2.dll from there.
@@ -81,6 +82,10 @@ def main(argv: list[str]) -> int:
                             str(args.build / LIBRARY[args.platform])])
     if check.returncode != 0:
         return check.returncode
+    options = subprocess.run([sys.executable, str(Path(__file__).parent / "check_options.py"),
+                              str(args.build / LIBRARY[args.platform])])
+    if options.returncode != 0:
+        return options.returncode
     for path in stage(args.build, args.platform, args.tauri):
         print(path.relative_to(args.tauri))
     return 0

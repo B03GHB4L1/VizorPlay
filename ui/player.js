@@ -14,14 +14,25 @@ const call = (command, args) => core().invoke(command, args);
 // The window's player, opened once per page. Events go to the element it is bound to.
 let opened = null;
 let bound = null;
+// Linux has no app player (src-tauri/src/player.rs), so its pages do not ask.
+const linux = () => /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
+// Pages wait for the answer before they start, so a player that never answers must not stop them.
+export const OPEN_TIMEOUT_MS = 10000;
 const open = () => {
   if (!opened) {
-    if (!core()?.invoke || !core()?.Channel) {
+    if (!core()?.invoke || !core()?.Channel || linux()) {
       opened = Promise.resolve({ available: false, reason: "" });
     } else {
       const channel = new (core().Channel)();
       channel.onmessage = (event) => bound?.receive(event);
-      opened = call("player_open", { events: channel }).catch((error) => ({ available: false, reason: String(error) }));
+      let timer;
+      const late = new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ available: false, reason: "The video player did not answer in time." }),
+          OPEN_TIMEOUT_MS);
+      });
+      opened = Promise.race([call("player_open", { events: channel }), late])
+        .catch((error) => ({ available: false, reason: String(error) }))
+        .finally(() => clearTimeout(timer));
     }
   }
   return opened;

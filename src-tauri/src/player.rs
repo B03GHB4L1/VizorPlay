@@ -187,8 +187,33 @@ const WATCHED: [(&str, c_int); 12] = [
     ("hwdec-current", MPV_FORMAT_STRING),
 ];
 
+/// Options VizorPlay needs from libmpv, set before it starts (besides vo and hwdec, which depend on
+/// the system). packaging/libmpv/check_options.py sets each one against a new build before it is
+/// packaged, so a build without one fails there instead of in the app.
+const PLAYER_OPTIONS: [(&str, &str); 16] = [
+    ("keep-open", "yes"),
+    ("idle", "yes"),
+    ("osd-level", "0"),
+    ("input-default-bindings", "no"),
+    ("input-vo-keyboard", "no"),
+    ("input-cursor", "no"),
+    ("cursor-autohide", "no"),
+    ("hr-seek", "yes"),
+    ("hr-seek-framedrop", "yes"),
+    ("video-sync", "audio"),
+    // A match video never needs subtitles, external audio or cover art: skipping the lookups
+    // opens files faster.
+    ("sid", "no"),
+    ("sub-auto", "no"),
+    ("audio-file-auto", "no"),
+    ("cover-art-auto", "no"),
+    ("screenshot-format", "png"),
+    ("screenshot-png-compression", "1"),
+];
+
 /// Built-in mpv scripts VizorPlay never uses.
-const UNUSED_SCRIPTS: [(&str, &str); 7] = [
+const UNUSED_SCRIPTS: [(&str, &str); 8] = [
+    ("osc", "no"),
     ("ytdl", "no"),
     ("load-stats-overlay", "no"),
     ("load-console", "no"),
@@ -613,33 +638,14 @@ impl Player {
         }
         let vo = if cfg!(target_os = "macos") { "libmpv" } else { "gpu" };
         let hwdec = hwdec_choice(APPLE_SILICON, false, false);
-        for (key, value) in [
-            ("vo", vo),
-            ("hwdec", hwdec),
-            ("keep-open", "yes"),
-            ("idle", "yes"),
-            ("osc", "no"),
-            ("osd-level", "0"),
-            ("input-default-bindings", "no"),
-            ("input-vo-keyboard", "no"),
-            ("input-cursor", "no"),
-            ("cursor-autohide", "no"),
-            ("hr-seek", "yes"),
-            ("hr-seek-framedrop", "yes"),
-            ("video-sync", "audio"),
-            // A match video never needs subtitles, external audio or cover art: skipping the lookups
-            // opens files faster.
-            ("sid", "no"),
-            ("sub-auto", "no"),
-            ("audio-file-auto", "no"),
-            ("cover-art-auto", "no"),
-            ("screenshot-format", "png"),
-            ("screenshot-png-compression", "1"),
-        ] {
+        self.set_option("vo", vo)?;
+        self.set_option("hwdec", hwdec)?;
+        for (key, value) in PLAYER_OPTIONS {
             self.set_option(key, value)?;
         }
         for (key, value) in UNUSED_SCRIPTS {
-            let _ = self.set_option(key, value); // older builds lack some of these
+            // VizorPlay's LGPL build has no scripting (-Dlua=disabled), so it has none of these options.
+            let _ = self.set_option(key, value);
         }
         let rc = unsafe { (self.api.initialize)(self.ctx) };
         if rc < 0 {

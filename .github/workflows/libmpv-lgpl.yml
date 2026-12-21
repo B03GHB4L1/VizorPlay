@@ -2,7 +2,8 @@ name: LGPL libmpv
 
 # Builds the app's libmpv from the pinned sources in packaging/libmpv/sources.txt, checks that
 # it is LGPL (check_lgpl.py), and uploads it for the jobs that package the app. A build is
-# cached until anything in packaging/libmpv changes; the licence check runs every time.
+# cached until the build script, its sources, patches or notice change; the licence check runs
+# every time, and stage.py checks the build again before it is packaged.
 on:
   workflow_call:
     inputs:
@@ -51,7 +52,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: libmpv-out
-          key: libmpv-lgpl-macos-${{ matrix.arch }}-${{ hashFiles('packaging/libmpv/**') }}
+          key: libmpv-lgpl-macos-${{ matrix.arch }}-${{ hashFiles('packaging/libmpv/build.sh', 'packaging/libmpv/fetch.sh', 'packaging/libmpv/sources.txt', 'packaging/libmpv/patches/**', 'packaging/libmpv/NOTICE.txt') }}
 
       - name: Build libmpv
         if: steps.cache.outputs.cache-hit != 'true'
@@ -98,7 +99,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: libmpv-out
-          key: libmpv-lgpl-windows-x64-${{ hashFiles('packaging/libmpv/**') }}
+          key: libmpv-lgpl-windows-x64-${{ hashFiles('packaging/libmpv/build.sh', 'packaging/libmpv/fetch.sh', 'packaging/libmpv/sources.txt', 'packaging/libmpv/patches/**', 'packaging/libmpv/NOTICE.txt') }}
 
       - uses: msys2/setup-msys2@v2
         with:
