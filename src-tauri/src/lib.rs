@@ -29,6 +29,39 @@ struct UpdateState(Mutex<UpdateStatus>);
 const INSTALL_UPDATE_PATH: &str = "/__vizorplay__/install-update";
 const CANCEL_UPDATE_PATH: &str = "/__vizorplay__/cancel-update";
 static UPDATING: AtomicBool = AtomicBool::new(false);
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+struct EngineSpec {
+    program: std::path::PathBuf,
+    args: Vec<String>,
+    cwd: Option<std::path::PathBuf>,
+    /// Shared only between this side and the engine, never a page: the engine uses it to
+    /// tell the app's own player which file a media link stands for. A restarted engine
+    /// keeps the same secret, so the player keeps working after an automatic restart.
+    secret: String,
+}
+
+impl EngineSpec {
+    fn spawn(&self) -> std::io::Result<Child> {
+        let mut command = Command::new(&self.program);
+        command.args(&self.args);
+        if let Some(cwd) = &self.cwd {
+            command.current_dir(cwd);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        command
+            .env("VIZORPLAY_APP_SECRET", &self.secret)
+            .env("VIZORPLAY_OWNER_PID", std::process::id().to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    }
+}
 
 #[cfg(windows)]
 #[link(name = "user32")]
@@ -192,6 +225,7 @@ fn backend_ready(port: u16, pid: u32) -> bool {
 
 /// Ask the engine to finish its work and exit, killing it after 20 seconds.
 fn stop_backend(app_handle: &AppHandle) {
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
     let state = app_handle.state::<BackendProcess>();
     let taken = match state.0.lock() {
         Ok(mut guard) => guard.take(),
@@ -548,6 +582,8 @@ async fn install_downloaded(_app: &AppHandle, _update: &tauri_plugin_updater::Up
 }
 
 const START_FAILED: &str = "document.body.innerHTML = '<main style=\"font:16px system-ui;padding:32px;max-width:640px\"><h1>VizorPlay could not start</h1><p>The local engine stopped or did not answer. Close this window and open VizorPlay again. If it keeps happening, reinstall VizorPlay; security software may have blocked or quarantined part of it.</p></main>';";
+const ENGINE_STOPPED: &str = "document.body.innerHTML = '<main style=\"font:16px system-ui;padding:32px;max-width:640px\"><h1>VizorPlay&#39;s local engine stopped</h1><p>The local engine closed unexpectedly and could not restart. Your saved projects are untouched. Close this window and reopen VizorPlay to continue.</p></main>';";
+const MAX_AUTO_RESTARTS: u8 = 2;
 
 /// The window opens hidden: until the engine answers it would only show the
 /// webview's empty white page (a white flash, even in the dark theme). It is
@@ -603,16 +639,24 @@ pub fn run() {
         .setup(|app| {
             let port = available_port().map_err(std::io::Error::other)?;
             let data_override = std::env::var_os("VIZORPLAY_DATA_DIR").map(std::path::PathBuf::from);
-            let (mut command, startup_limit) = match ENGINE_LAUNCHER {
+            let (mut spec, startup_limit) = match ENGINE_LAUNCHER {
                 // Homebrew's launcher prepares the Python engine (minutes on a
                 // first launch) and keeps projects where `vizorplay` keeps them.
                 Some(launcher) => {
-                    let mut command = Command::new(launcher);
-                    command.args(["--no-browser", "--port", &port.to_string()]);
+                    let mut args = vec!["--no-browser".to_string(), "--port".to_string(), port.to_string()];
                     if let Some(data_dir) = &data_override {
-                        command.arg("--data-dir").arg(data_dir);
+                        args.push("--data-dir".to_string());
+                        args.push(data_dir.to_string_lossy().to_string());
                     }
-                    (command, Duration::from_secs(20 * 60))
+                    (
+                        EngineSpec {
+                            program: std::path::PathBuf::from(launcher),
+                            args,
+                            cwd: None,
+                            secret: String::new(),
+                        },
+                        Duration::from_secs(20 * 60),
+                    )
                 }
                 None => {
                     let data_dir = match data_override {
@@ -648,26 +692,20 @@ pub fn run() {
                             })?
                         }
                     };
-                    let mut command = Command::new(server);
-                    command.args(["--port", &port.to_string()]).current_dir(data_dir);
-                    (command, Duration::from_secs(90))
+                    (
+                        EngineSpec {
+                            program: server,
+                            args: vec!["--port".to_string(), port.to_string()],
+                            cwd: Some(data_dir),
+                            secret: String::new(),
+                        },
+                        Duration::from_secs(90),
+                    )
                 }
             };
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x08000000);
-            }
-            // The engine tells only this side (never a page) which file a media link stands for.
-            let secret = player::EngineLink::new_secret();
-            command.env("VIZORPLAY_APP_SECRET", &secret);
-            app.manage(player::EngineLink { port, secret });
-            let child = command
-                .env("VIZORPLAY_OWNER_PID", std::process::id().to_string())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?;
+            spec.secret = player::EngineLink::new_secret();
+            app.manage(player::EngineLink { port, secret: spec.secret.clone() });
+            let child = spec.spawn()?;
             let pid = child.id();
             *app.state::<BackendProcess>().0.lock().expect("backend lock") = Some((child, port));
 
@@ -760,7 +798,7 @@ pub fn run() {
                         let url = Url::parse(&format!("http://127.0.0.1:{port}"))
                             .expect("valid VizorPlay URL");
                         let _ = window.navigate(url);
-                        return;
+                        break;
                     }
                     // Stop waiting as soon as the engine exits, and say so.
                     let exited = handle
@@ -780,6 +818,61 @@ pub fn run() {
                         return;
                     }
                     thread::sleep(Duration::from_millis(250));
+                }
+
+                // Keep watching the engine after startup: if it crashes mid-session, restart it
+                // automatically on the same port (up to MAX_AUTO_RESTARTS times) or show a clear error.
+                let mut restarts: u8 = 0;
+                loop {
+                    thread::sleep(Duration::from_secs(2));
+                    if SHUTTING_DOWN.load(Ordering::SeqCst) || UPDATING.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let exited = handle
+                        .state::<BackendProcess>()
+                        .0
+                        .lock()
+                        .ok()
+                        .map(|mut guard| match guard.as_mut() {
+                            Some((child, _)) => !matches!(child.try_wait(), Ok(None)),
+                            None => true,
+                        })
+                        .unwrap_or(true);
+                    if !exited {
+                        continue;
+                    }
+                    if SHUTTING_DOWN.load(Ordering::SeqCst) || UPDATING.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    if restarts < MAX_AUTO_RESTARTS {
+                        restarts += 1;
+                        if let Ok(new_child) = spec.spawn() {
+                            let new_pid = new_child.id();
+                            if let Ok(mut guard) = handle.state::<BackendProcess>().0.lock() {
+                                *guard = Some((new_child, port));
+                            }
+                            let ready_by = Instant::now() + Duration::from_secs(30);
+                            let mut recovered = false;
+                            while Instant::now() < ready_by {
+                                if SHUTTING_DOWN.load(Ordering::SeqCst) || UPDATING.load(Ordering::SeqCst) {
+                                    return;
+                                }
+                                if backend_ready(port, new_pid) {
+                                    recovered = true;
+                                    break;
+                                }
+                                thread::sleep(Duration::from_millis(250));
+                            }
+                            if recovered {
+                                let _ = window.eval("window.location.reload()");
+                                continue;
+                            }
+                        }
+                    }
+                    let _ = window.eval(STARTING);
+                    let _ = window.eval(ENGINE_STOPPED);
+                    reveal(&window);
+                    return;
                 }
             });
             Ok(())

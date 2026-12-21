@@ -783,13 +783,34 @@ def _source_video(row):
     return state["video_path"]
 
 
-def _cut_tactical_clip(row, before=8, after=12):
+def _reel_spans(rows, before=8, after=12):
+    """Reel moments (in play order) as the stretches of video to cut. Moments whose
+    windows overlap in the same video play once, as one stretch from the first's
+    start to the last's end, so a reel never shows the same footage twice."""
+    spans = []
+    for row in rows:
+        source = _source_video(row)
+        video_ts = _video_timestamp(row)
+        start, end = max(0.0, video_ts - int(before)), video_ts + int(after)
+        last = spans[-1] if spans else None
+        if last and last["identity"] == os.path.normcase(os.path.realpath(source or "")) and start <= last["end"]:
+            last["end"] = max(last["end"], end)
+            last["rows"].append(row)
+            continue
+        spans.append({"identity": os.path.normcase(os.path.realpath(source or "")),
+                      "start": start, "end": end, "rows": [row]})
+    return spans
+
+
+def _cut_tactical_clip(row, before=8, after=12, span=None):
     src = _source_video(row)
     if not src or not os.path.isfile(src):
         raise ValueError("No video file loaded for this match and period. Save its video on Home first.")
-    video_ts = _video_timestamp(row)
-    start_ts = max(0.0, video_ts - int(before))
-    duration = max(1.0, video_ts + int(after) - start_ts)
+    if span is None:
+        video_ts = _video_timestamp(row)
+        span = (max(0.0, video_ts - int(before)), video_ts + int(after))
+    start_ts = span[0]
+    duration = max(1.0, span[1] - start_ts)
     tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
     out = tmp.name
     tmp.close()
@@ -1201,8 +1222,8 @@ def render_video_lab(df, team):
             previous_reel = st.session_state.get("vl_reel_path")
             with st.spinner("Building tactical reel..."):
                 try:
-                    for _, row in reel_rows.iterrows():
-                        made.append(_cut_tactical_clip(row.to_dict(), before=before, after=after))
+                    for span in _reel_spans(reel_rows.to_dict("records"), before=before, after=after):
+                        made.append(_cut_tactical_clip(span["rows"][0], span=(span["start"], span["end"])))
                     reel_out = _concat_tactical_clips(made)
                     st.session_state["vl_reel_path"] = reel_out
                     st.session_state["vl_reel_key"] = reel_key

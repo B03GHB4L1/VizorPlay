@@ -4,6 +4,7 @@ Preview clips live in scratch folders the engine prunes, so pressing Annotate
 first copies the clip into the project:
 
     projects/<project>/clips/<clip>.mp4        the video
+    projects/<project>/clips/<clip>.png        or, for a picture (kind "picture"), the picture: one frame
     projects/<project>/clips/<clip>.json       its facts (fps, size, frames...)
     projects/<project>/annotations/<clip>.json the drawings
     projects/<project>/sessions.json           annotate sessions: named groups of clips, their order, and cards
@@ -36,6 +37,10 @@ CLIP_ID = re.compile(r"^[a-f0-9]{32}$")
 MAX_CLIP_BYTES = 4 * 1024 ** 3  # a clip, not a match; refuse anything bigger
 MAX_LOCAL_SECONDS = 30 * 60  # a clip chosen on this computer: longer is a match, which belongs on Intake
 REENCODE_TIMEOUT = 20 * 60
+# A picture is a clip of one frame, shown for one second: every drawing, text, token and pitch tool works on it as
+# on a frame of a video, and the timeline has nothing to move through.
+PICTURE_TIMING = {"fps": 1.0, "frames": 1, "duration": 1.0}
+FRAMES_SESSION = "Match frames"  # where frames sent from the app's players go (one per project)
 
 
 def _atomic_json(path: Path, value: Any) -> None:
@@ -164,7 +169,7 @@ def make_playable(source: Path, target: Path, ffmpeg: str, seconds: float = 0.0,
         command += ["-vf", ",".join(chain), "-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
         rate = picture.get("play_rate") or "0"
         if rate != "0":
-            command += ["-fps_mode", "cfr", "-r", rate]
+            command += video_encoder.constant_rate_args(ffmpeg, rate)
     # Sound stays as it is only when it is stereo AAC; anything else becomes stereo AAC (a surround track can be
     # silent on a Mac, and an AAC track with no stated layout cannot be re-encoded without choosing channels).
     keep = audio and audio.get("codec") == "aac" and audio.get("layout") in ("mono", "stereo")
@@ -218,11 +223,38 @@ class EditorClips:
         return folder
 
     def _clip_paths(self, project_id: str, clip_id: str) -> tuple[Path, Path, Path]:
+        """The clip's media (its video, or its picture when there is no video), facts and drawings."""
         folder = self._project_dir(project_id)
         if not CLIP_ID.match(clip_id or ""):
             raise ValueError("Invalid clip id.")
-        return (folder / "clips" / f"{clip_id}.mp4", folder / "clips" / f"{clip_id}.json",
-                folder / "annotations" / f"{clip_id}.json")
+        media = folder / "clips" / f"{clip_id}.mp4"
+        if not media.is_file() and (folder / "clips" / f"{clip_id}.png").is_file():
+            media = folder / "clips" / f"{clip_id}.png"
+        return media, folder / "clips" / f"{clip_id}.json", folder / "annotations" / f"{clip_id}.json"
+
+    def import_picture(self, project_id: str, data: bytes, name: str) -> dict[str, Any]:
+        """Keep a picture (PNG, JPEG or WebP bytes, re-encoded as a clean PNG) in the project as a one-frame clip."""
+        folder = self._project_dir(project_id)
+        png, width, height = pictures.clean_png(data)
+        clip_id = uuid.uuid4().hex
+        image = folder / "clips" / f"{clip_id}.png"
+        meta = folder / "clips" / f"{clip_id}.json"
+        pictures._atomic(image, png)
+        stat = image.stat()
+        clean_name = re.sub(r"\.(png|jpe?g|webp|bmp|gif|avif|tiff?)$", "", str(name or ""), flags=re.IGNORECASE).strip()[:120]
+        record = {"id": clip_id, "project_id": folder.name, "name": clean_name or "Picture", "kind": "picture",
+                  "created_at": datetime.now(timezone.utc).isoformat(), "size": stat.st_size, "mtime": int(stat.st_mtime),
+                  "width": width, "height": height, **PICTURE_TIMING}
+        try:
+            _atomic_json(meta, record)
+        except BaseException:
+            image.unlink(missing_ok=True)
+            raise
+        return record
+
+    def frames_session(self, project_id: str) -> str | None:
+        """The session frames sent from the app's players go to: the project's frames session, if it is still there."""
+        return next((session["id"] for session in self._read_sessions(project_id) if session.get("frames")), None)
 
     def import_clip(self, project_id: str, source: Path, name: str, local: bool = False,
                     progress: Callable[[int, int], None] | None = None, cancel: Any = None,
@@ -316,7 +348,8 @@ class EditorClips:
         folder = self._project_dir(project_id) / "clips"
         if not folder.is_dir():
             return []
-        found = [path.stem for path in folder.glob("*.json") if CLIP_ID.match(path.stem) and path.with_suffix(".mp4").is_file()]
+        found = [path.stem for path in folder.glob("*.json") if CLIP_ID.match(path.stem)
+                 and (path.with_suffix(".mp4").is_file() or path.with_suffix(".png").is_file())]
         return found
 
     def _read_sessions(self, project_id: str) -> list[dict[str, Any]]:
@@ -333,7 +366,8 @@ class EditorClips:
                 order = _in_order(entry.get("order"), clips, cards)
                 sessions.append({"id": entry["id"], "name": str(entry.get("name") or "Session")[:120],
                                  "clips": [token for token in order if CLIP_ID.match(token)], "cards": cards, "order": order,
-                                 "created_at": str(entry.get("created_at") or ""), "updated_at": str(entry.get("updated_at") or "")})
+                                 "created_at": str(entry.get("created_at") or ""), "updated_at": str(entry.get("updated_at") or ""),
+                                 **({"frames": True} if entry.get("frames") is True else {})})
         return sessions
 
     def _write_sessions(self, project_id: str, sessions: list[dict[str, Any]]) -> None:
@@ -378,22 +412,37 @@ class EditorClips:
                         pass
                     edited = datetime.fromtimestamp(notes.stat().st_mtime, timezone.utc).isoformat()
                 clips.append({"id": clip_id, "name": record.get("name") or "Clip", "duration": record.get("duration"),
+                              "media": "picture" if record.get("kind") == "picture" else "video",
                               "seconds": seconds, "width": record.get("width"), "height": record.get("height"),
                               "drawings": drawings, "edited_at": edited})
             updated = max([session.get("updated_at") or "", *(clip["edited_at"] for clip in clips)])
             by_id = {clip["id"]: {"kind": "clip", **clip} for clip in clips}
             by_id.update({card["id"]: {**card, "type": card["kind"], "kind": "card"} for card in session["cards"]})
             items = [by_id[token] for token in session["order"] if token in by_id]
-            result.append({**session, "clips": clips, "items": items, "updated_at": updated})
+            result.append({**session, "clips": clips, "items": items, "updated_at": updated,
+                           "pictures": bool(clips) and all(clip["media"] == "picture" for clip in clips)})
         return sorted(result, key=lambda session: session["updated_at"], reverse=True)
 
     def has_session(self, project_id: str, session_id: str) -> bool:
         return any(session["id"] == session_id for session in self._read_sessions(project_id))
 
-    def add_to_session(self, project_id: str, clip_id: str, session_id: str | None = None, name: str = "") -> dict[str, Any]:
-        """Put a clip in session `session_id`, or in a new session (named `name`). Returns the session."""
-        self.get(project_id, clip_id)
+    def add_to_session(self, project_id: str, clip_id: str, session_id: str | None = None, name: str = "",
+                       frames: bool = False) -> dict[str, Any]:
+        """Put a clip in session `session_id`, or in a new session (named `name`; `frames`: the project's session for
+        frames sent from the app's players). Returns the session.
+
+        Pictures and videos keep to sessions of their own kind: a session of videos plays and exports as one video,
+        which a picture is not part of."""
+        record, _ = self.get(project_id, clip_id)
+        picture = record.get("kind") == "picture"
         sessions = self._read_sessions(project_id)
+        if session_id:
+            target = next((session for session in sessions if session["id"] == session_id), None)
+            others = [self.get(project_id, other)[0].get("kind") == "picture"
+                      for other in (target or {}).get("clips", []) if other != clip_id and other in self._clip_ids(project_id)]
+            if others and any(kind != picture for kind in others):
+                raise ValueError("Pictures and videos go in separate sessions: a session of videos plays as one video."
+                                 if picture else "This session holds pictures. Put videos in a session of their own.")
         for session in sessions:
             if clip_id in session["clips"] and session["id"] != session_id:
                 session["clips"].remove(clip_id)
@@ -402,6 +451,8 @@ class EditorClips:
             raise LookupError("That annotate session is not in the project any more.")
         if target is None:
             target = _new_session(name or "Session", [])
+            if frames:
+                target["frames"] = True
             sessions.append(target)
         if clip_id not in target["clips"]:
             target["clips"].append(clip_id)
@@ -489,7 +540,7 @@ class EditorClips:
         trash = self._project_dir(project_id) / "editor-trash" / f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{clip_id}"
         trash.mkdir(parents=True, exist_ok=True)
         cutouts.to_trash(self._project_dir(project_id), cutouts.read_document(paths[2]), trash, paths[2])
-        for path, name in zip(paths, ("clip.mp4", "clip.json", "annotations.json")):
+        for path, name in zip(paths, (f"clip{paths[0].suffix}", "clip.json", "annotations.json")):
             if path.is_file():
                 os.replace(path, trash / name)
         sessions = self._read_sessions(project_id)

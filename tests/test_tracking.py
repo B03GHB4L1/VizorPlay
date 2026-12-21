@@ -23,9 +23,9 @@ W, H, FPS = 320, 240, 25
 SEED = [(40 + 11) / W, 150 / H, 22 / W, 50 / H]  # footX, footY, width, height of the player at frame 0
 
 
-def player_clip(path: Path, frames=50, cut_at=None) -> Path:
+def player_clip(path: Path, frames=50, cut_at=None, shirt=(40, 40, 220), collar=(200, 200, 200), pitch=(20, 110, 30)) -> Path:
     rng = np.random.default_rng(7)
-    grass = rng.integers(0, 60, (H, W, 3), dtype=np.uint8) + np.array([20, 110, 30], np.uint8)
+    grass = rng.integers(0, 60, (H, W, 3), dtype=np.uint8) + np.array(pitch, np.uint8)
     other = rng.integers(0, 255, (H, W, 3), dtype=np.uint8)
     path.parent.mkdir(parents=True, exist_ok=True)
     process = subprocess.Popen([_find_ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt",
@@ -34,8 +34,8 @@ def player_clip(path: Path, frames=50, cut_at=None) -> Path:
     for index in range(frames):
         frame = (other if cut_at is not None and index >= cut_at else grass).copy()
         x = 40 + 3 * index  # runs right, 3 px a frame
-        frame[100:150, x:x + 22] = (40, 40, 220)
-        frame[100:115, x + 4:x + 18] = (200, 200, 200)
+        frame[100:150, x:x + 22] = shirt
+        frame[100:115, x + 4:x + 18] = collar
         process.stdin.write(frame.tobytes())
     process.stdin.close()
     process.wait()
@@ -64,6 +64,23 @@ class FlaggerTests(unittest.TestCase):
         states = [flagger.push((0.5, 0.5, 0.1, 0.2), colour=1.0)[1][5] for _ in range(6)]
         self.assertEqual(states, [0, 0, 0, 0, 2, 2])  # one odd frame (a passing arm) is not enough
 
+    def test_an_unreadable_shirt_is_unknown_not_different(self):
+        # A real screen recording (2026-12-13): a small dark kit left too few shirt pixels to read, each miss
+        # counted as a full mismatch, and tracking went amber after 0.2 s and stopped a second later.
+        flagger = segments.Flagger(30)
+        flagger.push((0.5, 0.5, 0.1, 0.2))
+        states = [flagger.push((0.5, 0.5, 0.1, 0.2), colour=None)[1][5] for _ in range(60)]
+        self.assertEqual(set(states), {segments.TRACKED})
+
+    def test_an_unreadable_frame_drops_the_oldest_colour_reading(self):
+        flagger = segments.Flagger(25)  # a window of 5 readings
+        flagger.push((0.5, 0.5, 0.1, 0.2))
+        for _ in range(4):
+            flagger.push((0.5, 0.5, 0.1, 0.2), colour=1.0)
+        flagger.push((0.5, 0.5, 0.1, 0.2), colour=None)  # the window shrinks to 3 readings
+        self.assertEqual(flagger.push((0.5, 0.5, 0.1, 0.2), colour=1.0)[1][5], segments.TRACKED)
+        self.assertEqual(flagger.push((0.5, 0.5, 0.1, 0.2), colour=1.0)[1][5], segments.REVIEW)  # full again
+
     def test_scene_cut_stops_at_once_and_a_second_of_doubt_stops(self):
         flagger = segments.Flagger(25)
         flagger.push((0.5, 0.5, 0.1, 0.2))
@@ -77,6 +94,56 @@ class FlaggerTests(unittest.TestCase):
         self.assertEqual(segments.span_end({10: 0, 40: 0, 90: 0}, 10, 200), 39)
         self.assertEqual(segments.span_end({10: 0}, 10, 200), 200)
         self.assertEqual(segments.span_end({10: 0, 40: 0}, 40, 60), 60)
+
+
+PITCH = (40, 150, 50)  # BGR: bright grass, V 150
+DARK_SHIRT = (30, 60, 35)  # BGR: a navy/black shirt tinted green by compression: green hue, S 127, V 60
+WHITE_NUMBER = (225, 225, 225)
+SKY_BLUE = (230, 190, 140)
+
+
+def kit_frame(shirt, number=None, size=(18, 44)):
+    """A 960x540 pitch with one small player at (300, 200), upper body in `shirt`, optionally a number on it."""
+    frame = np.zeros((540, 960, 3), np.uint8) + np.array(PITCH, np.uint8)
+    w, h = size
+    frame[200:200 + h, 300:300 + w] = shirt
+    if number is not None:  # covers about half the upper body, as a big back number does
+        frame[200 + h // 4:200 + h // 2, 300 + w // 4:300 + 3 * w // 4] = number
+    return frame, (300, 200, w, h)
+
+
+class ShirtColourTests(unittest.TestCase):
+    """The shirt-colour check on small and dark kits (a real 1600x900 screen recording, 2026-12-13)."""
+
+    def test_a_dark_shirt_is_not_masked_out_as_grass(self):
+        frame, box = kit_frame(DARK_SHIRT)
+        pixels = tracker._shirt_pixels(frame, box)
+        self.assertIsNotNone(pixels)
+        self.assertGreater(len(pixels), 50)  # the whole upper-body sample, where the old fixed floor kept none
+
+    def test_the_grass_floor_follows_the_pitch(self):
+        self.assertEqual(tracker._grass_floor(kit_frame(DARK_SHIRT)[0]), 90)  # 60% of the pitch's V of 150
+        self.assertEqual(tracker._grass_floor(np.zeros((540, 960, 3), np.uint8)), tracker.GRASS_FLOOR_MIN)  # no pitch
+
+    def test_the_same_dark_shirt_matches_even_with_its_back_number(self):
+        frame, box = kit_frame(DARK_SHIRT)
+        reference = tracker._shirt_colour(tracker._shirt_pixels(frame, box))
+        self.assertEqual(tracker._colour_distance(reference, tracker._shirt_pixels(frame, box)), 0.0)
+        back, box = kit_frame(DARK_SHIRT, number=WHITE_NUMBER)
+        self.assertLess(tracker._colour_distance(reference, tracker._shirt_pixels(back, box)), segments.COLOUR_LIMIT)
+
+    def test_a_different_kit_is_far_from_the_seed(self):
+        frame, box = kit_frame(DARK_SHIRT)
+        reference = tracker._shirt_colour(tracker._shirt_pixels(frame, box))
+        other, box = kit_frame(SKY_BLUE)
+        self.assertEqual(tracker._colour_distance(reference, tracker._shirt_pixels(other, box)), 1.0)
+        white, box = kit_frame(WHITE_NUMBER)  # black against white differs in brightness, which hue ignored
+        self.assertEqual(tracker._colour_distance(reference, tracker._shirt_pixels(white, box)), 1.0)
+
+    def test_nothing_to_read_is_unknown(self):
+        self.assertIsNone(tracker._colour_distance(None, np.zeros((10, 3), np.float32)))
+        frame, box = kit_frame(PITCH)  # the box holds only grass
+        self.assertIsNone(tracker._shirt_pixels(frame, box))
 
 
 def at(frame, dx=0):
@@ -188,6 +255,8 @@ class TrackerTests(unittest.TestCase):
         cls.folder = tempfile.TemporaryDirectory()
         cls.clip = player_clip(Path(cls.folder.name) / "player.mp4")
         cls.cut = player_clip(Path(cls.folder.name) / "cut.mp4", cut_at=30)
+        # A dark, green-tinted kit on bright grass, as in the 2026-12-13 screen recording.
+        cls.dark = player_clip(Path(cls.folder.name) / "dark.mp4", shirt=(30, 60, 35), collar=(30, 60, 35), pitch=(20, 130, 30))
 
     @classmethod
     def tearDownClass(cls):
@@ -201,6 +270,11 @@ class TrackerTests(unittest.TestCase):
         for index, row in enumerate(result["rows"]):
             self.assertLess(abs(row[0] * W - (51 + 3 * index)), 5, f"frame {index}")
             self.assertLess(abs(row[1] * H - 150), 5, f"frame {index}")
+
+    def test_a_dark_kit_is_followed_without_doubt(self):
+        result = tracker.track_span(_find_ffmpeg(), self.dark, CLIP, 0, 49, SEED)
+        self.assertEqual((len(result["rows"]), result["stopped"]), (50, None))
+        self.assertEqual([row[5] for row in result["rows"][1:] if row[5] == segments.REVIEW], [])
 
     def test_starts_on_the_requested_frame(self):
         later = [(40 + 3 * 20 + 11) / W, 150 / H, 22 / W, 50 / H]

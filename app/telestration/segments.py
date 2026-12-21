@@ -64,7 +64,14 @@ class Flagger:
         if grown > SIZE_STOP or grown < SHRINK_STOP:
             return "stop", "lost"
         wrong_size = grown > SIZE_DOUBT or grown < SHRINK_DOUBT
-        self.colours.append(1.0 if colour is None else colour)
+        if colour is None:
+            # Unknown, not different: too few shirt pixels to read (a small or dark kit). Counting it as a
+            # full mismatch turned every frame amber after 0.2 s and stopped tracking a second later.
+            # Drop the oldest reading so the colour rule waits for a full window of real readings again.
+            if self.colours:
+                self.colours.popleft()
+        else:
+            self.colours.append(colour)
         colour_off = len(self.colours) == self.colours.maxlen and sum(self.colours) / len(self.colours) > COLOUR_LIMIT
         doubtful = not ok or colour_off or edge or wrong_size
         self.doubt = self.doubt + 1 if doubtful else 0

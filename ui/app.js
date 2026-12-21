@@ -1,6 +1,9 @@
 import { saveProject, flushProject, newProject, rememberProject, projectRequest, beginProjectOperation, deleteButton } from "./projects.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
 import { createPlayer } from "./player.js?v=4";
+import { frameButton } from "./picture-to-annotate.js";
+import { fullscreenButton } from "./fullscreen-player.js";
+import { coverButton, coverLayer, saveCover } from "./cover-boxes.js";
 
 const body = document.body;
 const drawerButton = document.querySelector("[data-drawer-toggle]");
@@ -9,6 +12,7 @@ const overlay = document.querySelector("[data-drawer-overlay]");
 const toast = document.querySelector("[data-toast]");
 const engineState = document.querySelector("[data-engine-state]");
 let toastTimer;
+let cover = null; // the cover box layer over the player, made with the player below
 let apiAvailable = false;
 let activeMatch = {
   home_team: "", away_team: "", event_count: 0, markers: {},
@@ -307,6 +311,7 @@ document.querySelector("[data-add-saved]").addEventListener("change", (event) =>
 
 const renderMatch = (match) => {
   activeMatch = { ...match };
+  showCover(match.cover_boxes);
   if (match.id) rememberProject(match);
   if (match.matches) renderMatchTabs(match);
   document.querySelector("#match-url").value = match.source_url || "";
@@ -556,7 +561,39 @@ const matchVideo = document.querySelector("[data-match-video]");
 // The app's own player on Windows and macOS (ui/player.js); the web view's player elsewhere.
 await createPlayer(matchVideo);
 const nativePlayback = matchVideo.player.native;
+// Frame to Annotate: the frame on show, as a picture to draw on in Annotate (ui/picture-to-annotate.js).
+{
+  const button = frameButton(matchVideo, {
+    name: () => `${activeMatch.home_team || "Home"} v ${activeMatch.away_team || "Away"}`,
+    className: "",
+    projectId: () => activeMatch.id,
+    onStatus: (text, failed) => { if (failed) showToast(text); },
+  });
+  button.disabled = true; // until footage is loaded, like the other player controls
+  document.querySelector("[data-player-controls]").append(button);
+}
+// Full screen: the footage with its controls and timeline over the whole screen (F toggles).
+const intakeFullscreen = fullscreenButton(document.querySelector("[data-preview]"), {
+  fill: ".match-frame", keep: [".preview-top", ".player-controls", ".timeline"], video: matchVideo, shortcut: "F", compact: true,
+});
+intakeFullscreen.disabled = true; // until footage is loaded, like the other player controls
+document.querySelector("[data-player-controls]").append(intakeFullscreen);
 const matchFrame = document.querySelector(".match-frame");
+// Cover boxes: parts of the picture blurred or blacked out in every clip cut from this match (ui/cover-boxes.js).
+cover = coverLayer(matchFrame, matchVideo, {
+  onChange: (boxes) => {
+    const matchId = activeMatch.match_id;
+    saveCover(matchId, boxes)
+      .then((saved) => { if (activeMatch.match_id === matchId) activeMatch.cover_boxes = saved; })
+      .catch((error) => showToast(error.message));
+  },
+});
+cover.setBoxes(activeMatch.cover_boxes || []);
+{
+  const button = coverButton(cover, matchFrame);
+  button.disabled = true; // until footage is loaded, like the other player controls
+  document.querySelector("[data-player-controls]").append(button);
+}
 const previewName = document.querySelector(".preview-top span:first-child");
 const previewDuration = document.querySelector(".preview-top span:last-child");
 let videoUrl;
@@ -768,26 +805,38 @@ matchVideo.addEventListener("loadedmetadata", () => {
   pendingSeek = null;
   syncPlaybackUi();
 });
-// A file the player was given directly but froze or stalled on: the engine converts it (HLS) from now on.
+// A file that froze or stalled in the player: on Windows the engine reloads the original at the same spot;
+// on Mac/Linux it converts it (HLS) from now on.
 const progress = showProgress(matchVideo, matchFrame);
 // The app's own player does not freeze on formats the web view's player cannot handle.
 if (!nativePlayback) watchStalls(matchVideo, async (url) => {
   const at = matchVideo.currentTime;
-  progress.say("Converting this video", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
+  progress.say("Refreshing playback", "The video stalled in the player, so VizorPlay is recovering it.");
   try {
-    const { file, changed } = await apiRequest("/api/files/convert", { method: "POST", body: JSON.stringify({ url }) });
-    if (!changed) { // already in the safest form: nothing more to try, so keep waiting for it
+    const { file, changed, action } = await apiRequest("/api/files/convert", { method: "POST", body: JSON.stringify({ url }) });
+    if (!changed) { // already in the safest form or recently reloaded: keep waiting
       progress.clear();
-      showToast("This video is slow to respond. It is already being converted, so give it a moment.");
+      showToast(file.playback === "hls"
+        ? "This video is slow to respond. It is already being converted, so give it a moment."
+        : "This video is slow to respond. Give it a moment or seek again.");
       return;
     }
-    if (file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
+    if (action !== "reload" && file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
     pendingSeek = at;
     showSelectedVideo(file, false);
-    showToast("This video froze in the player, so it is now converted in a safer way.");
+    showToast(action === "reload"
+      ? "The player stalled, so the video was reloaded at the same spot."
+      : "This video froze in the player, so it is now converted in a safer way.");
     progress.clear();
   } catch (error) { progress.clear(); showToast(error.message); }
 });
+// Declared before the player (renderMatch can run first); the layer exists by the time a match opens.
+function showCover(boxes) {
+  if (!cover) return;
+  if (cover.editing) cover.edit(false);
+  cover.setBoxes(boxes || []);
+}
+
 const clearFootage = () => {
   showPrepareNote(false);
   document.querySelector("[data-file-row]").hidden = true;
@@ -1056,7 +1105,7 @@ new MutationObserver(renderTimelineMarkers).observe(
 );
 const setPlayerEnabled = (enabled) => {
   document
-    .querySelectorAll("[data-player-toggle], [data-step], [data-playback-rate], [data-mute], [data-set-marker]")
+    .querySelectorAll("[data-player-toggle], [data-step], [data-playback-rate], [data-mute], [data-set-marker], [data-player-controls] .frame-to-annotate, [data-player-controls] .fullscreen-player-button, [data-player-controls] .cover-toggle")
     .forEach((control) => {
       control.disabled = !enabled;
     });
@@ -1218,6 +1267,9 @@ document.addEventListener("keydown", (event) => {
   } else if (event.key === "," || event.key === ".") {
     event.preventDefault();
     stepPlayback(event.key === "," ? "frame-back" : "frame-forward");
+  } else if (event.key.toLowerCase() === "f" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    intakeFullscreen.toggle();
   }
 });
 

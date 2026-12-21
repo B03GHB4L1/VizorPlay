@@ -89,12 +89,22 @@ PERIOD_KEYS = {"1H", "2H", "ET1", "ET2", "PEN"}
 
 
 
+def _clean_cover(value: Any) -> list[dict[str, Any]]:
+    try:
+        from cover_boxes import clean_boxes
+    except ImportError:  # run on its own: the app folder beside this one
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+        from cover_boxes import clean_boxes
+    return clean_boxes(value, strict=False)
+
+
 STORE_ID = re.compile(r"[a-zA-Z0-9_-]{1,160}")
 
 # A saved match (the library): its events, kick-offs and where its videos are.
 MATCH_KEYS = ("home_team", "away_team", "source_url", "scraped_url", "source", "event_count", "home_score", "away_score",
               "score_status", "video_name", "video_path", "csv_path", "feed_csv_path", "feed_source", "markers",
-              "period_videos", "had_extra_time", "had_penalties", "live_gaps")
+              "period_videos", "had_extra_time", "had_penalties", "live_gaps", "cover_boxes")
 # Changing these changes which moments of which video a clip window covers.
 ALIGNMENT_KEYS = ("markers", "csv_path", "video_path", "period_videos")
 # Files of a match that older versions kept inside the project folder.
@@ -112,6 +122,37 @@ def _same_or_under(path: str, folder: Path) -> str | None:
             Path(os.path.normcase(os.path.abspath(folder)))).as_posix()
     except ValueError:
         return None
+
+
+MAX_SAVED_TIMELINES = 40
+MAX_TIMELINE_CLIPS = 2000
+
+
+def clean_saved_timelines(value: Any) -> list[dict[str, Any]]:
+    """A project's saved timelines ("Rogers reel", "Set pieces"): a name, the clips in order and the ticked ones.
+    Kept when kick-offs or videos change, as the user's own work; the clips are video times, as on the timeline."""
+    if not isinstance(value, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    names: set[str] = set()
+    for item in value[:MAX_SAVED_TIMELINES]:
+        if not isinstance(item, dict):
+            continue
+        name = " ".join(str(item.get("name") or "").split())[:80]
+        clips = item.get("clips")
+        if not name or name.lower() in names or not isinstance(clips, list):
+            continue
+        names.add(name.lower())
+        clips = [clip for clip in clips[:MAX_TIMELINE_CLIPS] if isinstance(clip, dict)]
+        selected = item.get("selected") if isinstance(item.get("selected"), list) else []
+        cleaned.append({
+            "id": str(item.get("id") or uuid.uuid4().hex)[:40],
+            "name": name,
+            "clips": clips,
+            "selected": [entry for entry in selected[:MAX_TIMELINE_CLIPS] if isinstance(entry, (int, str))],
+            "saved_at": str(item.get("saved_at") or datetime.now(timezone.utc).isoformat())[:40],
+        })
+    return cleaned
 
 
 class MatchStore:
@@ -230,7 +271,7 @@ class MatchStore:
                 "has_events": bool(match.get("csv_path")),
                 "has_video": bool(match.get("video_path") or any((match.get("period_videos") or {}).values())),
                 "kickoffs_set": bool(markers.get("1H")) and bool(markers.get("2H")),
-                "source_url": match.get("source_url") or ""}
+                "source_url": match.get("source_url") or "", "cover_boxes": match.get("cover_boxes") or []}
 
     def match_views(self, project_id: str) -> list[dict[str, Any]]:
         """The project as one flat dict per match it uses (what the clip engine reads for a single match)."""
@@ -299,7 +340,7 @@ class MatchStore:
             else:
                 if name not in library and len(library) >= 100:
                     raise ValueError("The snapshot library is full (100 snapshots).")
-                library[name] = options
+                library[name] = {key: value for key, value in options.items() if key != "player_filters"}
             atomic_json(self.data_dir / "filter-snapshots.json", library)
             return library
 
@@ -330,6 +371,8 @@ class MatchStore:
             "feed_source": str(match.get("feed_source") or "").strip(),
             "markers": markers,
             "period_videos": match.get("period_videos") if isinstance(match.get("period_videos"), dict) else {},
+            # Parts of the picture hidden in every clip cut from this match (app/cover_boxes.py).
+            "cover_boxes": _clean_cover(match.get("cover_boxes")),
             "had_extra_time": bool(match.get("had_extra_time") or markers.get("ET1") or markers.get("ET2")),
             "had_penalties": bool(match.get("had_penalties") or markers.get("PEN")),
             # Breaks in a live recording (L1): at = seconds into the joined video, length = seconds lost.
@@ -353,6 +396,7 @@ class MatchStore:
             "filter_settings": project.get("filter_settings") if isinstance(project.get("filter_settings"), dict) else {},
             "preview_windows": project.get("preview_windows") if isinstance(project.get("preview_windows"), list) else [],
             "preview_range": project.get("preview_range") if isinstance(project.get("preview_range"), dict) else {},
+            "saved_timelines": clean_saved_timelines(project.get("saved_timelines")),
             "filter_snapshots": project.get("filter_snapshots") if isinstance(project.get("filter_snapshots"), dict) else {},
             "export_history": project.get("export_history") if isinstance(project.get("export_history"), list) else [],
             "analysis_state": clean_analysis_state(project.get("analysis_state")),
@@ -455,6 +499,14 @@ class MatchStore:
             self._write_match(match_id, {})
             self._replace_active(project, match_id)
             return match_id
+
+    def set_cover(self, match_id: str, boxes: list[dict[str, Any]]) -> dict[str, Any]:
+        """Save a match's cover boxes (already checked); nothing else of the match changes."""
+        with self._lock:
+            self._ensure_migrated()
+            if self._read(self.match_path(match_id), "match") is None:
+                raise ValueError("That match is no longer saved.")
+            return self._write_match(match_id, {"cover_boxes": boxes})
 
     def use_match(self, project_id: str, match_id: str) -> dict[str, Any]:
         """Use a saved match in place of the project's current one; its other matches stay."""

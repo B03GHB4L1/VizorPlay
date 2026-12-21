@@ -412,6 +412,25 @@ class TacticalMediaAcceptance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No clips"):
             self.lab._concat_tactical_clips([])
 
+    def test_reel_plays_overlapping_moments_once(self):
+        """Two moments a second apart share one clip; a moment in the other half stays its own clip."""
+        base = dict(source_csv=str(self.csv))
+        early = dict(base, period="FirstHalf", minute=0, second=3, event_id=1)
+        later = dict(base, period="FirstHalf", minute=0, second=4, event_id=2)
+        second_half = dict(base, period="SecondHalf", minute=45, second=2, event_id=3)
+        spans = self.lab._reel_spans([early, later, second_half], before=1, after=1)
+        self.assertEqual([[row["event_id"] for row in span["rows"]] for span in spans], [[1, 2], [3]])
+        self.assertEqual((spans[0]["start"], spans[0]["end"]), (3, 6))
+        # The same moment ticked twice under different events also plays once.
+        twice = self.lab._reel_spans([later, dict(later, event_id=9)], before=1, after=1)
+        self.assertEqual(len(twice), 1)
+        # Moments far enough apart stay separate, as do the same clock times in different videos.
+        apart = self.lab._reel_spans([dict(early, second=0), dict(early, second=4)], before=1, after=1)
+        self.assertEqual(len(apart), 2)
+        joined = self.lab._cut_tactical_clip(spans[0]["rows"][0], span=(spans[0]["start"], spans[0]["end"]))
+        # 1H marker 1: clock 3 -> 4s (blue until 4, then red), clock 4 -> 5s; the clip runs 3s to 6s.
+        self.assert_video(joined, 3, [(.5, 2), (1.5, 0), (2.5, 0)])
+
     def test_real_comparison_top_moments_reel_uses_ranking_and_saved_buffers(self):
         frame = pd.DataFrame([event("lower", 4, "TakeOn", period="FirstHalf"),
                               event("higher", 2702, "Goal", period="SecondHalf")])

@@ -38,7 +38,7 @@
     },
     "linux": {
       "deb": {
-        "depends": ["gstreamer1.0-plugins-good", "gstreamer1.0-libav"]
+        "depends": ["gstreamer1.0-plugins-good", "gstreamer1.0-libav", "ffmpeg"]
       }
     },
     "icon": ["icons/icon.ico", "icons/icon.icns", "icons/icon.png"],

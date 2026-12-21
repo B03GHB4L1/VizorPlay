@@ -8,6 +8,7 @@ import json
 import math
 import mimetypes
 import os
+import platform
 import queue
 import re
 import shutil
@@ -23,6 +24,14 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse, parse_qs, unquote
+
+if os.name == "nt" and hasattr(platform, "_wmi_query"):
+    # CPython 3.12's _wmi.pyd can access-violate (0xc0000005) when WMI is slow or called from a worker thread.
+    # Raising OSError here makes platform.system()/release()/machine()/uname() fall back cleanly to Win32 APIs.
+    def _disable_wmi_query(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("WMI disabled for stability")
+
+    platform._wmi_query = _disable_wmi_query  # type: ignore[attr-defined]
 
 if getattr(sys, "frozen", False) and (sys.stdout is None or sys.stderr is None):
     log_dir = Path(os.environ.get("VIZORPLAY_DATA_DIR") or os.environ.get("CLIPMAKER_DATA_DIR") or Path.cwd())
@@ -182,6 +191,9 @@ def clean_client_project(
             raise ValueError("Event data is set by scraping, importing or coding a match.")
     if "live_gaps" in body and body.get("live_gaps") != existing.get("live_gaps", []):
         raise ValueError("Recording gaps are set by the live recorder.")
+    if "cover_boxes" in body:
+        from cover_boxes import clean_boxes
+        body["cover_boxes"] = clean_boxes(body.get("cover_boxes"))
 
     def video(value: Any, previous: Any) -> str:
         text = str(value or "").strip()
@@ -275,12 +287,14 @@ def analysis_reel(project, frames, events, kickoffs, corrections, before, after,
         try:
             for period, start, duration in windows:
                 parts.append(render_preview_clip(video_for_period(project, period), start, start + duration,
-                                                 folder, 23, "ultrafast", "128k", encoder, target=target))
+                                                 folder, 23, "ultrafast", "128k", encoder, target=target,
+                                                 cover=project.get("cover_boxes")))
         except encoders.HardwareEncodeError:
             for part in parts:  # joined by stream copy: never mix encoders
                 part.unlink(missing_ok=True)
             parts = [render_preview_clip(video_for_period(project, period), start, start + duration,
-                                         folder, 23, "ultrafast", "128k", encoders.SOFTWARE, target=target)
+                                         folder, 23, "ultrafast", "128k", encoders.SOFTWARE, target=target,
+                                         cover=project.get("cover_boxes"))
                      for period, start, duration in windows]
         if len(parts) == 1:
             return parts.pop()
@@ -748,7 +762,7 @@ class JobManager:
                 outputs = sorted(directory.glob("*"))
             else:
                 outputs = [directory / config["output_filename"]]
-            files = [{"path": str(path), "name": path.name, "size": path.stat().st_size} for path in outputs if path.is_file() and path.stat().st_size > 0 and path.suffix.lower() in {".mp4", ".mov", ".mkv"}]
+            files = [{"path": str(path), "name": path.name, "size": path.stat().st_size} for path in outputs if path.is_file() and path.stat().st_size > 0 and path.suffix.lower() in {".mp4", ".mov", ".mkv", ".gif"}]
             if not files:
                 terminal_status = "failed"
                 self._append_log(job_id, "The export finished without a readable output file.")
@@ -944,6 +958,7 @@ def render_preview_clip(
     audio_bitrate: str,
     video_encoder: str = "auto",
     target: dict | None = None,
+    cover: list | None = None,
 ) -> Path:
     """Cut one clip. ``video_encoder`` is a setting ("auto"/"software"), which may
     fall back to x264, or an exact encoder name, which never changes (reels
@@ -969,7 +984,7 @@ def render_preview_clip(
 
     def run(chosen: str) -> subprocess.CompletedProcess:
         # 8-bit SDR progressive H.264 at a constant rate, 48 kHz stereo; `target` makes the pieces of one reel match
-        before, video = encoders.cut_args(chosen, ffmpeg, crf, encoder_preset, source, target)
+        before, video = encoders.cut_args(chosen, ffmpeg, crf, encoder_preset, source, target, cover)
         command = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-nostdin", *before,
                    "-ss", str(start), "-i", str(source), "-t", str(duration),
                    "-map", "0:v:0", *sound, *video, "-c:a", "aac", "-b:a", audio_bitrate,
@@ -1140,8 +1155,65 @@ def clean_clip_windows(options: dict[str, Any]) -> list[dict[str, Any]]:
             }
             if STORE_ID.fullmatch(str(item.get("match_id") or "")):
                 window["match_id"] = str(item["match_id"])  # which of a project's matches the clip is from
+            # A caption on the picture, slow motion and a freeze frame (reel_effects).
+            from reel_effects import clean_window_effects
+            window.update(clean_window_effects(item, start, end))
             clip_windows.append(window)
     return clip_windows
+
+
+CAPTION_FONT = UI_DIR / "assets" / "fonts" / "GeistMono-Variable.ttf"
+PERIOD_NAMES = {"1H": "first-half", "2H": "second-half", "ET1": "extra-time first-half",
+                "ET2": "extra-time second-half", "PEN": "penalty shoot-out"}
+
+
+def reel_settings(options: dict[str, Any]) -> dict[str, Any]:
+    """A reel's title cards and fades, checked: cards need a title, fades are 0, 0.25, 0.5 or 1 second."""
+    from reel_effects import clean_card, clean_card_seconds, clean_fade
+    return {
+        "intro_card": clean_card(options.get("intro_card")),
+        "outro_card": clean_card(options.get("outro_card")),
+        "card_seconds": clean_card_seconds(options.get("card_seconds", 3)),
+        "fade_seconds": clean_fade(options.get("fade_seconds", 0)),
+        "caption_font": str(CAPTION_FONT),
+    }
+
+
+def clip_at_match_time(view: dict[str, Any], period: int, minute: int, second: int,
+                       corrections: Any) -> float:
+    """The video time of a moment on the match clock, as the clip finder works it out: the period's kick-off
+    marker, the clock offset of the period, the timeline corrections, and for a shoot-out its first kick."""
+    from clipmaker_core import (apply_timeline_corrections, assign_periods, match_clock_to_video_time,
+                                normalise_timeline_corrections, read_csv_safe, resolve_period_starts_for_video,
+                                to_seconds)
+    if period not in {1, 2, 3, 4, 5}:
+        raise ValueError("Choose a valid match period.")
+    if not (0 <= minute <= 200 and 0 <= second <= 59):
+        raise ValueError("Give the match time as minutes and seconds, such as 67:30.")
+    markers = view.get("markers") if isinstance(view.get("markers"), dict) else {}
+    key = {1: "1H", 2: "2H", 3: "ET1", 4: "ET2", 5: "PEN"}[period]
+    marker = str(markers.get(key) or "").strip()
+    if not marker:
+        raise ValueError(f"Set the {PERIOD_NAMES.get(key, key)} kick-off on Intake first.")
+    try:
+        starts = {period: to_seconds(marker)}
+    except ValueError:
+        raise ValueError("This match's kick-off time is not readable. Set it again on Intake.") from None
+    csv_path = str(view.get("csv_path") or "")
+    if period == 5 and csv_path and Path(csv_path).is_file():
+        frame = assign_periods(read_csv_safe(csv_path), "period", None)
+        starts = resolve_period_starts_for_video(frame, starts)
+    offsets = {1: (0, 0), 2: (45, 0), 3: (90, 0), 4: (105, 0), 5: (120, 0)}
+    try:
+        at = match_clock_to_video_time(minute, second, period, starts, offsets)
+    except ValueError:
+        first = offsets[period][0]
+        raise ValueError(f"That period starts at {first}:00 on the match clock.") from None
+    clean = normalise_timeline_corrections({"timeline_corrections": corrections if isinstance(corrections, list) else []})
+    return round(apply_timeline_corrections(at, minute * 60 + second, period, clean), 3)
+
+
+CLIP_LIST_LIMIT = 900_000  # under the 1 MB a JSON request may hold
 
 
 EXPORT_IGNORES = ("filter_types", "team_filter", "player_filters", "top_n", "xt_min", "minute_min", "minute_max",
@@ -1214,6 +1286,8 @@ def export_jobs(store: Any, jobs: Any, project: dict[str, Any], options: dict[st
         for item in config["clip_windows"]:
             view = views.get(item.get("match_id") or "") or first
             item["video"] = videos_of(item, view)
+        for view in views.values():
+            config["cover_by_video"].update(cover_by_video(view))
         config["export_label"] = export_label(project, label_source, config["clip_windows"])
         return config
 
@@ -1227,6 +1301,13 @@ def export_jobs(store: Any, jobs: Any, project: dict[str, Any], options: dict[st
         first_id = next(iter(groups), active["match_id"])
         started.append(jobs.start(configure(windows, views.get(first_id) or active, {})))
     return started
+
+
+def cover_by_video(match: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """{video path: the match's cover boxes} for each of the match's videos (none when it has no boxes)."""
+    boxes = match.get("cover_boxes") or []
+    videos = [match.get("video_path"), *(match.get("period_videos") or {}).values()]
+    return {os.path.normcase(os.path.abspath(str(path))): boxes for path in videos if path and boxes}
 
 
 def build_clip_config(match: dict[str, Any], options: dict[str, Any], data_dir: Path,
@@ -1250,8 +1331,10 @@ def build_clip_config(match: dict[str, Any], options: dict[str, Any], data_dir: 
     output_format = str(options.get("output_format") or ".mp4").strip().lower()
     if not output_format.startswith("."):
         output_format = f".{output_format}"
-    if output_format not in {".mp4", ".mov", ".mkv"}:
-        raise ValueError("Export format must be MP4, MOV, or MKV.")
+    if output_format not in {".mp4", ".mov", ".mkv", ".gif"}:
+        raise ValueError("Export format must be MP4, MOV, MKV or GIF.")
+    from gif_export import clean_gif_options
+    gif = clean_gif_options(options.get("gif")) if output_format == ".gif" else None
     encoder_preset = str(options.get("encoder_preset") or "veryfast").strip()
     if encoder_preset not in {
         "ultrafast",
@@ -1281,6 +1364,7 @@ def build_clip_config(match: dict[str, Any], options: dict[str, Any], data_dir: 
     clip_windows = clean_clip_windows(options)
 
     config = {
+        **reel_settings(options),
         "video_file": str(match.get("video_path") or ""),
         "video2_file": str((match.get("period_videos") or {}).get("2H") or match.get("video_path") or ""),
         "video3_file": str((match.get("period_videos") or {}).get("ET1", "")),
@@ -1305,6 +1389,8 @@ def build_clip_config(match: dict[str, Any], options: dict[str, Any], data_dir: 
         # Names the folder a set of separate clips is saved in.
         "export_label": export_label(match, options, clip_windows),
         "output_format": output_format,
+        "gif": gif,
+        "cover_by_video": cover_by_video(match),
         "video_crf": max(16, min(30, int(options.get("video_crf", 20)))),
         "encoder_preset": encoder_preset,
         "audio_bitrate": audio_bitrate,
@@ -1823,7 +1909,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             duration = max(1.0, max(start, end_start + end_length) - start)
         # Same encoder settings as the classic Watch panel (libx264 ultrafast, default CRF).
         clip = render_preview_clip(video_for_period(project, period), start, start + duration,
-                                   folder, 23, "ultrafast", "128k")
+                                   folder, 23, "ultrafast", "128k", cover=project.get("cover_boxes"))
         return self.publish_clip(clip, f"{event['player']} {event['minute']}'.mp4", before, after, folder)
 
     def publish_clip(self, clip: Path, name: str, before: int, after: int, folder: Path) -> dict[str, Any]:
@@ -2167,6 +2253,50 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         # Copying or converting a long clip takes a while: it runs in the background and the page polls its progress.
         self.send_json(HTTPStatus.ACCEPTED, {"job": self.tracking_jobs.start(work), "file": selected.name})
 
+    def annotate_picture(self, project_id: str) -> None:
+        """POST /api/editor-pictures/<project id>?to=new|frames: a picture to annotate, as the body (PNG, JPEG or
+        WebP; the page converts anything else to PNG first), its name in X-File-Name. It becomes a one-frame clip in
+        a new session of its own ("new", a picture chosen on this computer) or in the project's "Match frames"
+        session ("frames", a frame sent from one of the app's players). The body is bytes, never a path."""
+        from telestration import pictures
+        from telestration.clips import FRAMES_SESSION, PROJECT_ID
+        target = parse_qs(urlparse(self.path).query).get("to", ["new"])[0]
+        if target not in ("new", "frames"):
+            raise ValueError("Unknown picture destination.")
+        if not PROJECT_ID.match(project_id or "") or self.store.get(project_id) is None:
+            raise ValueError("Open a saved project before adding a picture.")
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0 or length > pictures.MAX_BYTES:
+            raise ValueError("A picture must be under 20 MB.")
+        data = self.rfile.read(length)
+        self._body_read = getattr(self, "_body_read", 0) + len(data)
+        if len(data) != length:
+            raise ValueError("The picture did not arrive in full; nothing was added.")
+        clips = self.editor_clips
+        clip = clips.import_picture(project_id, data, unquote(self.headers.get("X-File-Name", "")))
+        try:
+            if target == "frames":
+                session = clips.add_to_session(project_id, clip["id"], clips.frames_session(project_id), FRAMES_SESSION,
+                                               frames=True)
+            else:
+                session = clips.add_to_session(project_id, clip["id"], None, clip["name"])
+        except BaseException:
+            clips.remove_clip(project_id, clip["id"])
+            raise
+        self.send_json(HTTPStatus.CREATED, {"clip": clip, "session": {"id": session["id"], "name": session["name"],
+                                                                      "count": len(session["clips"])}})
+
+    def video_clip(self, project_id: str, clip_id: str) -> tuple[dict[str, Any], Path] | None:
+        """A clip of the project that is a video; a picture is refused (it has no frames to follow or export)."""
+        try:
+            record, video = self.editor_clips.get(project_id, clip_id)
+        except LookupError as error:
+            self.send_post_error(HTTPStatus.NOT_FOUND, str(error))
+            return None
+        if record.get("kind") == "picture":
+            raise ValueError("This is a picture, not a video: export it as a picture instead.")
+        return record, video
+
     def editor_sessions(self, path: str, body: dict[str, Any] | None) -> None:
         """The project's annotate sessions (GET), or rename / delete a session, or remove one clip (POST)."""
         parts = path.split("/")
@@ -2271,11 +2401,10 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         parts = path.split("/")
         if len(parts) != 6:
             raise ValueError("Unknown editor request")
-        try:
-            record, video = self.editor_clips.get(parts[3], parts[4])
-        except LookupError as error:
-            self.send_post_error(HTTPStatus.NOT_FOUND, str(error))
+        found = self.video_clip(parts[3], parts[4])
+        if found is None:
             return
+        record, video = found
         start, end = body.get("from_frame"), body.get("to_frame")
         for value in (start, end):
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < record["frames"]:
@@ -2305,11 +2434,10 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         parts = path.split("/")
         if len(parts) != 6:
             raise ValueError("Unknown editor request")
-        try:
-            record, video = self.editor_clips.get(parts[3], parts[4])
-        except LookupError as error:
-            self.send_post_error(HTTPStatus.NOT_FOUND, str(error))
+        found = self.video_clip(parts[3], parts[4])
+        if found is None:
             return
+        record, video = found
         from telestration import camera
         start, end = body.get("from_frame"), body.get("to_frame")
         for value in (start, end):
@@ -2365,11 +2493,10 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         parts = path.split("/")
         if len(parts) != 6:
             raise ValueError("Unknown editor request")
-        try:
-            record, video = self.editor_clips.get(parts[3], parts[4])
-        except LookupError as error:
-            self.send_post_error(HTTPStatus.NOT_FOUND, str(error))
+        found = self.video_clip(parts[3], parts[4])
+        if found is None:
             return
+        record, video = found
         frame = body.get("frame")
         if isinstance(frame, bool) or not isinstance(frame, int) or not 0 <= frame < record["frames"]:
             raise ValueError("Find players on a frame of the clip.")
@@ -2412,11 +2539,10 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         parts = path.split("/")
         if len(parts) != 6:
             raise ValueError("Unknown editor request")
-        try:
-            record, video = self.editor_clips.get(parts[3], parts[4])
-        except LookupError as error:
-            self.send_post_error(HTTPStatus.NOT_FOUND, str(error))
+        found = self.video_clip(parts[3], parts[4])
+        if found is None:
             return
+        record, video = found
         document = self.editor_clips.load_annotations(parts[3], parts[4])
         session = self.editor_exports.create(parts[3], parts[4], record, video, document)
         self.send_json(HTTPStatus.CREATED, {"export": session})
@@ -2965,6 +3091,9 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
             if path.startswith("/api/editor-exports/") and path.endswith("/overlays"):
                 self.receive_overlays(path.split("/")[-2])
                 return
+            if path.startswith("/api/editor-pictures/") and path.count("/") == 3:
+                self.annotate_picture(path.split("/")[3])
+                return
             if path == "/api/editor-sequences/cards":
                 self.receive_card()
                 return
@@ -3123,6 +3252,12 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                         pass  # the project is saved; the copy goes at the next start
                 self.send_json(HTTPStatus.OK, {"project": saved})
                 return
+            cover_route = re.fullmatch(r"/api/matches/([A-Za-z0-9_-]{1,160})/cover", path)
+            if cover_route:
+                from cover_boxes import clean_boxes
+                saved = self.store.set_cover(cover_route.group(1), clean_boxes(body.get("cover_boxes")))
+                self.send_json(HTTPStatus.OK, {"cover_boxes": saved["cover_boxes"]})
+                return
             if path == "/api/matches":
                 with self.server._approval_lock:  # type: ignore[attr-defined]
                     approved_videos = set(self.server.approved_videos)  # type: ignore[attr-defined]
@@ -3241,16 +3376,22 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                                {"job": job} if job else {"error": "Unknown preparation"})
                 return
             if path == "/api/files/convert":
-                # The player froze or stalled on a video: from now on it plays in the safest form (HLS pieces of a
-                # converted picture). Answers {changed: false} when it already was, so the page keeps waiting.
+                # The player froze or stalled on a video: on macOS it switches to the safest form (HLS pieces of a
+                # converted picture); on Windows and Linux it reloads the original at the same spot without blacklisting.
                 found = re.fullmatch(r"/api/(?:media|hls)/([0-9a-f]{32})(?:/.*)?", urlparse(str(body.get("url") or "")).path)  # the player reports its absolute address
                 selected = self.media_files.get(found.group(1)) if found else None
                 if selected is None or not selected.is_file():
                     raise ValueError("That video is no longer available. Open it again.")
-                changed = self.server.playback.escalate(selected)  # type: ignore[attr-defined]
+                playback = self.server.playback  # type: ignore[attr-defined]
+                if playback.platform != "darwin":
+                    changed = playback.should_reload(selected)
+                    action = "reload" if changed else "wait"
+                else:
+                    changed = playback.escalate(selected)
+                    action = "convert" if changed else "wait"
                 token = uuid.uuid4().hex
                 self.media_files[token] = selected
-                self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected), "changed": changed})
+                self.send_json(HTTPStatus.OK, {"file": self.footage_file(token, selected), "changed": changed, "action": action})
                 return
             if path == "/api/files/reopen":
                 match = self.store.get(str(body.get("match_id") or "").strip())
@@ -3332,6 +3473,45 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                     {"windows": windows, "event_count": len(windows)},
                 )
                 return
+            if path == "/api/clip-at":
+                # A clip from any moment: the video time of a match-clock time of one of the project's matches.
+                project = self.store.get(str(body.get("match_id") or "").strip())
+                if project is None:
+                    raise ValueError("Choose a saved match first.")
+                wanted = str(body.get("source_match_id") or "")
+                views = self.store.match_views(project["id"])
+                view = next((item for item in views if item["match_id"] == wanted), None) if wanted else None
+                if view is None:
+                    view = next((item for item in views if item["match_id"] == project.get("match_id")), None) or \
+                        (views[0] if views else project)
+                try:
+                    period = int(body.get("period"))
+                    minute = int(body.get("minute"))
+                    second = int(body.get("second"))
+                except (TypeError, ValueError):
+                    raise ValueError("Give the match time as minutes and seconds, such as 67:30.") from None
+                at = clip_at_match_time(view, period, minute, second, body.get("timeline_corrections"))
+                self.send_json(HTTPStatus.OK, {"at": at, "match_id": view.get("match_id") or "",
+                                               "match_title": match_title(view) if view is not project else ""})
+                return
+            if path == "/api/timelines/csv":
+                # A timeline's clip list, written by the page as CSV, saved in the user's VizorPlay folder.
+                text = body.get("text")
+                if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > CLIP_LIST_LIMIT:
+                    raise ValueError("A clip list must be text under 900 KB.")
+                if not text.lstrip("\ufeff").startswith("number,"):
+                    raise ValueError("That is not a VizorPlay clip list.")
+                folder = Path(self.server.default_export_dir or self.store.data_dir / "exports")  # type: ignore[attr-defined]
+
+                def write(temporary: str) -> None:
+                    Path(temporary).write_text(text, encoding="utf-8-sig", newline="")
+
+                saved = save_to_user_folder(folder, str(body.get("name") or ""), ".csv", write,
+                                            fallback="VizorPlay clip list")
+                token = uuid.uuid4().hex
+                self.server.saved_clips[token] = saved  # type: ignore[attr-defined]
+                self.send_json(HTTPStatus.OK, {"saved": {"name": saved.name, "folder": str(saved.parent), "id": token}})
+                return
             if path == "/api/previews/render":
                 match = self.store.get(str(body.get("match_id") or "").strip())
                 if match is None:
@@ -3370,6 +3550,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                     encoder_preset,
                     audio_bitrate,
                     video_encoder,
+                    cover=source.get("cover_boxes"),
                 )
                 prune_files(preview.parent, keep=20)
                 token = uuid.uuid4().hex

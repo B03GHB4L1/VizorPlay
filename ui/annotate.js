@@ -17,7 +17,7 @@ import { minimapPlayers, motionOf, pitchPositions, speedAt } from "./annotate/mo
 import { drawSpeedChart, SPEED_PAPER } from "./annotate/speedchart.js";
 import { fitBox, pitchHues } from "./annotate/fit.js";
 import { cutOut, cutReason } from "./annotate/cutout.js";
-import { editorUrl, showLibrary } from "./annotate/library.js";
+import { editorUrl, loadSessions, showLibrary } from "./annotate/library.js";
 import { cardName, clipSeconds, drawTextCard, entryAt, showSequence } from "./annotate/sequence.js";
 import { REVIEW, LOST, boxAt, flaggedRuns, isLinked, lastFrame, linkTo, linkedTracks, mergeRows, newTrack, pruneTracks,
   resolveItem, resolvePoint, setKeyframe, spanEnd, BODY_KINDS, bodyLink, bodyScale, attachTo, withAttached, withFollowItems, trackLabel } from "./annotate/tracks.js";
@@ -30,6 +30,14 @@ let clipId = params.get("clip") || ""; // changes when another clip of the sessi
 // Two video elements: the one on show, and a standby that loads the next clip of a sequence so the cut is instant.
 let video = $("[data-video]");
 let standby = $("[data-video-standby]");
+// A picture (a clip of one frame, kind "picture") shows in this image instead of a video.
+const still = $("[data-still]");
+const isPicture = () => clip?.kind === "picture";
+// What the frame on screen is drawn from (magnifier, loupe, screenshot, cut-outs) and its own size in pixels.
+const frameSource = () => (isPicture() ? still : video);
+const frameSize = () => (isPicture() ? [still.naturalWidth, still.naturalHeight] : [video.videoWidth, video.videoHeight]);
+// Tools a picture has no use for: they follow players through time or need a freeze of a video.
+const VIDEO_TOOLS = new Set(["follow", "player", "minimap"]);
 const canvas = $("[data-canvas]");
 const stage = $("[data-stage]");
 const ctx = canvas.getContext("2d");
@@ -117,6 +125,7 @@ const formatTime = (seconds) => {
 const clampTime = (t) => Math.min(total(), Math.max(0, t));
 // Show the frame for output time `outTime`: the middle of that frame, so the decoder shows it and not its neighbour.
 const showFrame = () => {
+  if (isPicture()) return;
   const frame = realFrame(source().frame);
   const target = Math.min(clip.duration, (frame + 0.5) / fps());
   if (Math.abs(video.currentTime - target) > 0.25 / fps()) video.currentTime = target;
@@ -138,6 +147,7 @@ const seekOutput = (t) => {
 // One stop = the start of a frame, or the start or end of a freeze. Past either end of the clip, the step goes
 // on into the next or previous clip or card of the sequence.
 const step = (direction, big = false) => {
+  if (isPicture()) return; // one frame: nothing to step through
   if (big || card) return seekSequence(seqTime() + direction * (big ? 1 : 1 / fps()));
   const list = stops(timing, doc.freezes);
   const target = direction > 0 ? list.find((t) => t > outTime + 1e-6) : [...list].reverse().find((t) => t < outTime - 1e-6);
@@ -420,7 +430,7 @@ const render = () => {
       ? { ...item, box: [item.points[0][0], item.points[0][1], item.box[2], item.box[3]] } : item)); // a dragged box takes its tag along
   const here = board ? null : pitchHere();
   const pitch = here?.calibration || null;
-  drawItems(ctx, projectItems(items, pitch), w, h, time, board ? null : video);
+  drawItems(ctx, projectItems(items, pitch), w, h, time, board ? null : frameSource());
   if (calib) return drawCalibration();
   if (pitchLines && pitch) drawPitchLines(pitch, here.state === "check");
   const original = doc.find(selectedId);
@@ -465,7 +475,7 @@ const render = () => {
     ctx.restore();
   }
   const draft = draftItem();
-  if (draft) drawItem(ctx, projectItems([draft], pitch)[0], w, h, undefined, board ? null : video);
+  if (draft) drawItem(ctx, projectItems([draft], pitch)[0], w, h, undefined, board ? null : frameSource());
   if (zoneDraft) {
     const placed = zoneDraft.map((point) => resolvePoint(point, tracks(), frameNow()));
     const points = pointer ? [...placed, pointer] : placed;
@@ -682,6 +692,7 @@ const FOLLOWABLE = ["ring", "spotlight", "vignette", "magnifier", "text", "arrow
 let followTarget = null; // the drawing "Follow player" will link, or null for a new ring
 
 const setTool = (next) => {
+  if (isPicture() && VIDEO_TOOLS.has(next)) return; // hidden on a picture
   finishText();
   zoneDraft = null;
   splitting = null;
@@ -689,8 +700,9 @@ const setTool = (next) => {
   document.querySelectorAll("button[data-tool]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.tool === tool)));
   $("[data-shape-button]").setAttribute("aria-pressed", String(tool === "shape"));
   canvas.dataset.tool = tool;
-  $("[data-hint]").textContent = HINTS[tool];
-  $("[data-hint]").title = HINTS[tool];
+  const hint = isPicture() ? HINTS[tool].replace(/\bthe video\b/g, "the picture") : HINTS[tool];
+  $("[data-hint]").textContent = hint;
+  $("[data-hint]").title = hint;
   if (tool !== "select") { selectedId = null; selectedIds = []; }
   canvas.style.cursor = "";
   renderInspector();
@@ -839,25 +851,29 @@ const renderInspector = () => {
     // First use: the four steps from a blank clip to an exported video.
     const steps = document.createElement("ol");
     steps.className = "annotate-steps";
-    steps.append(...[
+    steps.append(...(isPicture() ? [
+      ["Pick a tool", "Choose one under Draw, Highlight, Pitch or Write, then drag on the picture."],
+      ["Adjust it", "Click a drawing to change its look."],
+      ["Export picture", "When you are done, as PNG or JPEG. Your work saves as you go."],
+    ] : [
       ["Find the moment", "Play, or drag the playhead under the video."],
       ["Cut the clip", "Optional: press X to split at the playhead. Then drag parts to move them, drag their edges to trim, or press Delete to remove one."],
       ["Pick a tool", "Choose one under Draw, Highlight or Mark a player, then drag on the video."],
       ["Adjust it", "Click a drawing to change its look and when it shows."],
       ["Export video", "When you are done. Your work saves as you go."],
-    ].map(([title, text]) => {
+    ]).map(([title, text]) => {
       const step = document.createElement("li");
       step.append(Object.assign(document.createElement("strong"), { textContent: title }), Object.assign(document.createElement("span"), { textContent: text }));
       return step;
     }));
     fields.append(steps);
   } else if (!kind) {
-    fields.append(Object.assign(document.createElement("p"), { className: "annotate-muted", textContent: "Click a drawing on the video or in Drawings below to change it, or pick a tool to add one." }));
+    fields.append(Object.assign(document.createElement("p"), { className: "annotate-muted", textContent: `Click a drawing on the ${isPicture() ? "picture" : "video"} or in Drawings below to change it, or pick a tool to add one.` }));
   } else {
     const style = item ? styleOf(item) : toolStyle[kind];
     if (kind === "token") fields.append(...tokenFields(item));
     else if (kind === "player" && item) fields.append(playerNameField(item), movesRow(item));
-    else if (item && item.on === undefined && canMove(item)) fields.append(movesRow(item));
+    else if (item && item.on === undefined && canMove(item) && !isPicture()) fields.append(movesRow(item)); // a picture has no time to glide in
     if (kind === "shape") fields.append(shapeField(item), ...(item ? [turnField(item)] : []));
     let flatNote = null;
     Object.keys(DEFAULT_STYLE[kind]).forEach((key) => {
@@ -1734,15 +1750,14 @@ const frameHues = () => {
   const small = Object.assign(document.createElement("canvas"), { width: 192, height: 108 });
   try {
     const ctx = small.getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(video, 0, 0, small.width, small.height);
+    ctx.drawImage(frameSource(), 0, 0, small.width, small.height);
     return pitchHues(ctx.getImageData(0, 0, small.width, small.height).data);
   } catch {
     return null; // the picture cannot be read back: each piece reads its own
   }
 };
 const fitPlayerBox = (box) => {
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
+  const [vw, vh] = frameSize();
   if (!vw || !vh || boardNow()) return null;
   const [fx, fy, w, h] = box;
   const [x0, x1, y0, y1] = [(fx - w / 2) * vw, (fx + w / 2) * vw, (fy - h) * vh, fy * vh];
@@ -1756,7 +1771,7 @@ const fitPlayerBox = (box) => {
   const cutCtx = fitCut.getContext("2d", { willReadFrequently: true });
   let image;
   try {
-    cutCtx.drawImage(video, sx, sy, ex - sx, ey - sy, 0, 0, fitCut.width, fitCut.height);
+    cutCtx.drawImage(frameSource(), sx, sy, ex - sx, ey - sy, 0, 0, fitCut.width, fitCut.height);
     image = cutCtx.getImageData(0, 0, fitCut.width, fitCut.height);
   } catch {
     return null; // the picture cannot be read back
@@ -1856,8 +1871,7 @@ const SPLITTABLE = /^shape|^thin|runs past the box|bigger than the box/;
 const CUTOUT_SIDE = 1024; // app/telestration/cutouts.py: MAX_SIDE, two halves side by side
 const cutPlayer = async (box, dividers = []) => {
   if (cutting) return;
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
+  const [vw, vh] = frameSize();
   const at = source();
   if (!vw || !vh || at.freeze === null) return;
   const [fx, fy, w, h] = box;
@@ -1870,7 +1884,7 @@ const cutPlayer = async (box, dividers = []) => {
   const pieceCtx = piece.getContext("2d", { willReadFrequently: true });
   let image;
   try {
-    pieceCtx.drawImage(video, sx, sy, ex - sx, ey - sy, 0, 0, piece.width, piece.height);
+    pieceCtx.drawImage(frameSource(), sx, sy, ex - sx, ey - sy, 0, 0, piece.width, piece.height);
     image = pieceCtx.getImageData(0, 0, piece.width, piece.height);
   } catch {
     trackStatus("The frame cannot be read back, so the player cannot be cut out.", true);
@@ -2220,7 +2234,7 @@ const editParts = (change) => {
 };
 
 function splitHere() {
-  if (!clip || playing) return;
+  if (!clip || playing || isPicture()) return;
   const frame = cutFrameNow();
   if (!editParts((value) => splitAt(value, clip, frame))) {
     trackStatus("Move the playhead to a frame inside a part to split it there.", true);
@@ -2680,7 +2694,7 @@ function openCalibration(mode = "board") {
   calib = { mode, frame: frameNow(), cut: cutFrameNow(), pairs, pick: null, selected: null, drag: null, job: null, model: null, message: null };
   buildPitch();
   const board = mode === "board";
-  $("[data-calib-title]").textContent = board ? "Board from frame" : "Mark the pitch on frame";
+  $("[data-calib-title]").textContent = board ? "Board from frame" : isPicture() ? "Mark the pitch on the picture" : "Mark the pitch on frame";
   $("[data-calib-find]").hidden = $("[data-calib-empty]").hidden = $("[data-calib-board-note]").hidden = !board;
   $("[data-calib-save]").hidden = board;
   $("[data-calib-forget]").hidden = board || !saved;
@@ -2749,7 +2763,8 @@ function renderPitchSaved() {
   $("[data-pitch-progress]").hidden = !cameraJob;
   if (cameraJob) $("[data-pitch-progress] progress").value = cameraJob.progress;
   const marked = `Marked on ${keys.length} frame${keys.length === 1 ? "" : "s"}.`;
-  let state = `${marked} Follow the camera so flat drawings and pitch lines stay on the grass as it moves.`;
+  let state = isPicture() ? "Pitch marked. Offside lines, distances and flat drawings now lie on the grass; Pitch lines shows the fit."
+    : `${marked} Follow the camera so flat drawings and pitch lines stay on the grass as it moves.`;
   let todo = 0;
   if (cameraJob) state = `${marked} Following the camera...`;
   else if (track?.followed) {
@@ -2892,7 +2907,7 @@ function calibrationMove(at) {
 
 function renderCalibration() {
   if (!calib) return;
-  $("[data-calib-frame]").textContent = String(calib.frame + 1);
+  $("[data-calib-frame]").textContent = isPicture() ? "" : String(calib.frame + 1); // a picture has one frame
   document.querySelectorAll("[data-mark]").forEach((group) => {
     const id = group.dataset.mark;
     group.classList.toggle("is-placed", Boolean(calibPair(id)));
@@ -2915,6 +2930,10 @@ function renderCalibration() {
   else if (fit.worst < 1.5) state = `Good fit: the marks agree within ${fit.worst.toFixed(1)} m. Check the green lines on the video.`;
   else if (fit.worst < 4) [state, problem] = [`Rough fit: one mark is ${fit.worst.toFixed(1)} m out. Move marks that sit off their lines.`, true];
   else [state, problem] = [`Poor fit: one mark is ${Math.round(fit.worst)} m out and may be on the wrong mark.`, true];
+  if (isPicture()) {
+    state = state.replace(/\bthe video\b/g, "the picture").replace(/\bthe frame\b/g, "the picture");
+    $("[data-calib-help]").textContent = $("[data-calib-help]").textContent.replace(/\bthe video\b/g, "the picture").replace(/\bthe frame\b/g, "the picture");
+  }
   const line = $("[data-calib-state]");
   line.textContent = state;
   line.classList.toggle("is-problem", problem);
@@ -2993,7 +3012,9 @@ function drawMark(point, strong) {
 }
 
 function drawLoupe(point) {
-  if (!video.videoWidth) return;
+  const source = frameSource();
+  const [fw, fh] = frameSize();
+  if (!fw) return;
   const ratio = window.devicePixelRatio || 1;
   const radius = 58 * ratio;
   const zoom = 3;
@@ -3001,8 +3022,8 @@ function drawLoupe(point) {
   // Beside the pointer, away from the edges, so it never hides the spot being placed.
   const cx = x + (x > canvas.width - radius * 3 ? -1 : 1) * radius * 1.7;
   const cy = y + (y < radius * 2.2 ? 1 : -1) * radius * 1.7;
-  const sw = ((2 * radius) / zoom) * (video.videoWidth / canvas.width);
-  const sh = ((2 * radius) / zoom) * (video.videoHeight / canvas.height);
+  const sw = ((2 * radius) / zoom) * (fw / canvas.width);
+  const sh = ((2 * radius) / zoom) * (fh / canvas.height);
   ctx.save();
   ctx.beginPath();
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
@@ -3010,7 +3031,7 @@ function drawLoupe(point) {
   ctx.fill();
   ctx.clip();
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(video, point[0] * video.videoWidth - sw / 2, point[1] * video.videoHeight - sh / 2, sw, sh, cx - radius, cy - radius, radius * 2, radius * 2);
+  ctx.drawImage(source, point[0] * fw - sw / 2, point[1] * fh - sh / 2, sw, sh, cx - radius, cy - radius, radius * 2, radius * 2);
   ctx.strokeStyle = "#c8f135";
   ctx.lineWidth = ratio;
   ctx.beginPath();
@@ -3801,17 +3822,19 @@ const screenshot = async (button) => {
   if (playing) pause();
   const format = $("[data-shot-format]").value;
   const shot = document.createElement("canvas");
-  shot.width = video.videoWidth || clip.width;
-  shot.height = video.videoHeight || clip.height;
+  [shot.width, shot.height] = frameSize();
+  if (!shot.width || !shot.height) [shot.width, shot.height] = [clip.width, clip.height];
   const context = shot.getContext("2d");
   const board = boardNow();
   if (board?.background.kind === "picture") await picturesReady([board.background.id]);
   if (board) drawBoard(context, shot.width, shot.height, board.background, pictureOf);
-  else context.drawImage(video, 0, 0, shot.width, shot.height);
-  drawItems(context, projectItems(shown(), board ? null : pitchHere()?.calibration), shot.width, shot.height, currentTime(), board ? null : video);
+  else context.drawImage(frameSource(), 0, 0, shot.width, shot.height);
+  await cutoutsReady(shown());
+  drawItems(context, projectItems(shown(), board ? null : pitchHere()?.calibration), shot.width, shot.height, currentTime(), board ? null : frameSource());
   const type = format === "jpeg" ? "image/jpeg" : "image/png";
   const blob = await new Promise((resolve) => shot.toBlob(resolve, type, 0.92));
-  const name = `${clip.name} frame ${frameNow() + 1}.${format === "jpeg" ? "jpg" : "png"}`;
+  const extension = format === "jpeg" ? "jpg" : "png";
+  const name = isPicture() ? `${clip.name} annotated.${extension}` : `${clip.name} frame ${frameNow() + 1}.${extension}`;
   button.disabled = true;
   try { await saveImage(blob, name); } finally { button.disabled = false; }
 };
@@ -3882,6 +3905,10 @@ const sendBatch = async (sessionId, entries) => {
 
 const exportVideo = async () => {
   if (exporting) return;
+  if (isPicture()) { // a picture exports as a picture, at its own size, in the format chosen beside the button
+    finishText();
+    return screenshot($("[data-export]"));
+  }
   const session = sequence?.session();
   if (session && session.items.length > 1) return exportSequence(session); // the timeline is the whole sequence
   if (playing) pause();
@@ -4287,6 +4314,7 @@ async function seekSequence(t, andPlay = false) {
 
 // Play from the playhead to the end of the sequence; from the start again when it is at the end.
 const playSequence = () => {
+  if (isPicture()) return; // a picture has no time to play
   if (seqTime() >= seqTotal() - 1e-3) { seekSequence(0, true); return; }
   if (card) { startCard(); return; }
   if (outTime >= total() - 1e-3) { advanceFrom(clipEntry()); return; }
@@ -4509,15 +4537,15 @@ const convertStalled = async (element, url) => {
   const at = element.currentTime;
   if (wasPlaying) pause();
   const message = playerNote.get(element);
-  message.say("Converting this clip", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
+  message.say("Refreshing playback", "The clip stalled in the player, so VizorPlay is recovering it.");
   try {
-    const { file, changed } = await projectRequest("/api/files/convert", { url });
-    if (!changed) { // already in the safest form: nothing more to try, so keep waiting for it
+    const { file, changed, action } = await projectRequest("/api/files/convert", { url });
+    if (!changed) { // already in the safest form or recently reloaded: keep waiting
       message.clear();
       if (wasPlaying) play();
       return;
     }
-    if (file.playback !== "hls") throw new Error("This clip froze in the player and cannot be converted on this computer.");
+    if (action !== "reload" && file.playback !== "hls") throw new Error("This clip froze in the player and cannot be converted on this computer.");
     for (const [id, opened] of clipCache) if (opened.url === url) clipCache.set(id, { ...opened, url: file.url });
     await loadInto(element, file.url);
     await seekInto(element, at);
@@ -4549,7 +4577,8 @@ const start = async () => {
     $("[data-annotate-title]").textContent = clip.name;
     $("[data-annotate-changed]").hidden = !opened.changed;
     $("[data-annotate-workspace]").style.setProperty("--clip-ratio", String(clip.width / clip.height));
-    await new Promise((resolve, reject) => {
+    if (isPicture()) await showPicture(opened);
+    else await new Promise((resolve, reject) => {
       video.addEventListener("loadeddata", resolve, { once: true });
       video.addEventListener("error", () => reject(new Error("The clip's video could not be played.")), { once: true });
       video.src = opened.url;
@@ -4567,7 +4596,7 @@ const start = async () => {
       const rect = box.getBoundingClientRect();
       seekSequence(((event.clientX - rect.left) / Math.max(1, rect.width)) * seqTotal());
     }));
-    showSequence($(".annotate-timeline"), projectId, clipId, {
+    if (!isPicture()) showSequence($(".annotate-timeline"), projectId, clipId, {
       onItems: (items) => {
         seqItems = items;
         // The other clips' parts, inserts and drawings, for their blocks and a quick open.
@@ -4582,7 +4611,7 @@ const start = async () => {
       },
       onError: (message) => showSaveError(message, "Sequence"),
     }).then((found) => { sequence = found; layoutKey = ""; movePlayhead(); });
-    status.textContent = `${clip.width}×${clip.height} · ${clip.fps} fps`;
+    status.textContent = isPicture() ? `Picture · ${clip.width}×${clip.height}` : `${clip.width}×${clip.height} · ${clip.fps} fps`;
     setSaveStatus("Saved locally");
   } catch (error) {
     status.textContent = "Clip needs attention";
@@ -4591,6 +4620,41 @@ const start = async () => {
     output.hidden = false;
   }
 };
+
+// A picture: one frame, shown in an image. The video, the timeline and the tools that work through time are hidden
+// (annotate.css, .annotate-picture-mode), and Export saves a picture. The session it is in, and its place there, show
+// under the title with links to the pictures either side.
+async function showPicture(opened) {
+  document.body.classList.add("annotate-picture-mode");
+  video.removeAttribute("src");
+  await new Promise((resolve, reject) => {
+    still.onload = resolve;
+    still.onerror = () => reject(new Error("The picture could not be shown. It may have been moved out of the project."));
+    still.src = opened.url;
+  });
+  still.hidden = false;
+  const exportButton = $("[data-export]");
+  exportButton.title = "Save the picture with its drawings, as PNG or JPEG (chosen beside it), in your VizorPlay folder";
+  exportButton.lastElementChild.textContent = " picture";
+  $("[data-shot-format]").title = "Format of the exported picture";
+  try {
+    const sessions = await loadSessions(projectId);
+    const session = sessions.find((each) => each.clips.some((each) => each.id === clipId));
+    if (!session) return;
+    const place = session.clips.findIndex((each) => each.id === clipId);
+    const note = $("[data-picture-session]");
+    const link = (text, label, clipIndex) => {
+      const target = session.clips[clipIndex];
+      if (!target) return null;
+      return Object.assign(document.createElement("a"), { href: editorUrl(projectId, target.id), textContent: text, title: `${label}: ${target.name}`, ariaLabel: `${label}: ${target.name}` });
+    };
+    note.replaceChildren(`In session “${session.name}”${session.clips.length > 1 ? ` · picture ${place + 1} of ${session.clips.length}` : ""}`,
+      ...[link("‹ Previous", "Previous picture", place - 1), link("Next ›", "Next picture", place + 1)].filter(Boolean));
+    note.hidden = false;
+  } catch {
+    // The note only says where the picture is; the picture itself is open.
+  }
+}
 
 // No clip chosen: the Annotate tab lists the project's sessions.
 async function startLibrary() {

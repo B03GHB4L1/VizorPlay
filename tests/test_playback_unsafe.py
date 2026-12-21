@@ -56,12 +56,39 @@ class UnsafeVideoTests(unittest.TestCase):
         with patch.object(playback, "probe", return_value=DIRECT):
             self.assertEqual(self.manager().plan(self.video)[1], "direct")
 
+    def test_windows_and_linux_never_blacklist_videos_and_clear_stale_list(self):
+        for plat in ("win32", "linux"):
+            with self.subTest(platform=plat):
+                self.cache.mkdir(parents=True, exist_ok=True)
+                stale = self.cache / "unsafe_videos.json"
+                stale.write_text('{"match.mp4": [100, 1]}', encoding="utf-8")
+                manager = playback.Playback(self.cache, lambda: "ffmpeg", plat)
+                manager.set_support({"h264": True, "aac": True, "hls": True})
+                self.assertFalse(stale.exists())
+                with patch.object(playback, "probe", return_value=DIRECT):
+                    self.assertEqual(manager.plan(self.video)[1], "direct")
+                    manager.mark_unsafe(self.video)
+                    self.assertFalse(manager.escalate(self.video))
+                    self.assertFalse(manager.is_unsafe(self.video))
+                    self.assertFalse(stale.exists())
+                    self.assertEqual(manager.plan(self.video)[1], "direct")
+
+    def test_windows_and_linux_reload_allow_recovery_with_cooldown(self):
+        for plat in ("win32", "linux"):
+            with self.subTest(platform=plat):
+                mgr = playback.Playback(self.cache, lambda: "ffmpeg", plat)
+                self.assertTrue(mgr.should_reload(self.video, cooldown=30.0))
+                self.assertFalse(mgr.should_reload(self.video, cooldown=30.0))
+                self.assertTrue(mgr.should_reload(self.video, cooldown=0.0))
+        self.assertFalse(self.manager().should_reload(self.video, cooldown=30.0))
+
     def test_the_page_watches_both_players_and_converts_through_the_engine(self):
         ui = Path(__file__).resolve().parents[1] / "ui"
         for name in ("app.js", "code.js", "filters.js", "annotate.js"):
             text = (ui / name).read_text(encoding="utf-8")
             self.assertIn('from "./playback-guard.js"', text, name)
             self.assertIn("/api/files/convert", text, name)
+            self.assertIn('action !== "reload"', text, name)
             self.assertIn("showProgress(", text, name)
         self.assertIn(".play-status", (ui / "compact.css").read_text(encoding="utf-8"))
         server = (Path(__file__).resolve().parents[1] / "packaging" / "clipmaker_api_server.py").read_text(encoding="utf-8")

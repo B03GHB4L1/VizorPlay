@@ -177,8 +177,9 @@ class AutomationContracts(unittest.TestCase):
         self.assertIn("if OS.mac?", formula)
         lib = (ROOT / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
         self.assertIn('option_env!("VIZORPLAY_ENGINE_LAUNCHER")', lib)
-        self.assertIn('command.args(["--no-browser", "--port", &port.to_string()]);', lib)
-        self.assertIn('command.arg("--data-dir").arg(data_dir);', lib)
+        self.assertIn('"--no-browser"', lib)
+        self.assertIn('"--port"', lib)
+        self.assertIn('"--data-dir"', lib)
         # The launcher accepts exactly what the app passes it.
         bootstrap_source = (ROOT / "packaging/clipmaker_bootstrap.py").read_text(encoding="utf-8")
         for flag in ("--port", "--data-dir", "--no-browser"):
@@ -451,6 +452,8 @@ class AutomationContracts(unittest.TestCase):
         dependencies = config["bundle"]["linux"]["deb"]["depends"]
         self.assertIn("gstreamer1.0-plugins-good", dependencies)
         self.assertIn("gstreamer1.0-libav", dependencies)
+        # The Linux FFmpeg bundled by imageio-ffmpeg has no drawtext; captions and title cards use the system one.
+        self.assertIn("ffmpeg", dependencies)
 
     def test_full_workflow_is_read_only_and_covers_all_os(self):
         # PyYAML is a CI-only dependency; source guards still run locally without it.

@@ -241,7 +241,23 @@ def exercise_clip_editor(page, evidence):
     # wait for the same completion state a user sees after saving.
     expect(page.locator('[data-summary-note]')).to_have_text("1 clip ready to review.", timeout=30000)
     expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
-    page.reload()
+    stage("a read whose connection drops once is retried, so Filter still finds its engine")
+    dropped = []
+
+    def drop_first(route):
+        if not dropped and route.request.method == "GET":
+            dropped.append(route.request.url)
+            route.abort("connectionfailed")
+        else:
+            route.continue_()
+
+    page.route("**/api/snapshots", drop_first)
+    # Without the retry the page stops at the dropped read and never asks for the matches.
+    with page.expect_response(lambda response: response.url.endswith("/api/matches"), timeout=30000):
+        page.reload()
+    page.unroute("**/api/snapshots", drop_first)
+    assert dropped, "the dropped connection was not exercised"
+    expect(page.locator("[data-engine-state]")).to_have_text("Engine ready", timeout=30000)
     page.locator('[data-preview-count]').filter(has_text="1").wait_for()
     assert page.locator('input[name="action"][value="Goal"]').is_checked()
     expect(page.locator('[data-summary-note]')).to_have_text("1 clip ready to review.")
@@ -362,6 +378,193 @@ def exercise_clip_editor(page, evidence):
     expect(page.locator(".saved-popup.is-visible")).to_have_count(0)
     page.unroute("**/api/files/reopen")
     page.locator('.export-bar label').filter(has_text=re.compile(r"^One reel$")).click()
+    page.get_by_role("button", name="Select none").click()
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    exercise_split_and_fullscreen(page, evidence)
+
+
+def exercise_split_and_fullscreen(page, evidence):
+    """Split a clip at the playhead, click a lengthened clip, and watch full screen."""
+    stage("split the clip at the playhead (S), then undo the split")
+    page.reload()
+    page.locator('[data-preview-count]').filter(has_text="1").wait_for()
+    page.wait_for_function("document.querySelector('[data-editor-video]').readyState >= 1", timeout=30000)
+    page.evaluate("""() => new Promise((done) => { const v = document.querySelector('[data-editor-video]');
+        v.addEventListener('seeked', done, { once: true }); v.currentTime = 2.2; })""")
+    page.get_by_role("button", name="Play clip").focus()
+    page.keyboard.press("s")
+    expect(page.locator('.clip-block')).to_have_count(2)
+    expect(page.locator('.clip-block').nth(1)).to_have_class(re.compile("is-focused"))
+    expect(page.get_by_role("textbox", name="Clip start (video time)")).to_have_value("0:02.2")
+    expect(page.locator('.clip-block .clip-label')).to_have_text(["One - Goal @ 0:02 (P1)"] * 2)
+
+    stage("a lengthened clip plays itself when clicked, not clip 1")
+    # The bug (2026-12-14): a trim swapped in a new clip object, and a click then looked for the old one and fell back to clip 1.
+    page.get_by_role("button", name="End 1 second later").click()
+    expect(page.locator('[data-clip-duration]')).to_have_text("2.3s")
+    page.locator('.clip-block .clip-body').nth(0).click()
+    expect(page.get_by_role("textbox", name="Clip start (video time)")).to_have_value("0:01.0")
+    page.locator('.clip-block .clip-body').nth(1).click()
+    expect(page.locator('.clip-block').nth(1)).to_have_class(re.compile("is-focused"))
+    expect(page.get_by_role("textbox", name="Clip start (video time)")).to_have_value("0:02.2")
+    page.wait_for_function("Math.abs(document.querySelector('[data-editor-video]').currentTime - 2.2) < 0.15")
+    page.get_by_role("button", name="Undo split").click()
+    expect(page.locator('.clip-block')).to_have_count(1)
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).to_have_value("0:03.5")
+
+    stage("duplicate a clip (D), add found clips to an edited timeline, start a new one, and undo each")
+    page.get_by_role("button", name="Play clip").focus()
+    page.keyboard.press("d")
+    expect(page.locator('.clip-block')).to_have_count(2)
+    expect(page.locator('.clip-block').nth(1)).to_have_class(re.compile("is-focused"))
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).to_have_value("0:03.5")  # the copy keeps the trim
+    page.get_by_role("button", name="Undo duplicate").click()
+    expect(page.locator('.clip-block')).to_have_count(1)
+    add = page.get_by_role("button", name="Add to timeline")
+    expect(add).to_be_visible()
+    add.click()
+    # The same filters find the same goal: it is added again, after the trimmed one, which keeps its trim.
+    expect(page.locator('.clip-block')).to_have_count(2)
+    expect(page.locator('[data-summary-note]')).to_have_text("Added 1 clip (1 already on the timeline). 2 clips on the timeline.")
+    expect(page.locator('.clip-block').nth(1)).to_have_class(re.compile("is-focused"))
+    page.locator('.clip-block .clip-body').nth(0).click()
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).to_have_value("0:03.5")
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    page.reload()  # an added clip is saved with the timeline
+    expect(page.locator('.clip-block')).to_have_count(2)
+    page.get_by_role("button", name="Add to timeline").click()
+    expect(page.locator('.clip-block')).to_have_count(3)
+    page.get_by_role("button", name="Undo add").click()
+    expect(page.locator('.clip-block')).to_have_count(2)
+    page.get_by_role("button", name="Find clips").click()  # a new timeline in place of the edited one
+    expect(page.get_by_role("button", name="Undo new timeline")).to_be_visible()
+    expect(page.locator('.clip-block')).to_have_count(1)
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).not_to_have_value("0:03.5")
+    page.get_by_role("button", name="Undo new timeline").click()
+    expect(page.locator('.clip-block')).to_have_count(2)
+    page.locator('.clip-block .clip-body').nth(1).click()
+    page.get_by_role("button", name="Remove clip").click()
+    expect(page.locator('.clip-block')).to_have_count(1)
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).to_have_value("0:03.5")
+
+    stage("watch the clip full screen, then leave with Esc")
+    page.get_by_role("button", name="Watch full screen").click()
+    viewer = page.locator(".viewer")
+    expect(viewer).to_have_class(re.compile("is-player-fullscreen"))
+    box, size = viewer.bounding_box(), page.viewport_size
+    assert box["x"] <= 1 and box["y"] <= 1 and box["width"] >= size["width"] - 2 and box["height"] >= size["height"] - 2, box
+    expect(viewer.locator(".transport")).to_be_visible()
+    expect(viewer.get_by_role("button", name="Leave full screen")).to_be_visible()
+    page.screenshot(path=str(evidence / "filter-fullscreen.png"))
+    page.keyboard.press("Escape")
+    expect(viewer).not_to_have_class(re.compile("is-player-fullscreen"))
+    page.keyboard.press("f")  # the shortcut toggles it too
+    expect(viewer).to_have_class(re.compile("is-player-fullscreen"))
+    page.keyboard.press("f")
+    expect(viewer).not_to_have_class(re.compile("is-player-fullscreen"))
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    exercise_timeline_tools(page, evidence)
+
+
+def exercise_timeline_tools(page, evidence):
+    """Name, slow down, move, save, reopen and export clips with a title card; leave one plain clip as found."""
+    stage("name a clip, show the name on the video and slow it down")
+    blocks = page.locator('.clip-block')
+    page.get_by_role("button", name="Play clip").focus()
+    page.keyboard.press("d")
+    expect(blocks).to_have_count(2)
+    page.get_by_role("button", name="Name & effects").click()
+    page.locator('[data-clip-title]').fill("Winning goal")
+    page.get_by_role("checkbox", name="Show the name on the video in the export").check()
+    page.locator('.clip-options label').filter(has_text="0.5×").click()
+    expect(page.locator('[data-viewer-caption]')).to_have_text("Winning goal")
+    expect(blocks.nth(1).locator('.clip-label')).to_have_text("Winning goal")
+    expect(blocks.nth(1).locator('.clip-length')).to_contain_text("0.5×")
+    assert page.locator('[data-editor-video]').evaluate("v => v.playbackRate") == 0.5
+    page.locator('[data-clip-options-close]').click()
+
+    stage("move a clip with Alt+Left and undo the move")
+    blocks.nth(1).locator('.clip-body').focus()
+    page.keyboard.press("Alt+ArrowLeft")
+    expect(blocks.nth(0).locator('.clip-label')).to_have_text("Winning goal")
+    page.get_by_role("button", name="Undo move").click()
+    expect(blocks.nth(1).locator('.clip-label')).to_have_text("Winning goal")
+
+    stage("save the timeline by name, change it, and open the saved one again after a reload")
+    page.locator('.timeline-tools [data-timelines-open]').click()
+    page.locator('[data-timeline-name]').fill("Two clips")
+    page.locator('[data-timeline-save]').click()
+    expect(page.locator('[data-timelines-status]')).to_have_text("Saved Two clips: 2 clips.")
+    page.locator('[data-timelines-dialog] [data-dialog-cancel]').click()
+    blocks.nth(1).locator('.clip-body').click()
+    page.get_by_role("button", name="Remove clip").click()
+    expect(blocks).to_have_count(1)
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    page.reload()
+    expect(blocks).to_have_count(1)
+    page.locator('.timeline-tools [data-timelines-open]').click()
+    saved = page.locator('.saved-timelines li').filter(has_text="Two clips")
+    expect(saved).to_contain_text("2 clips")
+    saved.get_by_role("button", name="Open").click()
+    expect(blocks).to_have_count(2)
+    expect(blocks.nth(1).locator('.clip-length')).to_contain_text("0.5×")
+
+    stage("save the timeline as a clip list and open it back")
+    page.locator('.timeline-tools [data-timelines-open]').click()
+    page.locator('[data-csv-save]').click()
+    expect(page.locator('[data-timelines-status]')).to_contain_text(".csv")
+    clip_list = Path(os.environ["VIZORPLAY_EXPORT_DIR"]) / page.locator('[data-timelines-status]').text_content().removeprefix("Saved ").removesuffix(".")
+    text = clip_list.read_text(encoding="utf-8-sig")
+    assert text.startswith("number,selected,") and "Winning goal" in text, text[:200]
+    with page.expect_file_chooser() as chooser:
+        page.locator('[data-csv-load="add"]').click()
+    chooser.value.set_files(str(clip_list))
+    expect(blocks).to_have_count(4)
+    page.get_by_role("button", name="Undo add").click()
+    expect(blocks).to_have_count(2)
+    page.locator(".saved-popup.is-visible").get_by_role("button", name="Close").click()
+
+    stage("add a clip at the playhead from New clip from a moment, then undo it")
+    page.get_by_role("button", name="Arrange").click()
+    page.locator('#arrange-menu [data-new-clip-open]').click()
+    page.locator('[data-new-clip-playhead]').click()
+    expect(blocks).to_have_count(3)
+    expect(blocks.nth(2).locator('.clip-label')).to_contain_text("in the video")  # added clips go at the end by default
+    page.get_by_role("button", name="Undo new clip").click()
+    expect(blocks).to_have_count(2)
+
+    stage("export a reel with an opening card, a fade and the slowed, named clip")
+    page.locator('#export-settings').evaluate("details => { details.open = true; }")
+    page.locator('[data-intro-title]').fill("Smoke reel")
+    page.locator('[data-intro-title]').press("Tab")
+    page.locator('[data-fade-seconds]').select_option("0.5")
+    page.locator('#export-settings').evaluate("details => { details.open = false; }")
+    page.get_by_role("button", name="Select all").click()
+    with page.expect_response(lambda response: urlparse(response.url).path == "/api/jobs"
+                              and response.request.method == "POST") as started:
+        page.get_by_role("button", name=re.compile(r"^Export reel")).click()
+    options = started.value.request.post_data_json["options"]
+    assert options["intro_card"]["title"] == "Smoke reel" and options["fade_seconds"] == 0.5, options
+    assert [window.get("speed") for window in options["clip_windows"]] == [None, 0.5], options["clip_windows"]
+    assert options["clip_windows"][1]["caption"] == "Winning goal", options["clip_windows"]
+    page.locator('[data-job-state]').filter(has_text="Export complete").wait_for(timeout=120000)
+    with page.expect_download() as download:
+        page.locator('[data-export-files] a').first.click()
+    exported = evidence / "export-effects.mp4"
+    download.value.save_as(str(exported))
+    decode(exported)
+    # A 3 s card, the 2.5 s clip, and the same clip at half speed (5 s).
+    assert abs(duration_of(exported) - 10.5) < 0.4, duration_of(exported)
+
+    stage("put the timeline back: one plain clip, no card, no fade, nothing ticked")
+    blocks.nth(1).locator('.clip-body').click()
+    page.get_by_role("button", name="Remove clip").click()
+    expect(blocks).to_have_count(1)
+    page.locator('#export-settings').evaluate("details => { details.open = true; }")
+    page.locator('[data-intro-title]').fill("")
+    page.locator('[data-intro-title]').press("Tab")
+    page.locator('[data-fade-seconds]').select_option("0")
+    page.locator('#export-settings').evaluate("details => { details.open = false; }")
     page.get_by_role("button", name="Select none").click()
     expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
 
@@ -562,6 +765,18 @@ def exercise_native_workspace(page, base, project_id, evidence, errors):
                 panel: document.querySelector('.native-detail').getBoundingClientRect().width}; }""")
     assert player["bars"] <= 2, player
     assert player["width"] >= player["panel"] * 0.6 or player["width"] >= 640, player
+    # Full screen: the clip fills the screen with its buttons under it, and Esc puts it back.
+    watch = page.locator(".native-watch")
+    watch.get_by_role("button", name="Watch full screen").click()
+    expect(watch).to_have_class(re.compile("is-player-fullscreen"))
+    full = page.evaluate("""() => { const v = document.querySelector('.native-watch video').getBoundingClientRect();
+        const leave = [...document.querySelectorAll('.native-watch button')].find((b) => b.textContent === 'Leave full screen');
+        const b = leave.getBoundingClientRect();
+        return {video: v.height / innerHeight, leave: document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === leave
+          || leave.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2))}; }""")
+    assert full["video"] > 0.75 and full["leave"], full  # the button is on top, not under the video
+    page.keyboard.press("Escape")
+    expect(watch).not_to_have_class(re.compile("is-player-fullscreen"))
     page.get_by_role("button", name="Save clip", exact=True).click()
     popup = page.locator(".saved-popup.is-visible")
     expect(popup).to_contain_text("Clip saved", timeout=30000)

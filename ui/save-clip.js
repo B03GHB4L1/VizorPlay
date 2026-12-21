@@ -4,6 +4,8 @@
 // browser. A small pop-up then says where it went and offers to open the folder.
 
 import { FULLSCREEN_ICON, openChartFullscreen } from "./chart-fullscreen.js";
+import { frameButton } from "./picture-to-annotate.js";
+import { fullscreenButton } from "./fullscreen-player.js";
 
 const post = async (path, body) => {
   const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
@@ -318,7 +320,8 @@ export const annotateClip = async (url, name, button, projectId = activeProjectI
 const activeProjectId = () => new URLSearchParams(window.location.search).get("project")
   || sessionStorage.getItem("clipmaker.active-match") || "";
 
-/** "Save clip" and "Annotate" buttons for a watched clip ({url, name}). */
+/** "Save clip", "Annotate", "Frame to Annotate" and "Watch full screen" buttons for a watched clip ({url, name}); the frame
+ * and the full-screen view use the video in the same player block (.native-watch). */
 export const saveClipButton = (file, what = "Clip", className = "native-button") => {
   const button = document.createElement("button");
   button.type = "button";
@@ -334,6 +337,15 @@ export const saveClipButton = (file, what = "Clip", className = "native-button")
   // Lays out as two siblings in whatever row holds it.
   const pair = document.createElement("span");
   pair.style.display = "contents";
-  pair.append(button, annotate);
+  const frame = frameButton(() => pair.closest(".native-watch")?.querySelector("video"), {
+    name: () => String(file.name || what).replace(/\.(mp4|m4v|mov|mkv|webm)$/i, ""),
+    className: `${className} native-secondary`,
+    onStatus: (text, failed) => { if (failed) show({ title: "Could not send the frame", file: text, error: true }); },
+  });
+  // The clip with this row of buttons under it, so "Leave full screen" stays in reach; the rest of the block is hidden.
+  const full = fullscreenButton(() => pair.closest(".native-watch"), {
+    fill: "video", keep: [".native-actions"], className: `${className} native-secondary`,
+  });
+  pair.append(button, annotate, frame, full);
   return pair;
 };

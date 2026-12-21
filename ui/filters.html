@@ -3,18 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script src="theme.js?v=8"></script>
+    <script src="theme.js?v=9"></script>
     <link rel="icon" href="assets/brand/vizorplay-mark.svg" type="image/svg+xml" />
     <meta name="theme-color" content="#f4f4f0" />
     <title>VizorPlay - Filter and Edit</title>
-    <link rel="stylesheet" href="styles.css?v=12" />
+    <link rel="stylesheet" href="styles.css?v=14" />
     <link rel="stylesheet" href="filters.css?v=4" />
     <link rel="stylesheet" href="compact.css?v=15" />
-    <link rel="stylesheet" href="design.css?v=6" />
-    <link rel="stylesheet" href="editor.css?v=14" />
-    <link rel="stylesheet" href="theme-dark.css?v=1" /><link rel="stylesheet" href="theme.css?v=1" />
+    <link rel="stylesheet" href="design.css?v=10" />
+    <link rel="stylesheet" href="editor.css?v=24" />
+    <link rel="stylesheet" href="theme-dark.css?v=3" /><link rel="stylesheet" href="theme.css?v=2" />
     <link rel="preload" href="assets/fonts/GeistMono-Variable.ttf" as="font" type="font/ttf" crossorigin />
-    <script type="module" src="filters.js?v=25"></script>
+    <script type="module" src="filters.js?v=34"></script>
     <script type="module" src="update.js?v=1"></script>
     <script type="module" src="audio-warm.js?v=2"></script>
   </head>
@@ -261,27 +261,113 @@
           </div>
 
           <div class="rail-foot">
-            <button type="submit" class="primary-button filter-preview-button">Find clips</button>
+            <div class="rail-actions">
+              <button type="submit" class="primary-button filter-preview-button">Find clips</button>
+              <button type="button" class="filter-add-button" data-add-clips hidden
+                title="Add the clips these filters find after the ones on the timeline, keeping your edits. Clips already there are added again.">Add to timeline</button>
+            </div>
             <p class="summary-note" data-summary-note>Find clips to build the timeline.</p>
           </div>
         </form>
 
         <section class="editor" aria-labelledby="editor-title">
+          <dialog class="editor-dialog" data-new-clip-dialog aria-labelledby="new-clip-title">
+            <form method="dialog" data-new-clip-form>
+              <h2 id="new-clip-title">New clip from a moment</h2>
+              <p class="dialog-note">Any moment of the match, found or not: give its time on the match clock.</p>
+              <label data-new-clip-match-field hidden><span>Match</span><select data-new-clip-match></select></label>
+              <div class="dialog-grid">
+                <label><span>Period</span><select data-new-clip-period>
+                  <option value="1">First half</option>
+                  <option value="2">Second half</option>
+                  <option value="3">Extra time, first half</option>
+                  <option value="4">Extra time, second half</option>
+                  <option value="5">Penalty shoot-out</option>
+                </select></label>
+                <label><span>Match time</span><input type="text" inputmode="numeric" placeholder="67:30" required data-new-clip-time aria-describedby="new-clip-time-hint" /></label>
+                <label><span>Seconds before</span><input type="number" min="0" max="60" step="1" value="5" data-new-clip-before /></label>
+                <label><span>Seconds after</span><input type="number" min="0" max="120" step="1" value="8" data-new-clip-after /></label>
+              </div>
+              <p class="dialog-hint" id="new-clip-time-hint">Minutes and seconds, as the match clock shows them: 67:30, or 92:15 in added time.</p>
+              <label><span>Name (optional)</span><input type="text" maxlength="160" data-new-clip-name /></label>
+              <p class="dialog-error" role="alert" data-new-clip-error></p>
+              <div class="dialog-actions">
+                <button type="button" class="text-button" data-new-clip-playhead title="A clip around the playhead of the clip in the player">Use the playhead instead</button>
+                <button type="button" data-dialog-cancel>Cancel</button>
+                <button type="submit" class="primary-button" data-new-clip-add>Add clip</button>
+              </div>
+            </form>
+          </dialog>
+          <dialog class="editor-dialog" data-adjust-dialog aria-labelledby="adjust-title">
+            <form method="dialog" data-adjust-form>
+              <h2 id="adjust-title">Change <span data-adjust-scope>ticked clips</span></h2>
+              <div class="dialog-grid">
+                <label><span>Start earlier by (s)</span><input type="number" min="-60" max="60" step="0.5" value="2" data-adjust-before /></label>
+                <label><span>End later by (s)</span><input type="number" min="-60" max="60" step="0.5" value="1" data-adjust-after /></label>
+              </div>
+              <p class="dialog-hint">A minus number shortens instead. Clips stay at least 1 second long and inside the footage.</p>
+              <div class="dialog-actions">
+                <button type="button" data-dialog-cancel>Cancel</button>
+                <button type="submit" class="primary-button">Change clips</button>
+              </div>
+            </form>
+          </dialog>
+          <dialog class="editor-dialog" data-gif-dialog aria-labelledby="gif-dialog-title">
+            <form method="dialog">
+              <h2 id="gif-dialog-title">Make <span data-gif-dialog-what>this GIF</span>?</h2>
+              <p class="dialog-hint" data-gif-dialog-estimate></p>
+              <ul class="gif-warnings" data-gif-dialog-warnings></ul>
+              <div class="dialog-actions">
+                <button type="button" data-dialog-cancel>Cancel</button>
+                <button type="submit" value="make" class="primary-button">Make anyway</button>
+              </div>
+            </form>
+          </dialog>
+          <dialog class="editor-dialog timelines-dialog" data-timelines-dialog aria-labelledby="timelines-title">
+            <div class="dialog-body">
+              <h2 id="timelines-title">Saved timelines</h2>
+              <p class="dialog-note">Keep several timelines in this project, such as one reel per player, and switch between them.</p>
+              <form class="timeline-save" data-timeline-save-form>
+                <label><span>Save this timeline as</span><input type="text" maxlength="80" required placeholder="Set pieces reel" data-timeline-name /></label>
+                <button type="submit" data-timeline-save>Save</button>
+              </form>
+              <ul class="saved-timelines" data-saved-timelines></ul>
+              <p class="dialog-note" data-saved-empty>No saved timelines yet.</p>
+              <h2>Clip lists (CSV)</h2>
+              <p class="dialog-note">A clip list holds the clips, their order, names and effects, to share or reuse in another project. It opens in a spreadsheet.</p>
+              <div class="dialog-actions start">
+                <button type="button" data-csv-save>Save clip list</button>
+                <button type="button" data-csv-load="replace">Open a clip list…</button>
+                <button type="button" data-csv-load="add">Add a clip list…</button>
+                <input type="file" accept=".csv,text/csv" hidden data-csv-file />
+              </div>
+              <p class="dialog-status" role="status" data-timelines-status></p>
+              <div class="dialog-actions">
+                <button type="button" data-dialog-cancel>Close</button>
+              </div>
+            </div>
+          </dialog>
           <div class="editor-empty" data-editor-empty>
             <h2>No clips yet</h2>
             <p>Choose what to look for, then press Find clips. Every matching moment lands on a timeline here, where you can watch it, trim it and pick what to export.</p>
+            <div class="editor-empty-actions">
+              <button type="button" data-new-clip-open>New clip from a moment</button>
+              <button type="button" data-timelines-open>Saved timelines and clip lists</button>
+            </div>
           </div>
 
           <div class="editor-body" data-preview-results hidden>
             <header class="editor-head">
               <h2 id="editor-title"><span data-preview-count>0</span> <span data-preview-noun>clips</span> <span class="editor-total" data-total-duration></span></h2>
-              <button type="button" class="text-button" data-undo-remove hidden>Undo remove</button>
+              <button type="button" class="text-button" data-undo-remove aria-label="Undo remove" hidden>Undo</button>
               <button type="button" class="text-button" data-clear-preview>Clear timeline</button>
             </header>
 
             <div class="viewer">
               <div class="viewer-frame">
                 <video data-editor-video playsinline preload="metadata" aria-label="Clip preview"></video>
+                <div class="viewer-caption" data-viewer-caption hidden></div>
+                <div class="viewer-badge" data-viewer-badge hidden></div>
                 <div class="viewer-message" data-viewer-message hidden></div>
               </div>
               <div class="transport">
@@ -313,17 +399,19 @@
                   </fieldset>
                   <p class="trim-length"><span>Length</span><strong data-clip-duration>0.0s</strong></p>
                   <div class="trim-actions">
-                    <button type="button" class="text-button" data-reset-clip>Reset timing</button>
-                    <button type="button" class="text-button danger" data-remove-clip>Remove clip</button>
+                    <button type="button" class="text-button clip-options-toggle" data-clip-options-open aria-expanded="false" aria-controls="clip-options" title="Rename the clip, show its name on the video, slow it down or freeze a frame">Name &amp; effects</button>
+                    <button type="button" class="text-button" data-split-clip title="Cut this clip in two at the playhead (S)" aria-label="Split at playhead">Split</button><button type="button" class="text-button" data-duplicate-clip title="Put a copy of this clip right after it, to show it twice or cut it another way (D)" aria-label="Duplicate clip">Duplicate</button>
+                    <button type="button" class="text-button" data-reset-clip aria-label="Reset timing" title="Put the clip back to the times it was found with">Reset</button>
+                    <button type="button" class="text-button danger" data-remove-clip aria-label="Remove clip" title="Take this clip off the timeline">Remove</button>
                   </div>
                 </div>
                 <div class="editor-keys">
-                  <p>Drag a clip's edges on the bar or timeline to trim it. Tick clips to build a set.</p>
+                  <p title="Drag a clip's edges on the bar or timeline to trim it, or its middle to move it. Alt+Left and Alt+Right move it too. Tick clips to build a set.">Drag edges to trim, the middle to move.</p>
                   <dl>
-                    <div><dt><kbd>Space</kbd></dt><dd>Play or pause</dd></div>
+                    <div><dt><kbd>Space</kbd> <kbd>F</kbd></dt><dd>Play / full screen</dd></div>
                     <div><dt><kbd>I</kbd> <kbd>O</kbd></dt><dd>Set start / end</dd></div>
-                    <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Seek 1 second</dd></div>
-                    <div><dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Previous / next clip</dd></div>
+                    <div><dt><kbd>S</kbd> <kbd>D</kbd></dt><dd>Split / duplicate</dd></div>
+                    <div><dt><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Seek 1s / change clip</dd></div>
                   </dl>
                 </div>
                 <div class="render-fallback" data-render-fallback hidden>
@@ -332,6 +420,31 @@
                   <span role="status" data-render-status></span>
                 </div>
               </div>
+              <section class="clip-options" id="clip-options" data-clip-options hidden aria-labelledby="clip-options-title">
+                <header class="clip-options-head">
+                  <h3 id="clip-options-title"><span data-options-number>Clip 1</span>: name and effects</h3>
+                  <button type="button" class="text-button" data-clip-options-close>Done</button>
+                </header>
+                <label class="clip-options-name"><span>Name</span><input type="text" maxlength="160" data-clip-title placeholder="The name it was found with" /></label>
+                <label class="clip-options-check"><input type="checkbox" data-clip-show-title /><span>Show the name on the video in the export</span></label>
+                <fieldset class="clip-options-speed">
+                  <legend>Speed</legend>
+                  <div class="segmented-control compact">
+                    <label><input type="radio" name="clip-speed" value="1" data-clip-speed checked /><span>Normal</span></label>
+                    <label><input type="radio" name="clip-speed" value="0.75" data-clip-speed /><span>0.75×</span></label>
+                    <label><input type="radio" name="clip-speed" value="0.5" data-clip-speed /><span>0.5×</span></label>
+                    <label><input type="radio" name="clip-speed" value="0.25" data-clip-speed /><span>0.25×</span></label>
+                  </div>
+                </fieldset>
+                <fieldset class="clip-options-freeze">
+                  <legend>Freeze frame</legend>
+                  <button type="button" data-freeze-set title="Hold the picture at the playhead, then play on">Freeze at playhead</button>
+                  <label><span>Hold</span><input type="number" min="0.5" max="10" step="0.5" value="2" data-freeze-hold aria-label="Seconds to hold the frame" /><span>s</span></label>
+                  <button type="button" class="text-button" data-freeze-clear hidden>Remove</button>
+                  <output data-freeze-at></output>
+                </fieldset>
+                <p class="clip-options-note">The player plays slow motion and freezes as the export will. Fades and title cards are set under Export.</p>
+              </section>
             </aside>
 
             <div class="trim-strip" aria-label="Trim the selected clip">
@@ -349,6 +462,25 @@
               <div class="timeline-head">
                 <h3>Timeline</h3>
                 <label class="zoom"><span>Zoom</span><input type="range" min="3" max="30" step="1" value="8" data-zoom aria-label="Timeline zoom" /></label>
+                <div class="timeline-tools">
+                  <button type="button" class="text-button tools-toggle" data-arrange-toggle aria-expanded="false" aria-controls="arrange-menu">Arrange</button>
+                  <button type="button" class="text-button" data-timelines-open>Timelines</button>
+                  <div class="tools-menu" id="arrange-menu" data-arrange-menu hidden>
+                    <button type="button" data-new-clip-open>New clip from a moment…</button>
+                    <p class="tools-label">Move the clip in the player: drag it, or <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd></p>
+                    <p class="tools-label">Sort by</p>
+                    <div class="tools-row">
+                      <button type="button" data-sort="match">Match time</button>
+                      <button type="button" data-sort="player">Player</button>
+                      <button type="button" data-sort="action">Action</button>
+                    </div>
+                    <button type="button" data-remove-repeats title="Take off clips that repeat an earlier one: the same cut, or the same moment added again">Remove repeats</button>
+                    <button type="button" data-adjust-open>Change ticked clips…</button>
+                    <p class="tools-label">Added clips go</p>
+                    <label><input type="radio" name="add-position" value="end" data-add-position checked /><span>At the end</span></label>
+                    <label><input type="radio" name="add-position" value="after" data-add-position /><span>After the clip in the player</span></label>
+                  </div>
+                </div>
                 <span class="timeline-select">
                   <output data-selection-count>0 selected</output>
                   <button type="button" class="text-button" data-select-all-clips>Select all</button>
@@ -378,7 +510,7 @@
               <button type="button" class="primary-button export-button" data-export-button disabled>Export reel</button>
 
               <details class="export-settings" id="export-settings">
-                <summary>File name, folder and quality</summary>
+                <summary>File name, folder, quality and title cards</summary>
                 <div class="export-settings-body">
                   <div class="folder-control">
                     <label><span>Output folder</span><input type="text" placeholder="Videos/VizorPlay" data-output-dir /></label>
@@ -390,6 +522,7 @@
                       <option value=".mp4">MP4 (.mp4)</option>
                       <option value=".mov">MOV (.mov)</option>
                       <option value=".mkv">MKV (.mkv)</option>
+                      <option value=".gif">GIF (.gif, no sound)</option>
                     </select></label>
                     <label><span>Quality</span><select data-quality>
                       <option value="balanced">Balanced (recommended)</option>
@@ -419,8 +552,53 @@
                       <option>256k</option>
                     </select></label>
                   </div>
+                  <fieldset class="reel-cards gif-options" data-gif-options hidden>
+                    <legend>GIF <span>(no sound)</span></legend>
+                    <div class="control-grid four-up export-grid">
+                      <label><span>GIF quality</span><select data-gif-quality>
+                        <option value="small">Small: 360 px, 10 fps, 64 colours</option>
+                        <option value="standard" selected>Standard: 480 px, 12 fps, 128 colours</option>
+                        <option value="high">High: 720 px, 15 fps, 256 colours</option>
+                        <option value="custom">Custom</option>
+                      </select></label>
+                      <label><span>Playback</span><select data-gif-loop>
+                        <option value="loop" selected>Loop forever</option>
+                        <option value="once">Play once</option>
+                      </select></label>
+                      <label data-gif-custom hidden><span>Width at most (px)</span><input type="number" min="160" max="1280" value="480" required data-gif-width /></label>
+                      <label data-gif-custom hidden><span>Frames a second</span><input type="number" min="5" max="25" value="12" required data-gif-fps /></label>
+                      <label data-gif-custom hidden><span>Colours</span><input type="number" min="16" max="256" value="128" required data-gif-colors /></label>
+                    </div>
+                    <p class="gif-estimate" data-gif-estimate aria-live="polite"></p>
+                    <ul class="gif-warnings" data-gif-warnings></ul>
+                  </fieldset>
+                  <fieldset class="reel-cards">
+                    <legend>Title cards and fades <span>(one reel)</span></legend>
+                    <div class="control-grid four-up export-grid">
+                      <label><span>Opening card</span><input type="text" maxlength="80" placeholder="None" data-intro-title /></label>
+                      <label><span>Opening card, second line</span><input type="text" maxlength="120" data-intro-subtitle /></label>
+                      <label><span>Closing card</span><input type="text" maxlength="80" placeholder="None" data-outro-title /></label>
+                      <label><span>Closing card, second line</span><input type="text" maxlength="120" data-outro-subtitle /></label>
+                      <label><span>Card length</span><select data-card-seconds>
+                        <option value="2">2 seconds</option>
+                        <option value="3" selected>3 seconds</option>
+                        <option value="4">4 seconds</option>
+                        <option value="5">5 seconds</option>
+                        <option value="8">8 seconds</option>
+                      </select></label>
+                      <label><span>Fade between clips</span><select data-fade-seconds>
+                        <option value="0" selected>None</option>
+                        <option value="0.25">Quick (0.25 s)</option>
+                        <option value="0.5">Half a second</option>
+                        <option value="1">One second</option>
+                      </select></label>
+                    </div>
+                    <button type="button" class="text-button" data-cards-from-match>Fill in the teams and score</button>
+                  </fieldset>
                 </div>
               </details>
+
+              <p class="gif-summary" data-gif-summary hidden aria-live="polite"></p>
 
               <section class="export-job" data-plan-output data-job-status="queued" hidden aria-label="Export progress">
                 <div class="export-job-head">

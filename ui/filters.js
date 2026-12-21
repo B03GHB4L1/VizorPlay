@@ -1,11 +1,16 @@
 import { saveProject, flushProject, newProject, rememberProject } from "./projects.js";
-import { annotateClip, revealFolder, saveClip } from "./save-clip.js";
+import { annotateClip, revealFolder, saveClip, showSaved, showSaveError } from "./save-clip.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
 import { createPlayer } from "./player.js?v=4";
+import { frameButton } from "./picture-to-annotate.js";
+import { fullscreenButton } from "./fullscreen-player.js";
 import {
-  duration, exportWindows, formatClock, isTrimmed, normaliseClips, parseClock,
-  restoreSelection, totalDuration, trimClip,
+  MAX_CLIP, MAX_HOLD, MIN_CLIP, MIN_HOLD, adjustClips, appendClips, clipName, clipsToCsv, duplicateClip, duration,
+  exportWindows, formatClock, freezeInside, isTrimmed, moveClip, nextClipId, normaliseClips, parseClipCsv, parseClock,
+  playedDuration, repeatIds, restoreSelection, sortClips, splitClip, totalDuration, trimClip, withEffects,
 } from "./timeline.js";
+import { formatBytes, formatSeconds, gifPlan, gifSettings } from "./gif-estimate.js";
+import { coverButton, coverLayer, saveCover } from "./cover-boxes.js";
 
 const form = document.querySelector("[data-filter-form]");
 const toast = document.querySelector("[data-toast]");
@@ -27,6 +32,38 @@ const video = document.querySelector("[data-editor-video]");
 // On Windows and macOS the app's own player (libmpv) plays the clips; elsewhere the web view's.
 await createPlayer(video);
 const nativePlayback = video.player.native;
+// Frame to Annotate: the frame on show, as a picture to draw on in Annotate (ui/picture-to-annotate.js).
+document.querySelector(".viewer .transport").insertBefore(frameButton(video, {
+  // The clip's first moment ("Saka - Pass @ 34:10 (P1)"), not the whole list of moments it covers.
+  name: () => document.querySelector("[data-trim-label]")?.textContent.split(" + ")[0].trim() || "Filter",
+  className: "frame-to-annotate-transport",
+  projectId: () => activeMatch?.id || "",
+}), document.querySelector(".viewer .transport [data-clip-clock]"));
+// Full screen: the video and its transport over the whole screen; the shortcuts keep working (F toggles).
+const fullscreenToggle = fullscreenButton(document.querySelector(".viewer"), {
+  fill: ".viewer-frame", keep: [".transport"], video, shortcut: "F", compact: true,
+});
+document.querySelector(".viewer .transport").append(fullscreenToggle);
+// Cover boxes of the match the clip on show comes from: blurred or black in every clip cut from it.
+const viewerFrame = document.querySelector(".viewer-frame");
+let coverMatch = "";
+const matchEntry = (id) => (activeMatch?.matches || []).find((match) => match.id === id);
+const cover = coverLayer(viewerFrame, video, {
+  onChange: (boxes) => {
+    const matchId = coverMatch;
+    saveCover(matchId, boxes)
+      .then((saved) => { const entry = matchEntry(matchId); if (entry) entry.cover_boxes = saved; })
+      .catch((error) => showToast(error.message));
+  },
+});
+const showCoverFor = (clip) => {
+  const matchId = clip?.match_id || activeMatch?.match_id || "";
+  if (matchId === coverMatch) return;
+  coverMatch = matchId;
+  if (cover.editing) cover.edit(false);
+  cover.setBoxes(matchEntry(matchId)?.cover_boxes || []);
+};
+document.querySelector(".viewer .transport").insertBefore(coverButton(cover, viewerFrame), fullscreenToggle);
 const track = document.querySelector("[data-clip-list]");
 const snapshotStorageKey = "clipmaker.filter-snapshots.v1";
 const PERIOD_KEYS = { 1: "1H", 2: "2H", 3: "ET1", 4: "ET2", 5: "PEN" };
@@ -53,6 +90,9 @@ let sourceUrls = new Map(); // file path -> media url, so periods in one file sh
 let fallbackMode = false; // the footage cannot play here, so clips are rendered
 let playAllActive = false;
 let draggingEdge = false;
+let savedTimelines = []; // the project's saved timelines ("Rogers reel"), switched in the Timelines dialog
+const ADD_POSITION_KEY = "vizorplay.filter-add-position";
+let addPosition = localStorage.getItem(ADD_POSITION_KEY) === "after" ? "after" : "end";
 
 const field = (name) => document.querySelector(`[data-${name}]`);
 
@@ -75,7 +115,7 @@ const persistSoon = () => {
 
 const setExportBusy = (busy) => {
   document
-    .querySelectorAll(".filter-rail, .trim-panel, .trim-strip, .clip-timeline, .export-bar fieldset, .export-settings")
+    .querySelectorAll(".filter-rail, .trim-panel, .clip-options, .trim-strip, .clip-timeline, .export-bar fieldset, .export-settings")
     .forEach((element) => (element.inert = busy));
   matchSelect.disabled = busy;
 };
@@ -83,13 +123,27 @@ const setExportBusy = (busy) => {
 const apiRequest = async (path, options = {}) => {
   // A video opened before the engine knows what the player decodes could be served in a form it cannot play.
   if (path.startsWith("/api/files/")) await window.vizorCodecsReady;
-  const response = await fetch(path, {
+  const request = () => fetch(path, {
     ...options,
     headers: {
       "Content-Type": "application/json",
       ...(options.headers || {}),
     },
   });
+  // A read whose connection fails before it reaches the engine (a dropped local connection, not an error reply)
+  // is tried again after a moment, so one hiccup does not leave the page without its engine. Writes are not
+  // repeated: they might have arrived.
+  const reading = !options.method || options.method.toUpperCase() === "GET";
+  let response;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      response = await request();
+      break;
+    } catch (error) {
+      if (!reading || attempt >= 2 || error?.name === "AbortError") throw error;
+      await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+    }
+  }
   const payload = await response.json();
   if (!response.ok) {
     throw new Error(payload.error || `Request failed (${response.status})`);
@@ -423,7 +477,22 @@ const encodingSettings = () => ({
 });
 
 const exportScope = () => document.querySelector('input[name="export-scope"]:checked')?.value || "all";
+const exportingGif = () => field("output-format").value === ".gif";
+// The GIF choices as sent to the engine (app/gif_export.py checks them again).
+const gifChoice = () => ({
+  quality: field("gif-quality").value,
+  width: Number(field("gif-width").value),
+  fps: Number(field("gif-fps").value),
+  colors: Number(field("gif-colors").value),
+  loop: field("gif-loop").value !== "once",
+});
 const exportAs = () => document.querySelector('input[name="export-as"]:checked')?.value || "reel";
+
+// A title card of the reel, or null without a title.
+const cardFrom = (which) => {
+  const title = field(`${which}-title`).value.trim();
+  return title ? { title, subtitle: field(`${which}-subtitle`).value.trim() } : null;
+};
 
 const collectOptions = (dryRun) => {
   const options = {
@@ -449,7 +518,12 @@ const collectOptions = (dryRun) => {
     timeline_corrections: structuredClone(corrections),
     output_dir: field("output-dir").value.trim(),
     output_format: field("output-format").value,
+    gif: gifChoice(),
     ...encodingSettings(),
+    intro_card: cardFrom("intro"),
+    outro_card: cardFrom("outro"),
+    card_seconds: Number(field("card-seconds").value) || 3,
+    fade_seconds: Number(field("fade-seconds").value) || 0,
   };
   selectedValues('input[name="qualifier"]').forEach((flag) => {
     options[flag] = true;
@@ -514,11 +588,22 @@ const applyOptions = (options = {}) => {
     "[data-min-gap]": options.min_gap ?? 6,
     "[data-output-name]": options.output_filename || "Highlights.mp4",
     "[data-output-dir]": options.output_dir || "",
-    "[data-output-format]": options.output_format || ".mp4",
+    "[data-output-format]": [".mp4", ".mov", ".mkv", ".gif"].includes(options.output_format) ? options.output_format : ".mp4",
+    "[data-gif-quality]": ["small", "standard", "high", "custom"].includes(options.gif?.quality) ? options.gif.quality : "standard",
+    "[data-gif-loop]": options.gif?.loop === false ? "once" : "loop",
+    "[data-gif-width]": options.gif?.width ?? 480,
+    "[data-gif-fps]": options.gif?.fps ?? 12,
+    "[data-gif-colors]": options.gif?.colors ?? 128,
     "[data-video-crf]": options.video_crf ?? 20,
     "[data-encoder-preset]": options.encoder_preset || "veryfast",
     "[data-video-encoder]": options.video_encoder === "software" ? "software" : "auto",
     "[data-audio-bitrate]": options.audio_bitrate || "128k",
+    "[data-intro-title]": options.intro_card?.title || "",
+    "[data-intro-subtitle]": options.intro_card?.subtitle || "",
+    "[data-outro-title]": options.outro_card?.title || "",
+    "[data-outro-subtitle]": options.outro_card?.subtitle || "",
+    "[data-card-seconds]": ["2", "3", "4", "5", "8"].includes(String(options.card_seconds)) ? String(options.card_seconds) : "3",
+    "[data-fade-seconds]": ["0", "0.25", "0.5", "1"].includes(String(options.fade_seconds)) ? String(options.fade_seconds) : "0",
   };
   Object.entries(values).forEach(([selector, value]) => {
     document.querySelector(selector).value = value;
@@ -529,6 +614,7 @@ const applyOptions = (options = {}) => {
   renderCorrections();
   field("quality").value = "custom";
   updateSummary();
+  refreshExportState();
 };
 
 const presets = {
@@ -644,6 +730,7 @@ const resetPreview = () => {
   lastRemoved = undefined;
   field("preview-results").hidden = true;
   field("editor-empty").hidden = false;
+  showRailActions();
   refreshExportState();
   field("summary-note").textContent = "Find clips to build the timeline.";
 };
@@ -681,23 +768,28 @@ const loadSource = (url) => {
   });
 };
 
-// A file the player was given directly but froze or stalled on: the engine converts it (HLS) from now on.
+// A file that froze or stalled in the player: on Windows the engine reloads the original at the same spot;
+// on Mac/Linux it converts it (HLS) from now on.
 const progress = showProgress(video, video.parentElement);
 // The app's own player opens every file directly, so it has no stalls to convert away.
 if (!nativePlayback) watchStalls(video, async (url) => {
   const at = video.currentTime;
-  progress.say("Converting this video", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
+  progress.say("Refreshing playback", "The video stalled in the player, so VizorPlay is recovering it.");
   try {
-    const { file, changed } = await apiRequest("/api/files/convert", { method: "POST", body: JSON.stringify({ url }) });
-    if (!changed) { // already in the safest form: nothing more to try, so keep waiting for it
+    const { file, changed, action } = await apiRequest("/api/files/convert", { method: "POST", body: JSON.stringify({ url }) });
+    if (!changed) { // already in the safest form or recently reloaded: keep waiting
       progress.clear();
-      showToast("This video is slow to respond. It is already being converted, so give it a moment.");
+      showToast(file.playback === "hls"
+        ? "This video is slow to respond. It is already being converted, so give it a moment."
+        : "This video is slow to respond. Give it a moment or seek again.");
       return;
     }
     sourceUrls.set(file.path, file.url);
     sources.clear();
-    if (file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
-    showToast("This video froze in the player, so it is now converted in a safer way.");
+    if (action !== "reload" && file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
+    showToast(action === "reload"
+      ? "The player stalled, so the video was reloaded at the same spot."
+      : "This video froze in the player, so it is now converted in a safer way.");
     video.pause();
     delete video.dataset.src;
     progress.clear();
@@ -719,12 +811,49 @@ const enterFallback = (message) => {
   field("trim-playhead").hidden = true;
 };
 
+// The player plays a clip's effects as the export will: its speed, a held frame (paused, in silence, for the
+// hold), and its name over the picture when it is shown on the video.
+let holdTimer = 0;
+let heldClip = null; // the clip whose freeze has played in this pass through it
+const holdBadge = field("viewer-badge");
+const cancelHold = () => {
+  if (!holdTimer) return false;
+  clearTimeout(holdTimer);
+  holdTimer = 0;
+  holdBadge.hidden = true;
+  return true;
+};
+const startHold = (clip) => {
+  heldClip = clip.id;
+  video.pause();
+  video.currentTime = clip.freeze_at;
+  holdBadge.textContent = `Freeze frame · ${clip.freeze_hold.toFixed(1)}s`;
+  holdBadge.hidden = false;
+  holdTimer = setTimeout(() => {
+    holdTimer = 0;
+    holdBadge.hidden = true;
+    if (focused()?.id === clip.id) video.play().catch(() => {});
+  }, clip.freeze_hold * 1000);
+};
+const renderCaption = () => {
+  const clip = focused();
+  const caption = field("viewer-caption");
+  caption.hidden = !clip?.show_title;
+  caption.textContent = clip?.show_title ? clipName(clip) : "";
+};
+const applySpeed = () => {
+  const clip = focused();
+  if (clip && video.dataset.period === sourceKey(clip)) video.playbackRate = clip.speed || 1;
+};
+
 // Show clip `index` in the viewer; optionally start playing it.
 const showClip = async (index, { play = false, at } = {}) => {
   if (!clips.length) return;
+  cancelHold();
   focusIndex = Math.max(0, Math.min(index, clips.length - 1));
   renderFocus();
   const clip = focused();
+  if (!(freezeInside(clip) && (at ?? clip.start) > clip.freeze_at + 0.05)) heldClip = null;
   if (fallbackMode || !hasFootage()) return;
   const generation = previewRevision;
   try {
@@ -732,14 +861,13 @@ const showClip = async (index, { play = false, at } = {}) => {
     if (generation !== previewRevision || clip !== focused()) return;
     await loadSource(url);
     video.dataset.period = sourceKey(clip);
+    showCoverFor(clip);
     if (clip !== focused()) return;
     if (!draggingEdge) renderTrimPanel(); // the footage length now bounds the trim bar
     video.currentTime = at ?? clip.start;
-    if (play) {
-      // The app's player stops on the clip's last frame by itself (see "pausepoint" below).
-      if (nativePlayback) await video.player.pauseAt(clip.end);
-      await video.play();
-    }
+    video.playbackRate = clip.speed || 1;
+    // The app's player stops by itself where the clip next needs to (see armStop and "pausepoint" below).
+    if (play) await video.play();
   } catch (error) {
     if (error.name === "AbortError" || error.name === "NotAllowedError") return;
     enterFallback(error.message);
@@ -764,6 +892,13 @@ const watchPlayback = () => {
   playbackRaf = 0;
   if (video.paused) return;
   const clip = focused();
+  if (clip && heldClip === clip.id && freezeInside(clip) && video.currentTime < clip.freeze_at - 0.2) heldClip = null;
+  if (clip && !nativePlayback && !draggingEdge && !fallbackMode && freezeInside(clip) && heldClip !== clip.id
+      && video.currentTime >= clip.freeze_at && video.currentTime < clip.freeze_at + 0.5) {
+    startHold(clip);
+    updatePlayhead();
+    return;
+  }
   if (clip && !nativePlayback && !draggingEdge && video.currentTime >= clip.end - 0.04) {
     if (playAllActive && focusIndex < clips.length - 1) {
       showClip(focusIndex + 1, { play: true });
@@ -789,6 +924,7 @@ const togglePlay = async () => {
     if (video.src) video.paused ? video.play() : video.pause();
     return;
   }
+  if (cancelHold()) return; // Space during a freeze stops on the held frame; the next Space plays on
   if (!video.paused) {
     video.pause();
     return;
@@ -812,7 +948,7 @@ const renderTrimPanel = () => {
   const clip = focused();
   if (!clip) return;
   field("trim-number").textContent = `Clip ${focusIndex + 1}`;
-  field("trim-label").textContent = clip.label;
+  field("trim-label").textContent = clipName(clip);
   const { from, to } = trimContext(clip);
   field("trim-from").textContent = formatClock(from, false);
   field("trim-to").textContent = formatClock(to, false);
@@ -832,18 +968,44 @@ const renderTrimPanel = () => {
   field("reset-clip").disabled = !isTrimmed(clip);
   field("prev-clip").disabled = focusIndex === 0;
   field("next-clip").disabled = focusIndex >= clips.length - 1;
+  renderOptions();
+  renderCaption();
   updatePlayhead();
 };
 
 const blockWidth = (clip) => `${Math.max(64, duration(clip) * Number(field("zoom").value))}px`;
 
+// A clip's effects in a few words, for its timeline block: "0.5×", "freeze", "name on video".
+const effectWords = (clip) => [
+  clip.speed ? `${clip.speed}×` : "",
+  freezeInside(clip) ? "freeze" : "",
+  clip.show_title ? "name on video" : "",
+].filter(Boolean);
+
 const describeBlock = (item, clip, index) => {
   item.style.width = blockWidth(clip);
   item.querySelector(".clip-number").textContent = index + 1;
-  item.querySelector(".clip-length").textContent = `${duration(clip).toFixed(1)}s`;
+  item.querySelector(".clip-label").textContent = clip.match_title && matchCount() > 1
+    ? `${clip.match_title} · ${clipName(clip)}` : clipName(clip);
+  const effects = effectWords(clip);
+  const length = item.querySelector(".clip-length");
+  length.textContent = `${duration(clip).toFixed(1)}s`;
+  if (effects.length) {
+    const badge = document.createElement("span");
+    badge.className = "clip-fx";
+    badge.textContent = effects.join(" · ");
+    length.append(" ", badge);
+  }
+  item.classList.toggle("has-effects", effects.length > 0);
   item.classList.toggle("is-trimmed", isTrimmed(clip));
   item.querySelector(".clip-body").setAttribute("aria-label",
-    `Clip ${index + 1}: ${clip.label}, ${duration(clip).toFixed(1)} seconds${isTrimmed(clip) ? ", trimmed" : ""}`);
+    `Clip ${index + 1}: ${clipName(clip)}, ${duration(clip).toFixed(1)} seconds${isTrimmed(clip) ? ", trimmed" : ""}`
+    + (effects.length ? `, ${effects.join(", ")}` : ""));
+  item.querySelectorAll(".clip-handle").forEach((handle) => {
+    handle.setAttribute("aria-valuemin", String(Math.round(clip.start)));
+    handle.setAttribute("aria-valuemax", String(Math.round(clip.end)));
+    handle.setAttribute("aria-valuenow", String(Math.round(handle.dataset.edge === "start" ? clip.start : clip.end)));
+  });
 };
 
 const renderTimeline = () => {
@@ -869,10 +1031,15 @@ const renderTimeline = () => {
     body.type = "button";
     body.className = "clip-body";
     body.innerHTML = '<span class="clip-number"></span><span class="clip-label"></span><span class="clip-length"></span>';
-    body.querySelector(".clip-label").textContent = clip.match_title && matchCount() > 1 ? `${clip.match_title} · ${clip.label}` : clip.label;
     if (clip.match_id) item.dataset.matchIndex = String(Math.max(0, (activeMatch.matches || []).findIndex((match) => match.id === clip.match_id)) % 4);
-    body.onclick = () => showClip(clips.indexOf(clip));
-    body.ondblclick = () => showClip(clips.indexOf(clip), { play: true });
+    // Find the clip by its place on the timeline when clicked: a trim swaps in a new clip
+    // object without redrawing, so a clip remembered here would be gone and clip 1 would play.
+    const place = () => [...track.children].indexOf(item);
+    body.onclick = () => {
+      if (suppressClipClick) return; // the end of a drag to move the clip
+      showClip(place());
+    };
+    body.ondblclick = () => showClip(place(), { play: true });
     const handles = ["start", "end"].map((edge) => {
       const handle = document.createElement("span");
       handle.className = `clip-handle clip-handle-${edge}`;
@@ -893,7 +1060,13 @@ const renderTimeline = () => {
   field("preview-count").textContent = clips.length;
   field("preview-noun").textContent = clips.length === 1 ? "clip" : "clips";
   field("total-duration").textContent = clips.length ? `· ${formatClock(totalDuration(clips), false)}` : "";
-  field("undo-remove").hidden = !lastRemoved;
+  // "Undo" on screen, so the head stays one line; the name says what it undoes ("Undo remove repeats").
+  const undo = field("undo-remove");
+  undo.hidden = !lastRemoved;
+  undo.textContent = "Undo";
+  undo.setAttribute("aria-label", lastRemoved?.label || "Undo remove");
+  undo.title = lastRemoved?.label || "Undo remove";
+  showRailActions();
   renderFocus();
   refreshExportState();
 };
@@ -951,7 +1124,7 @@ const showEdge = (clip, edge) => {
 const removeClip = (index) => {
   const [clip] = clips.splice(index, 1);
   if (!clip) return;
-  lastRemoved = { clip, index, wasSelected: selected.delete(clip.id) };
+  lastRemoved = { kind: "remove", clip, index, wasSelected: selected.delete(clip.id) };
   focusIndex = Math.min(index, clips.length - 1);
   if (!clips.length) {
     video.pause();
@@ -961,6 +1134,164 @@ const removeClip = (index) => {
   persistFilters();
   if (clips.length) showClip(focusIndex);
 };
+
+// Cut the clip in the player in two at the playhead. The halves keep its label, match and
+// tick; the player stays on the second half, where the playhead is.
+const splitAtPlayhead = () => {
+  const clip = focused();
+  if (!clip || fallbackMode || video.dataset.period !== sourceKey(clip)) return;
+  const halves = splitClip(clip, video.currentTime, nextClipId(clips));
+  if (!halves) {
+    showToast(`Move the playhead at least ${MIN_CLIP} second inside the clip to split it.`);
+    return;
+  }
+  const index = focusIndex;
+  clips.splice(index, 1, ...halves);
+  if (selected.has(clip.id)) selected.add(halves[1].id);
+  lastRemoved = { kind: "split", clip, index, label: "Undo split" };
+  focusIndex = index + 1;
+  renderTimeline();
+  persistFilters();
+  showClip(focusIndex, { at: halves[1].start });
+};
+
+// A copy of the clip in the player, right after it: the same moment twice in a reel, or two cuts of it
+// trimmed differently. A ticked clip's copy is ticked too.
+const duplicateFocused = () => {
+  const index = focusIndex;
+  const result = duplicateClip(clips, index);
+  if (!result) return;
+  if (selected.has(clips[index].id)) selected.add(result.copy.id);
+  clips = result.clips;
+  lastRemoved = { kind: "add", ids: [result.copy.id], index: index + 1, label: "Undo duplicate" };
+  focusIndex = index + 1;
+  renderTimeline();
+  persistFilters();
+  if (hasFootage()) showClip(focusIndex);
+};
+
+// Where added clips go (Arrange menu): after the timeline's last clip, or after the clip in the player.
+const addIndex = () => (addPosition === "after" && clips.length ? focusIndex + 1 : clips.length);
+
+// Clips added to the timeline (found with the filters, a new clip, a saved timeline or a clip list) go where
+// "Added clips go" says; the timeline's own clips, trims and order stay. With no timeline yet they start one.
+const addFoundClips = (windows, { label = "Undo add", what = "" } = {}) => {
+  if (!clips.length) {
+    const fresh = normaliseClips(windows);
+    if (!fresh.length) {
+      field("summary-note").textContent = "No matching clips to add. Adjust the filters.";
+      return;
+    }
+    showClips(fresh);
+    persistFilters();
+    field("summary-note").textContent = `${what || "Added"} ${clipCount(clips.length)}.`;
+    return;
+  }
+  const { clips: next, added, repeats, at } = appendClips(clips, windows, addIndex());
+  if (!added.length) {
+    field("summary-note").textContent = "No matching clips to add. Adjust the filters.";
+    return;
+  }
+  clips = next;
+  lastRemoved = { kind: "add", ids: added.map((clip) => clip.id), index: at, label };
+  focusIndex = at;
+  renderTimeline();
+  persistFilters();
+  if (hasFootage()) showClip(at);
+  field("summary-note").textContent = `${what || "Added"} ${clipCount(added.length)}${repeats ? ` (${repeats} already on the timeline)` : ""}`
+    + `${at < clips.length - added.length ? ` after clip ${at}` : ""}. ${clipCount(clips.length)} on the timeline.`;
+};
+
+// The timeline as it is now, for one Undo: a move, a sort, removing repeats, changing many clips, opening a
+// saved timeline or a clip list. Nothing to keep when the timeline is empty.
+const remember = (label) => {
+  lastRemoved = clips.length
+    ? { kind: "replace", label, clips: clips.map((clip) => ({ ...clip })), selected: new Set(selected), focusIndex,
+      scope: exportScope() }
+    : undefined;
+};
+
+// After the clips changed place or were taken off: the clip in the player stays in the player when it is
+// still on the timeline (so nothing reloads), and keyboard focus stays on the timeline.
+const settleTimeline = (focusId, { note, keyboardAt } = {}) => {
+  const typing = track.contains(document.activeElement);
+  const kept = clips.findIndex((clip) => clip.id === focusId);
+  focusIndex = kept >= 0 ? kept : Math.max(0, Math.min(focusIndex, clips.length - 1));
+  renderTimeline();
+  persistFilters();
+  if (kept < 0 && clips.length && hasFootage()) showClip(focusIndex);
+  if (typing) track.children[keyboardAt ?? focusIndex]?.querySelector(".clip-body")?.focus({ preventScroll: true });
+  if (note) field("summary-note").textContent = note;
+};
+
+// "Add to timeline" shows once there is a timeline to add to; Find clips then starts a new one.
+const showRailActions = () => {
+  const built = clips.length > 0;
+  field("add-clips").hidden = !built;
+  form.querySelector("[type=submit]").title = built
+    ? "Start a new timeline with the clips these filters find, in place of this one (Undo brings it back)"
+    : "Put every clip these filters find on the timeline";
+};
+
+// How long each GIF of this export plays: one per clip, one reel, or one reel per match (with its cards).
+const gifLengths = () => {
+  const chosen = exportScope() === "selected" ? clips.filter((clip) => selected.has(clip.id)) : clips;
+  if (exportAs() === "files") return chosen.map(playedDuration);
+  const cards = ["intro", "outro"].filter((which) => field(`${which}-title`).value.trim()).length
+    * (Number(field("card-seconds").value) || 3);
+  if (exportAs() === "per-match") {
+    const byMatch = new Map();
+    chosen.forEach((clip) => byMatch.set(clip.match_id || "", [...(byMatch.get(clip.match_id || "") || []), clip]));
+    return [...byMatch.values()].map((group) => totalDuration(group) + cards);
+  }
+  return chosen.length ? [totalDuration(chosen) + cards] : [];
+};
+
+// The GIF settings, estimate and warnings; null when exporting video.
+const refreshGif = () => {
+  const gif = exportingGif();
+  field("gif-options").hidden = !gif;
+  document.querySelectorAll("[data-gif-custom]").forEach((label) => { label.hidden = field("gif-quality").value !== "custom"; });
+  const summary = field("gif-summary");
+  if (!gif) {
+    summary.hidden = true;
+    return null;
+  }
+  const lengths = gifLengths();
+  const settings = gifSettings(gifChoice());
+  const plan = gifPlan(lengths, settings);
+  // A custom number outside its range is refused here, as the engine would.
+  if (field("gif-quality").value === "custom") {
+    const wrong = [["gif-width", "width in pixels"], ["gif-fps", "number of frames a second"], ["gif-colors", "number of colours"]]
+      .find(([name]) => field(name).value === "" || !field(name).checkValidity());
+    if (wrong) {
+      const input = field(wrong[0]);
+      plan.level = "blocked";
+      plan.warnings = [`Enter a GIF ${wrong[1]} from ${input.min} to ${input.max}.`];
+    }
+  }
+  const what = plan.count === 1 ? "One GIF" : `${plan.count} GIFs`;
+  const estimate = lengths.length
+    ? `${what} · about ${formatBytes(plan.total.bytes)} in all · about ${formatSeconds(plan.total.makeSeconds)} to make after cutting.`
+    : "Find clips to see how big the GIF will be.";
+  field("gif-estimate").textContent = `${settings.width} px wide at most, ${settings.fps} frames a second, ${settings.colors} colours. ${estimate} A rough guide: busy footage makes bigger GIFs.`;
+  field("gif-warnings").replaceChildren(...plan.warnings.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
+  summary.hidden = !lengths.length;
+  summary.dataset.level = plan.level;
+  summary.textContent = `GIF, no sound · ${plan.warnings[0] || `about ${formatBytes(plan.total.bytes)}`}`;
+  return plan;
+};
+
+// A GIF that is very long, large or slow to make is only made after asking.
+const gifDialog = field("gif-dialog");
+const confirmHeavyGif = (plan) => new Promise((resolve) => {
+  field("gif-dialog-what").textContent = plan.count === 1 ? "this GIF" : `these ${plan.count} GIFs`;
+  field("gif-dialog-estimate").textContent = `About ${formatBytes(plan.total.bytes)} in all, and about ${formatSeconds(plan.total.makeSeconds)} to make after the clips are cut.`;
+  field("gif-dialog-warnings").replaceChildren(...plan.warnings.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
+  gifDialog.returnValue = "";
+  gifDialog.addEventListener("close", () => resolve(gifDialog.returnValue === "make"), { once: true });
+  gifDialog.showModal();
+});
 
 const refreshExportState = () => {
   const scope = exportScope();
@@ -977,11 +1308,14 @@ const refreshExportState = () => {
   document.querySelector('input[name="export-scope"][value="selected"]').disabled = !selected.size;
   field("selection-count").textContent = `${selected.size} selected`;
   const files = exportAs() === "files";
+  const gif = exportingGif();
   exportButton.textContent = files
-    ? `Export ${count} clip${count === 1 ? "" : "s"}`
-    : scope === "selected" ? `Export reel of ${count}` : "Export reel";
-  exportButton.disabled = !clips.length || !count || Boolean(activeJobId) || !hasFootage();
-  exportButton.title = hasFootage() ? "" : "Add match footage in Intake before exporting.";
+    ? `Export ${count} ${gif ? "GIF" : "clip"}${count === 1 ? "" : "s"}`
+    : `Export reel${scope === "selected" ? ` of ${count}` : ""}${gif ? " as GIF" : ""}`;
+  const plan = refreshGif();
+  exportButton.disabled = !clips.length || !count || Boolean(activeJobId) || !hasFootage() || plan?.level === "blocked";
+  exportButton.title = !hasFootage() ? "Add match footage in Intake before exporting."
+    : plan?.level === "blocked" ? plan.warnings[0] : "";
   annotateButton.disabled = !clips.length || !hasFootage();
   setAnnotateLabel();
 };
@@ -1087,6 +1421,7 @@ const exportStage = (progress) => {
   const clipTotal = progress.clip_total;
   if (progress.phase === "clips" && clipTotal) return `Cut ${Math.min(progress.current, clipTotal)} of ${clipTotal} clip${clipTotal === 1 ? "" : "s"}`;
   if (progress.phase === "files" && progress.total) return `Saved ${progress.current} of ${progress.total} clip${progress.total === 1 ? "" : "s"}`;
+  if (progress.phase === "gif" && progress.total) return progress.total === 1 ? "Making the GIF" : `Making GIF ${Math.min(progress.current + 1, progress.total)} of ${progress.total}`;
   if (progress.phase === "concat") return "Joining the clips into one reel";
   if (progress.phase === "assembly") return "Building the reel";
   if (progress.phase === "done") return "Finishing up";
@@ -1309,6 +1644,12 @@ const startExport = async () => {
     showToast("Tick the clips to export first.");
     return;
   }
+  const gif = refreshGif();
+  if (gif?.level === "blocked") {
+    showToast(gif.warnings[0]);
+    return;
+  }
+  if (gif?.level === "heavy" && !(await confirmHeavyGif(gif))) return;
   video.pause();
   planOutput.hidden = false;
   setExportBusy(true);
@@ -1352,7 +1693,7 @@ const startExport = async () => {
   }
 };
 
-const buildPreview = async () => {
+const buildPreview = async ({ add = false } = {}) => {
   if (activeJobId || previewBusy) return;
   if (!activeMatch?.id) {
     showToast("Choose a match first.");
@@ -1362,12 +1703,18 @@ const buildPreview = async () => {
     showToast("Add a saved match above, or scrape one in Intake, before finding clips.");
     return;
   }
-  resetPreview();
+  const adding = add && clips.length > 0;
+  // A timeline that is replaced can be brought back, edits and all.
+  const previous = clips.length && !adding
+    ? { clips: clips.map((clip) => ({ ...clip })), selected: new Set(selected), focusIndex, scope: exportScope() }
+    : null;
+  if (!adding) resetPreview();
   const generation = previewRevision;
   previewBusy = true;
   const button = form.querySelector("[type=submit]");
-  button.disabled = true;
-  field("summary-note").textContent = "Finding clips...";
+  const buttons = [button, field("add-clips")];
+  buttons.forEach((item) => { item.disabled = true; });
+  field("summary-note").textContent = adding ? "Finding clips to add..." : "Finding clips...";
   try {
     const result = await apiRequest("/api/previews", {
       method: "POST",
@@ -1377,8 +1724,16 @@ const buildPreview = async () => {
       }),
     });
     if (generation !== previewRevision) return;
+    if (adding) {
+      addFoundClips(result.windows);
+      return;
+    }
     setRadio("export-scope", "all");
     showClips(result.windows);
+    if (previous) {
+      lastRemoved = { kind: "replace", ...previous, label: "Undo new timeline" };
+      renderTimeline();
+    }
     await persistFilters();
     field("summary-note").textContent = clips.length
       ? `${clipCount(clips.length)} ready to review.`
@@ -1391,7 +1746,7 @@ const buildPreview = async () => {
     field("summary-note").textContent = error.message;
   } finally {
     previewBusy = false;
-    button.disabled = false;
+    buttons.forEach((item) => { item.disabled = false; });
   }
 };
 
@@ -1410,7 +1765,9 @@ const loadMatch = async (matchId) => {
   });
   if (revision !== previewRevision) return;
   activeMatch = result.match;
+  coverMatch = ""; // the next clip on show reads its match's boxes afresh
   filterMetadata = result;
+  savedTimelines = Array.isArray(activeMatch.saved_timelines) ? structuredClone(activeMatch.saved_timelines) : [];
   sessionStorage.setItem("clipmaker.active-match", activeMatch.id);
   rememberProject(activeMatch);
   const url = new URL(window.location.href);
@@ -1543,6 +1900,8 @@ document.querySelectorAll("[data-preset]").forEach((button) => {
     const current = collectOptions(true);
     applyOptions({
       ...presets[button.dataset.preset],
+      team_filter: current.team_filter,
+      player_filters: current.player_filters,
       timeline_corrections: current.timeline_corrections,
       output_dir: current.output_dir,
       output_format: current.output_format,
@@ -1569,7 +1928,8 @@ field("save-snapshot").addEventListener("click", async () => {
     return;
   }
   try {
-    snapshotLibrary = (await apiRequest("/api/snapshots", { method: "POST", body: JSON.stringify({ name, options: collectOptions(true) }) })).snapshots;
+    const { player_filters: _ignoredPlayers, ...snapshotOptions } = collectOptions(true);
+    snapshotLibrary = (await apiRequest("/api/snapshots", { method: "POST", body: JSON.stringify({ name, options: snapshotOptions }) })).snapshots;
     renderSnapshots();
     snapshotSelect.value = name;
     snapshotSelect.dispatchEvent(new Event("change"));
@@ -1587,7 +1947,9 @@ field("load-snapshot").addEventListener("click", () => {
   const name = snapshotSelect.value;
   const snapshot = getSnapshots()[name];
   if (!snapshot) return;
-  applyOptions(snapshot);
+  const currentPlayers = selectedValues('input[name="player"]');
+  const { player_filters: _ignoredPlayers, ...rest } = snapshot;
+  applyOptions({ ...rest, player_filters: currentPlayers });
   // applyOptions resets the form, including this library selection.
   snapshotSelect.value = name;
   snapshotSelect.dispatchEvent(new Event("change"));
@@ -1640,14 +2002,34 @@ field("clear-preview").onclick = () => {
 };
 field("undo-remove").onclick = () => {
   if (!lastRemoved) return;
-  const { clip, index, wasSelected } = lastRemoved;
-  clips.splice(Math.min(index, clips.length), 0, clip);
-  if (wasSelected) selected.add(clip.id);
+  const { kind, clip, index, wasSelected } = lastRemoved;
+  let focusAfter = index;
+  if (kind === "add") {
+    // Take the added clips (or the copy) off again; the player goes back to the clip before them.
+    const ids = new Set(lastRemoved.ids);
+    clips = clips.filter((item) => !ids.has(item.id));
+    ids.forEach((id) => selected.delete(id));
+    focusAfter = Math.max(0, Math.min(index - 1, clips.length - 1));
+  } else if (kind === "replace") {
+    clips = lastRemoved.clips;
+    selected = lastRemoved.selected;
+    setRadio("export-scope", lastRemoved.scope);
+    focusAfter = Math.min(lastRemoved.focusIndex, clips.length - 1);
+    field("summary-note").textContent = `Undone: ${clipCount(clips.length)} on the timeline.`;
+  } else if (kind === "split") {
+    // Put the whole clip back in place of its two halves (they are still side by side at `index`).
+    const [, second] = clips.splice(index, 2, clip);
+    if (second) selected.delete(second.id);
+  } else {
+    clips.splice(Math.min(index, clips.length), 0, clip);
+    if (wasSelected) selected.add(clip.id);
+  }
   lastRemoved = undefined;
   field("editor-empty").hidden = true;
   field("preview-results").hidden = false;
+  focusIndex = focusAfter;
   renderTimeline();
-  showClip(index);
+  showClip(focusAfter);
   persistFilters();
 };
 field("play-clip").onclick = togglePlay;
@@ -1661,6 +2043,9 @@ field("reset-clip").onclick = () => {
   showClip(focusIndex);
 };
 field("remove-clip").onclick = () => removeClip(focusIndex);
+field("split-clip").onclick = splitAtPlayhead;
+field("duplicate-clip").onclick = duplicateFocused;
+field("add-clips").onclick = () => buildPreview({ add: true });
 field("render-clip").onclick = renderClip;
 field("select-all-clips").onclick = () => {
   selected = new Set(clips.map((clip) => clip.id));
@@ -1705,9 +2090,25 @@ document.querySelectorAll("[data-edge-input]").forEach((input) => {
 });
 
 video.addEventListener("play", () => { setPlayIcon(true); requestAnimationFrame(watchPlayback); });
-// The app's player stopped on the clip's last frame: carry on into the next clip when playing them all.
+// The app's player stops on the exact frame by itself: at the clip's held frame while that is still to come in
+// this pass, otherwise on its last frame. It is told again whenever playback starts or jumps.
+const nextStop = (clip) => (freezeInside(clip) && heldClip !== clip.id && video.currentTime < clip.freeze_at - 0.02
+  ? clip.freeze_at : clip.end);
+const armStop = () => {
+  const clip = focused();
+  if (!nativePlayback || video.paused || !clip || fallbackMode || video.dataset.period !== sourceKey(clip)) return;
+  if (heldClip === clip.id && freezeInside(clip) && video.currentTime < clip.freeze_at - 0.2) heldClip = null;
+  video.player.pauseAt(nextStop(clip)).catch(() => {});
+};
+video.addEventListener("play", armStop);
+video.addEventListener("seeked", armStop);
+// The app's player stopped where it was told: hold the frame, or carry on into the next clip when playing them all.
 video.addEventListener("pausepoint", () => {
-  if (playAllActive && focusIndex < clips.length - 1) showClip(focusIndex + 1, { play: true });
+  const clip = focused();
+  if (clip && freezeInside(clip) && heldClip !== clip.id && Math.abs(video.currentTime - clip.freeze_at) < 0.5) {
+    startHold(clip);
+    updatePlayhead();
+  } else if (playAllActive && focusIndex < clips.length - 1) showClip(focusIndex + 1, { play: true });
   else updatePlayhead();
 });
 // Page messages in the viewer show over the video, so the app's picture (drawn above the page) hides for them.
@@ -1793,9 +2194,540 @@ trimBar.addEventListener("pointerdown", (event) => {
   showClip(focusIndex, { at: Math.max(0, seconds) });
 });
 
+
+// ---------------------------------------------------------------------------
+// Customising the timeline: order, names and effects, new clips, saved timelines, clip lists
+// ---------------------------------------------------------------------------
+
+// Move a clip: drag its middle along the timeline, or Alt+Left/Right for the clip in the player.
+let suppressClipClick = false;
+let reorderDrag = null;
+const reorder = (from, to) => {
+  const next = moveClip(clips, from, to);
+  if (next === clips) return;
+  const moved = clips[from];
+  const focusId = focused()?.id;
+  remember("Undo move");
+  clips = next;
+  const at = clips.indexOf(moved);
+  settleTimeline(focusId, { note: `Clip ${from + 1} is now clip ${at + 1}.`, keyboardAt: at });
+};
+const dropMarker = (to) => {
+  const rest = [...track.children].filter((item) => item !== reorderDrag.item);
+  track.querySelectorAll(".drop-before, .drop-after").forEach((item) => item.classList.remove("drop-before", "drop-after"));
+  if (to < rest.length) rest[to].classList.add("drop-before");
+  else rest.at(-1)?.classList.add("drop-after");
+};
+const dropIndex = (x) => {
+  const rest = [...track.children].filter((item) => item !== reorderDrag.item);
+  const index = rest.findIndex((item) => {
+    const box = item.getBoundingClientRect();
+    return x < box.left + box.width / 2;
+  });
+  return index < 0 ? rest.length : index;
+};
+const endReorder = (apply) => {
+  if (!reorderDrag) return;
+  const { item, from, to, moving } = reorderDrag;
+  reorderDrag = null;
+  item.classList.remove("is-dragging");
+  track.classList.remove("is-reordering");
+  track.querySelectorAll(".drop-before, .drop-after").forEach((node) => node.classList.remove("drop-before", "drop-after"));
+  if (!moving) return;
+  suppressClipClick = true; // the click that ends a drag does not open the clip
+  setTimeout(() => { suppressClipClick = false; });
+  if (apply && to !== undefined) reorder(from, to);
+};
+track.addEventListener("pointerdown", (event) => {
+  const body = event.target.closest(".clip-body");
+  if (!body || event.button !== 0 || clips.length < 2) return;
+  const item = body.closest(".clip-block");
+  reorderDrag = { item, from: [...track.children].indexOf(item), x: event.clientX, pointer: event.pointerId, moving: false };
+});
+track.addEventListener("pointermove", (event) => {
+  if (!reorderDrag || event.pointerId !== reorderDrag.pointer) return;
+  if (!reorderDrag.moving) {
+    if (Math.abs(event.clientX - reorderDrag.x) < 6) return;
+    reorderDrag.moving = true;
+    reorderDrag.item.classList.add("is-dragging");
+    track.classList.add("is-reordering");
+    try { track.setPointerCapture(event.pointerId); } catch { /* the pointer already left */ }
+  }
+  const box = track.getBoundingClientRect();
+  if (event.clientX < box.left + 40) track.scrollLeft -= 16;
+  else if (event.clientX > box.right - 40) track.scrollLeft += 16;
+  reorderDrag.to = dropIndex(event.clientX);
+  dropMarker(reorderDrag.to);
+});
+track.addEventListener("pointerup", (event) => { if (reorderDrag?.pointer === event.pointerId) endReorder(true); });
+track.addEventListener("pointercancel", () => endReorder(false));
+track.addEventListener("lostpointercapture", () => endReorder(true));
+
+// Arrange menu: a new clip, sorting, repeats, changing many clips, and where added clips go.
+const arrangeToggle = field("arrange-toggle");
+const arrangeMenu = field("arrange-menu");
+const closeArrange = (refocus = false) => {
+  if (arrangeMenu.hidden) return;
+  arrangeMenu.hidden = true;
+  arrangeToggle.setAttribute("aria-expanded", "false");
+  if (refocus) arrangeToggle.focus();
+};
+arrangeToggle.onclick = () => {
+  const open = arrangeMenu.hidden;
+  arrangeMenu.hidden = !open;
+  arrangeToggle.setAttribute("aria-expanded", String(open));
+  if (open) arrangeMenu.querySelector("button")?.focus();
+};
+arrangeMenu.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") { event.stopPropagation(); closeArrange(true); }
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("[data-arrange-menu], [data-arrange-toggle]")) closeArrange();
+});
+arrangeMenu.addEventListener("click", (event) => { if (event.target.closest("button")) closeArrange(); });
+
+const SORT_NAMES = { match: "match time", player: "player", action: "action" };
+document.querySelectorAll("[data-sort]").forEach((button) => {
+  button.onclick = () => {
+    const by = button.dataset.sort;
+    const next = sortClips(clips, by);
+    if (next.every((clip, index) => clip === clips[index])) {
+      field("summary-note").textContent = `The timeline is already in ${SORT_NAMES[by]} order.`;
+      return;
+    }
+    const focusId = focused()?.id;
+    remember("Undo sort");
+    clips = next;
+    settleTimeline(focusId, { note: `Sorted by ${SORT_NAMES[by]}.` });
+  };
+});
+
+field("remove-repeats").onclick = () => {
+  const repeats = repeatIds(clips);
+  if (!repeats.size) {
+    field("summary-note").textContent = "No repeats on the timeline.";
+    return;
+  }
+  const focusId = focused()?.id;
+  remember("Undo remove repeats");
+  clips = clips.filter((clip) => !repeats.has(clip.id));
+  repeats.forEach((id) => selected.delete(id));
+  if (!selected.size) setRadio("export-scope", "all");
+  settleTimeline(focusId, { note: `Removed ${repeats.size === 1 ? "1 repeat" : `${repeats.size} repeats`}. ${clipCount(clips.length)} on the timeline.` });
+};
+
+document.querySelectorAll("[data-add-position]").forEach((input) => {
+  input.checked = input.value === addPosition;
+  input.onchange = () => {
+    addPosition = input.value === "after" ? "after" : "end";
+    localStorage.setItem(ADD_POSITION_KEY, addPosition);
+  };
+});
+
+// Dialogs close with Cancel, Escape or a click outside them.
+document.querySelectorAll(".editor-dialog").forEach((dialog) => {
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
+  dialog.querySelectorAll("[data-dialog-cancel]").forEach((button) => { button.onclick = () => dialog.close(); });
+});
+
+// Change ticked clips (or every clip, with none ticked) at once: more or less before and after each.
+const adjustDialog = field("adjust-dialog");
+const adjustTargets = () => (selected.size ? new Set(selected) : new Set(clips.map((clip) => clip.id)));
+field("adjust-open").onclick = () => {
+  if (!clips.length) return;
+  field("adjust-scope").textContent = selected.size
+    ? (selected.size === 1 ? "the ticked clip" : `the ${selected.size} ticked clips`)
+    : (clips.length === 1 ? "the clip" : `all ${clips.length} clips`);
+  adjustDialog.showModal();
+  field("adjust-before").focus();
+};
+field("adjust-form").addEventListener("submit", (event) => {
+  const before = Number(field("adjust-before").value);
+  const after = Number(field("adjust-after").value);
+  if (![before, after].every((value) => Number.isFinite(value) && Math.abs(value) <= 60) || (!before && !after)) {
+    event.preventDefault();
+    field("adjust-before").setCustomValidity("Give seconds between -60 and 60, not both 0.");
+    field("adjust-before").reportValidity();
+    return;
+  }
+  field("adjust-before").setCustomValidity("");
+  const focusId = focused()?.id;
+  const result = adjustClips(clips, adjustTargets(), before, after, footageLimit);
+  if (!result.changed) {
+    field("summary-note").textContent = "No clip could change: they are at the start or end of the footage, or as short as a clip can be.";
+    return;
+  }
+  remember("Undo change");
+  clips = result.clips;
+  settleTimeline(focusId, { note: `Changed ${clipCount(result.changed)}.` });
+  showClip(focusIndex);
+});
+field("adjust-before").addEventListener("input", () => field("adjust-before").setCustomValidity(""));
+
+// Name and effects of the clip in the player: a panel over the clip details.
+const optionsPanel = field("clip-options");
+const optionsToggle = field("clip-options-open");
+const setOptionsOpen = (open) => {
+  optionsPanel.hidden = !open;
+  optionsToggle.setAttribute("aria-expanded", String(open));
+  if (open) {
+    renderOptions();
+    field("clip-title").focus();
+  } else if (optionsPanel.contains(document.activeElement) || document.activeElement === document.body) {
+    optionsToggle.focus();
+  }
+};
+function renderOptions() {
+  const clip = focused();
+  if (!clip || optionsPanel.hidden) return;
+  field("options-number").textContent = `Clip ${focusIndex + 1}`;
+  const title = field("clip-title");
+  if (document.activeElement !== title) title.value = clip.title || "";
+  title.placeholder = clip.label;
+  field("clip-show-title").checked = Boolean(clip.show_title);
+  document.querySelectorAll("[data-clip-speed]").forEach((input) => { input.checked = Number(input.value) === (clip.speed || 1); });
+  const frozen = freezeInside(clip);
+  const hold = field("freeze-hold");
+  if (frozen && document.activeElement !== hold) hold.value = clip.freeze_hold;
+  field("freeze-clear").hidden = clip.freeze_at == null;
+  field("freeze-set").disabled = fallbackMode;
+  field("freeze-at").textContent = frozen
+    ? `Holds ${clip.freeze_hold.toFixed(1)}s, ${formatClock(clip.freeze_at - clip.start)} into the clip.`
+    : clip.freeze_at != null ? "The frozen frame is outside the clip now, so it is left out." : "";
+}
+const changeFocused = (changes) => {
+  const clip = focused();
+  if (!clip) return;
+  applyTrim(focusIndex, withEffects(clip, changes), { seek: false });
+  applySpeed();
+  renderCaption();
+};
+optionsToggle.onclick = () => setOptionsOpen(optionsPanel.hidden);
+field("clip-options-close").onclick = () => setOptionsOpen(false);
+optionsPanel.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") { event.stopPropagation(); setOptionsOpen(false); }
+});
+field("clip-title").addEventListener("input", (event) => changeFocused({ title: event.target.value }));
+field("clip-title").addEventListener("change", (event) => { event.target.value = focused()?.title || ""; });
+field("clip-show-title").onchange = (event) => changeFocused({ show_title: event.target.checked });
+document.querySelectorAll("[data-clip-speed]").forEach((input) => {
+  input.onchange = () => changeFocused({ speed: Number(input.value) });
+});
+const holdSeconds = () => {
+  const value = Number(field("freeze-hold").value);
+  return Math.min(MAX_HOLD, Math.max(MIN_HOLD, Number.isFinite(value) && value > 0 ? value : 2));
+};
+field("freeze-set").onclick = () => {
+  const clip = focused();
+  if (!clip || fallbackMode) return;
+  const at = video.currentTime;
+  if (video.dataset.period !== sourceKey(clip) || at < clip.start || at > clip.end) {
+    showToast("Move the playhead inside the clip to choose the frame to hold.");
+    return;
+  }
+  heldClip = clip.id; // the frame is on show now: play on from here without holding it again
+  changeFocused({ freeze_at: at, freeze_hold: holdSeconds() });
+};
+field("freeze-hold").addEventListener("change", () => {
+  field("freeze-hold").value = holdSeconds();
+  if (focused()?.freeze_at != null) changeFocused({ freeze_hold: holdSeconds() });
+});
+field("freeze-clear").onclick = () => changeFocused({ freeze_at: null, freeze_hold: null });
+
+// New clip from a moment: a time on the match clock, or the playhead of the clip in the player.
+const newClipDialog = field("new-clip-dialog");
+const newClipError = field("new-clip-error");
+const projectMatches = () => (activeMatch?.matches || []).filter((match) => match.has_video);
+const openNewClip = () => {
+  if (!activeMatch?.id) {
+    showToast("Choose a match first.");
+    return;
+  }
+  if (!hasFootage()) {
+    showToast("Add the match footage in Intake first.");
+    return;
+  }
+  const clip = focused();
+  const matches = projectMatches();
+  const select = field("new-clip-match");
+  select.replaceChildren(...matches.map((match) => new Option(match.title, match.id)));
+  field("new-clip-match-field").hidden = matches.length < 2;
+  if (clip?.match_id && matches.some((match) => match.id === clip.match_id)) select.value = clip.match_id;
+  field("new-clip-period").value = String(clip?.period || 1);
+  field("new-clip-before").value = field("before-buffer").value || 5;
+  field("new-clip-after").value = field("after-buffer").value || 8;
+  field("new-clip-name").value = "";
+  newClipError.textContent = "";
+  field("new-clip-playhead").hidden = !(clip && !fallbackMode && video.dataset.period === sourceKey(clip));
+  newClipDialog.showModal();
+  field("new-clip-time").focus();
+};
+document.querySelectorAll("[data-new-clip-open]").forEach((button) => { button.onclick = openNewClip; });
+
+const newClipSpan = () => {
+  const before = Number(field("new-clip-before").value);
+  const after = Number(field("new-clip-after").value);
+  if (!(before >= 0 && after >= 0 && before <= 60 && after <= 120)) throw new Error("Give 0 to 60 seconds before and 0 to 120 after.");
+  if (before + after < MIN_CLIP) throw new Error(`A clip is at least ${MIN_CLIP} second long.`);
+  if (before + after > MAX_CLIP) throw new Error("A clip is at most 10 minutes long.");
+  return { before, after };
+};
+const addNewClip = (window) => {
+  const name = field("new-clip-name").value;
+  newClipDialog.close();
+  addFoundClips([{ ...window, title: name, source_start: window.start, source_end: window.end }],
+    { label: "Undo new clip", what: "Added" });
+};
+field("new-clip-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  newClipError.textContent = "";
+  const text = field("new-clip-time").value.trim();
+  const parts = text.match(/^(\d{1,3})(?:[:.'](\d{1,2}))?$/);
+  if (!parts || Number(parts[2] || 0) > 59) {
+    newClipError.textContent = "Give the match time as minutes and seconds, such as 67:30.";
+    field("new-clip-time").focus();
+    return;
+  }
+  const minute = Number(parts[1]);
+  const second = Number(parts[2] || 0);
+  const period = Number(field("new-clip-period").value);
+  const matchId = field("new-clip-match-field").hidden ? "" : field("new-clip-match").value;
+  const button = field("new-clip-add");
+  button.disabled = true;
+  try {
+    const { before, after } = newClipSpan();
+    const result = await apiRequest("/api/clip-at", {
+      method: "POST",
+      body: JSON.stringify({ match_id: activeMatch.id, ...(matchId ? { source_match_id: matchId } : {}), period, minute, second,
+        timeline_corrections: structuredClone(corrections) }),
+    });
+    const several = matchCount() > 1;
+    addNewClip({
+      start: Math.max(0, result.at - before), end: result.at + after, period,
+      label: `Moment @ ${minute}:${String(second).padStart(2, "0")} (P${period})`,
+      ...(several && result.match_id ? { match_id: result.match_id, match_title: result.match_title } : {}),
+    });
+  } catch (error) {
+    newClipError.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+field("new-clip-playhead").onclick = () => {
+  const clip = focused();
+  newClipError.textContent = "";
+  if (!clip || video.dataset.period !== sourceKey(clip) || !(video.readyState >= 1)) {
+    newClipError.textContent = "Open a clip in the player first, then move its playhead to the moment.";
+    return;
+  }
+  try {
+    const { before, after } = newClipSpan();
+    const at = video.currentTime;
+    addNewClip({
+      start: Math.max(0, at - before), end: Math.min(footageLimit(clip), at + after), period: clip.period,
+      label: `Moment at ${formatClock(at, false)} in the video`,
+      ...(clip.match_id ? { match_id: clip.match_id, match_title: clip.match_title } : {}),
+    });
+  } catch (error) {
+    newClipError.textContent = error.message;
+  }
+};
+
+// Saved timelines and clip lists. They are saved on their own, only when they change, so every other save of
+// the page stays small; the engine takes at most 1 MB a request, so a full set refuses another timeline.
+const TIMELINES_LIMIT = 800_000;
+const persistTimelines = () => {
+  if (!activeMatch?.id) return Promise.resolve();
+  const saving = saveProject(activeMatch.id, { saved_timelines: structuredClone(savedTimelines) });
+  saving.catch((error) => showToast(error.message));
+  return saving;
+};
+const timelinesFit = (list) => new Blob([JSON.stringify({ saved_timelines: list })]).size <= TIMELINES_LIMIT;
+const CLIP_LIST_LIMIT = 900_000;
+const timelinesDialog = field("timelines-dialog");
+const timelinesStatus = field("timelines-status");
+let csvMode = "replace";
+const openTimeline = (clipsToShow, ticked, note) => {
+  const undo = clips.length ? (remember("Undo open"), lastRemoved) : undefined;
+  setRadio("export-scope", ticked.length ? "selected" : "all");
+  showClips(clipsToShow, { selected: ticked });
+  lastRemoved = undo;
+  renderTimeline();
+  persistFilters();
+  field("summary-note").textContent = note;
+};
+const renderSavedTimelines = () => {
+  const list = field("saved-timelines");
+  list.replaceChildren(...savedTimelines.map((saved, index) => {
+    const item = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "saved-timeline-name";
+    name.textContent = saved.name;
+    const count = document.createElement("span");
+    count.className = "saved-timeline-count";
+    count.textContent = `${clipCount(saved.clips.length)} · ${formatClock(totalDuration(normaliseClips(saved.clips)), false)}`;
+    const actions = [
+      ["Open", `Show ${saved.name} in place of the timeline (Undo brings it back)`, () => {
+        timelinesDialog.close();
+        openTimeline(saved.clips, saved.selected || [], `Opened ${saved.name}: ${clipCount(saved.clips.length)}.`);
+      }],
+      ["Add", `Add the clips of ${saved.name} to the timeline`, () => {
+        timelinesDialog.close();
+        addFoundClips(saved.clips, { label: "Undo add", what: `Added ${saved.name}:` });
+      }],
+      ["Delete", `Delete ${saved.name}`, () => {
+        const [removed] = savedTimelines.splice(index, 1);
+        persistTimelines();
+        renderSavedTimelines();
+        timelinesStatus.replaceChildren(`Deleted ${removed.name}. `);
+        const undo = document.createElement("button");
+        undo.type = "button";
+        undo.className = "text-button";
+        undo.textContent = "Undo";
+        undo.onclick = () => {
+          savedTimelines.splice(Math.min(index, savedTimelines.length), 0, removed);
+          persistTimelines();
+          renderSavedTimelines();
+          timelinesStatus.textContent = `${removed.name} is back.`;
+        };
+        timelinesStatus.append(undo);
+      }],
+    ].map(([label, title, action]) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = label === "Delete" ? "text-button danger" : "text-button";
+      button.textContent = label;
+      button.title = title;
+      button.setAttribute("aria-label", `${label} ${saved.name}`);
+      button.onclick = action;
+      return button;
+    });
+    item.append(name, count, ...actions);
+    return item;
+  }));
+  field("saved-empty").hidden = savedTimelines.length > 0;
+  const nameInput = field("timeline-name");
+  const existing = savedTimelines.some((saved) => saved.name.toLowerCase() === nameInput.value.trim().toLowerCase());
+  field("timeline-save").textContent = existing ? "Replace" : "Save";
+  field("csv-save").disabled = !clips.length;
+};
+document.querySelectorAll("[data-timelines-open]").forEach((button) => {
+  button.onclick = () => {
+    if (!activeMatch?.id) {
+      showToast("Choose a match first.");
+      return;
+    }
+    timelinesStatus.textContent = "";
+    field("timeline-name").value = "";
+    renderSavedTimelines();
+    timelinesDialog.showModal();
+  };
+});
+field("timeline-name").addEventListener("input", renderSavedTimelines);
+field("timeline-save-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const name = field("timeline-name").value.replace(/\s+/g, " ").trim().slice(0, 80);
+  if (!name) return;
+  if (!clips.length) {
+    timelinesStatus.textContent = "The timeline is empty: find or add clips first.";
+    return;
+  }
+  const entry = { id: crypto.randomUUID?.() || String(Date.now()), name, clips: structuredClone(clips),
+    selected: [...selected], saved_at: new Date().toISOString() };
+  const existing = savedTimelines.findIndex((saved) => saved.name.toLowerCase() === name.toLowerCase());
+  if (existing < 0 && savedTimelines.length >= 40) {
+    timelinesStatus.textContent = "A project keeps up to 40 timelines. Delete one first.";
+    return;
+  }
+  const next = [...savedTimelines];
+  if (existing >= 0) next[existing] = { ...entry, id: savedTimelines[existing].id };
+  else next.push(entry);
+  if (!timelinesFit(next)) {
+    timelinesStatus.textContent = "There is no room for this timeline: the saved ones are too big together. "
+      + "Delete one, or save the timeline as a clip list instead.";
+    return;
+  }
+  savedTimelines = next;
+  persistTimelines();
+  field("timeline-name").value = "";
+  renderSavedTimelines();
+  timelinesStatus.textContent = `${existing >= 0 ? "Replaced" : "Saved"} ${name}: ${clipCount(clips.length)}.`;
+});
+field("csv-save").onclick = async () => {
+  if (!clips.length) return;
+  const name = `${document.querySelector("[data-project-name]").value.trim() || "VizorPlay"} clips`;
+  try {
+    const text = clipsToCsv(clips, selected);
+    if (new Blob([text]).size > CLIP_LIST_LIMIT) throw new Error("This timeline is too long for one clip list.");
+    const result = await apiRequest("/api/timelines/csv", { method: "POST", body: JSON.stringify({ name, text }) });
+    timelinesStatus.textContent = `Saved ${result.saved.name}.`;
+    showSaved(result.saved, "Clip list");
+  } catch (error) {
+    timelinesStatus.textContent = error.message;
+    showSaveError(error.message, "Clip list");
+  }
+};
+document.querySelectorAll("[data-csv-load]").forEach((button) => {
+  button.onclick = () => {
+    csvMode = button.dataset.csvLoad;
+    field("csv-file").click();
+  };
+});
+field("csv-file").addEventListener("change", async (event) => {
+  const [file] = event.target.files;
+  event.target.value = "";
+  if (!file) return;
+  try {
+    if (file.size > 2_000_000) throw new Error("A clip list must be under 2 MB.");
+    const parsed = parseClipCsv(await file.text(), new Set((activeMatch?.matches || []).map((match) => match.id)));
+    const left = parsed.skipped ? ` ${parsed.skipped} row${parsed.skipped === 1 ? " was" : "s were"} not a clip and left out.` : "";
+    if (!parsed.clips.length) throw new Error(`There are no clips in ${file.name}.${left}`);
+    timelinesDialog.close();
+    if (csvMode === "add") {
+      addFoundClips(parsed.clips, { label: "Undo add", what: `Added from ${file.name}:` });
+      if (left) field("summary-note").textContent += left;
+      return;
+    }
+    const fresh = normaliseClips(parsed.clips.map(({ id, ...clip }) => clip));
+    openTimeline(fresh, parsed.selected.map((index) => fresh[index].id), `Opened ${file.name}: ${clipCount(fresh.length)}.${left}`);
+  } catch (error) {
+    timelinesStatus.textContent = error.message;
+    if (!timelinesDialog.open) showToast(error.message);
+  }
+});
+
+// Title cards: the teams and score of the match (or the project's name, for several matches).
+field("cards-from-match").onclick = () => {
+  const one = matchCount() < 2;
+  const home = activeMatch?.home_team || "";
+  const away = activeMatch?.away_team || "";
+  const scored = one && activeMatch?.home_score != null && activeMatch?.away_score != null
+    && `${activeMatch.home_score}` !== "" && `${activeMatch.away_score}` !== "";
+  const projectName = document.querySelector("[data-project-name]").value.trim();
+  const title = one && home && away
+    ? (scored ? `${home} ${activeMatch.home_score}-${activeMatch.away_score} ${away}` : `${home} v ${away}`)
+    : projectName || "Highlights";
+  field("intro-title").value = title.slice(0, 80);
+  // The project's name as the second line, unless it only names the match again ("Chelsea v Liverpool").
+  const sameMatch = (name) => name.toLowerCase().replace(/\s+(v|vs|vs\.|-)\s+/g, " v ") === `${home} v ${away}`.toLowerCase();
+  field("intro-subtitle").value = (one && projectName && projectName !== title && !sameMatch(projectName) ? projectName : "").slice(0, 120);
+  persistFilters();
+};
+
 // Editor shortcuts, ignored while typing in a field.
 document.querySelector(".editor").addEventListener("keydown", (event) => {
+  if (clips.length && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+      && (event.key === "ArrowLeft" || event.key === "ArrowRight")
+      && !event.target.closest("input, select, textarea, dialog, .clip-handle, [data-trim-handle]")) {
+    event.preventDefault(); // also keeps the window from going back a page
+    // The clip with keyboard focus on the timeline, or else the clip in the player.
+    const block = event.target.closest(".clip-block");
+    const from = block ? [...track.children].indexOf(block) : focusIndex;
+    reorder(from, from + (event.key === "ArrowLeft" ? -1 : 1));
+    return;
+  }
   if (!clips.length || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target.closest("dialog")) return;
   if (event.target.closest("input, select, textarea, summary, .clip-handle, [data-trim-handle]")) return;
   const key = event.key.toLowerCase();
   const clip = focused();
@@ -1806,6 +2738,15 @@ document.querySelector(".editor").addEventListener("keydown", (event) => {
     trimEdge(focusIndex, "start", video.currentTime, { seek: false });
   } else if (key === "o" && !fallbackMode) {
     trimEdge(focusIndex, "end", video.currentTime, { seek: false });
+  } else if (key === "f") {
+    event.preventDefault();
+    fullscreenToggle.toggle();
+  } else if (key === "d") {
+    event.preventDefault();
+    duplicateFocused();
+  } else if (key === "s" && !fallbackMode) {
+    event.preventDefault();
+    splitAtPlayhead();
   } else if ((key === "arrowleft" || key === "arrowright") && !fallbackMode && clip) {
     event.preventDefault();
     const step = (key === "arrowleft" ? -1 : 1) * (event.shiftKey ? 5 : 1);
@@ -1834,7 +2775,7 @@ annotateButton.addEventListener("click", async () => {
         ...(clip.match_id ? { source_match_id: clip.match_id } : {}), ...encodingSettings() }),
     });
     // annotateClip reports its own errors and leaves the page only once the clip is in the project.
-    const opened = await annotateClip(result.file.url, clip.label || `Clip ${focusIndex + 1}`, annotateButton, activeMatch.id);
+    const opened = await annotateClip(result.file.url, clipName(clip) || `Clip ${focusIndex + 1}`, annotateButton, activeMatch.id);
     if (!opened) annotateButton.replaceChildren(...content);
   } catch (error) {
     field("summary-note").textContent = `Could not prepare the clip for annotating: ${error.message}`;
@@ -1942,6 +2883,12 @@ field("quality").onchange = () => {
   field(key).addEventListener("change", () => (field("quality").value = "custom")),
 );
 document.querySelector(".export-settings").addEventListener("change", persistFilters);
+["input", "change"].forEach((type) => document.querySelector(".export-settings").addEventListener(type, refreshExportState));
+// The reel name follows the chosen format: Highlights.mp4 becomes Highlights.gif.
+field("output-format").addEventListener("change", () => {
+  const name = field("output-name");
+  name.value = name.value.replace(/\.(mp4|mov|mkv|gif)$/i, "") + field("output-format").value;
+});
 
 form.addEventListener("change", persistFilters);
 form.addEventListener("input", persistSoon);

@@ -41,8 +41,21 @@ def _moment_list(rows):
         "player": str(row.get("playerName", "") or ""),
         "moment": f"{row.get('type', '')} | {row.get('why', '')}",
         "score": round(float(row.get("score", 0) or 0), 2),
+        # Where the moment sits, so the page can show which reel picks share footage.
+        "part": f"{_json(row.get('match_id', 0))}-{_json(row.get('period_order', row.get('period', '')))}",
+        "at": _seconds(row),
     } for _, row in rows.iterrows()]})
     return ""
+
+
+def _seconds(row):
+    value = row.get("event_seconds")
+    try:
+        if value is None or value != value:
+            value = int(row.get("minute", 0) or 0) * 60 + int(row.get("second", 0) or 0)
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
 
 
 page._moment_list_html = _moment_list

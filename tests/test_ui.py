@@ -122,7 +122,10 @@ class SharedUiTests(unittest.TestCase):
         self.assertEqual(commands[:3], ["allow_foreground", "raise_folder_window", "window_fullscreen"])
         self.assertEqual(registered, commands)  # every command the app registers is checked, and no other
         # The player asks the engine for file paths with a secret only the app holds.
-        self.assertIn('command.env("VIZORPLAY_APP_SECRET", &secret)', shell)
+        # The engine gets the player's secret each time it starts, an automatic restart included.
+        self.assertIn('.env("VIZORPLAY_APP_SECRET", &self.secret)', shell.split("impl EngineSpec", 1)[1].split("\n}\n", 1)[0])
+        self.assertIn("spec.secret = player::EngineLink::new_secret();", shell)
+        self.assertLess(shell.index("spec.secret = player::EngineLink::new_secret();"), shell.index("let child = spec.spawn()?;"))
         config = json.loads((UI.parent / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
         self.assertTrue(config["app"]["withGlobalTauri"])
         capability = json.loads((UI.parent / "src-tauri/capabilities/engine-pages.json").read_text(encoding="utf-8"))
@@ -335,8 +338,12 @@ class SharedUiTests(unittest.TestCase):
         self.assertIn("Annotate", (UI / "save-clip.js").read_text(encoding="utf-8"))
         self.assertIn("data-render-annotate", (UI / "filters.html").read_text(encoding="utf-8"))
         self.assertIn("annotateClip(result.file.url", (UI / "filters.js").read_text(encoding="utf-8"))
-        # Intake only links to the Annotate tab (a nav item on every page); it offers no clip to annotate.
-        self.assertNotIn("annotate", (UI / "app.js").read_text(encoding="utf-8").lower())
+        # Intake only links to the Annotate tab (a nav item on every page); it offers no clip to annotate. Its footage
+        # preview can send the frame on show as a picture (Frame to Annotate), which is not a clip.
+        intake = (UI / "app.js").read_text(encoding="utf-8")
+        self.assertIn('import { frameButton } from "./picture-to-annotate.js";', intake)
+        for clip_to_annotate in ("annotate.html", "annotateClip", "/api/editor/clips", "data-render-annotate"):
+            self.assertNotIn(clip_to_annotate, intake)
         home = (UI / "index.html").read_text(encoding="utf-8").lower()
         self.assertEqual(home.count("annotate"), 2 * home.count('href="/annotate.html"'))  # each link and its label
 

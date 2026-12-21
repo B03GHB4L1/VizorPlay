@@ -272,7 +272,7 @@ def _audio_input(source: dict[str, Any]) -> list[str]:
     return ["-thread_queue_size", "1024", "-f", backend, "-i", name]
 
 
-def input_args(source: dict[str, Any]) -> tuple[list[str], str]:
+def input_args(source: dict[str, Any], use_ddagrab: bool = False) -> tuple[list[str], str]:
     """FFmpeg's input options, and where the sound comes from ("0:a:0?" or "1:a:0")."""
     where = source["system"]
     rate = str(FRAME_RATE)
@@ -292,7 +292,10 @@ def input_args(source: dict[str, Any]) -> tuple[list[str], str]:
         else:
             video = ["-thread_queue_size", "1024", "-f", "v4l2", "-i", source["video_id"]]
     elif where == "windows":
-        video = ["-thread_queue_size", "1024", "-f", "gdigrab", "-framerate", rate, "-draw_mouse", "1", "-i", "desktop"]
+        if use_ddagrab:
+            video = ["-thread_queue_size", "1024", "-f", "lavfi", "-i", f"ddagrab=framerate={rate}:draw_mouse=1"]
+        else:
+            video = ["-thread_queue_size", "1024", "-f", "gdigrab", "-framerate", rate, "-draw_mouse", "1", "-i", "desktop"]
     else:
         video = ["-thread_queue_size", "1024", "-f", "x11grab", "-framerate", rate, "-draw_mouse", "1",
                  "-i", source["video_id"]]
@@ -300,7 +303,17 @@ def input_args(source: dict[str, Any]) -> tuple[list[str], str]:
     return [*video, *sound], ("1:a:0" if sound else "0:a:0?")
 
 
-def video_filter(source: dict[str, Any]) -> list[str]:
+def video_filter(source: dict[str, Any], use_ddagrab: bool = False, encoder: str = "libx264") -> list[str]:
     """Even sizes for H.264, and screens no wider than 1920 pixels."""
     width = f"trunc(min({MAX_WIDTH}\\,iw)/2)*2" if source["kind"] == "screen" else "trunc(iw/2)*2"
-    return ["-vf", f"scale={width}:-2,format=yuv420p"]
+    chain = []
+    if use_ddagrab and source["kind"] == "screen" and source["system"] == "windows":
+        chain.append("hwdownload,format=bgra")
+    chain.append(f"scale={width}:-2")
+    if encoder == "h264_vaapi":
+        chain.append("format=nv12,hwupload")
+    elif encoder in ("h264_nvenc", "h264_qsv", "h264_amf"):
+        chain.append("format=nv12")
+    else:
+        chain.append("format=yuv420p")
+    return ["-vf", ",".join(chain)]

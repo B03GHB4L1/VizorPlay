@@ -94,9 +94,10 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertTrue((self.root / "matches.json.before-library").exists())  # the old file is kept
 
     def test_snapshots_survive_ports_restarts_and_delete_is_recoverable(self):
-        self.store.update_snapshot("Goals", {"filter_types": ["Goal"]})
+        self.store.update_snapshot("Goals", {"filter_types": ["Goal"], "player_filters": ["Player A"]})
         restarted = MatchStore(self.root)
         self.assertEqual(restarted.snapshots()["Goals"]["filter_types"], ["Goal"])
+        self.assertNotIn("player_filters", restarted.snapshots()["Goals"])
         restarted.update_snapshot("Goals", None)
         self.assertEqual(restarted.snapshots(), {})
         trash = list((self.root / "snapshot-trash").glob("*.json"))
