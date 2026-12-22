@@ -4404,8 +4404,9 @@ const drawStill = async (opened) => {
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
   const value = opened.annotations || { items: [] };
   await cutoutsReady(value.items || []);
-  const { shown } = overlayKey(value, 0, null, opened.clip);
-  for (let index = 0; index < shown.length; index += 2) drawItem(context, projectItems([shown[index]], null)[0], canvas.width, canvas.height, STILL_STATE, image);
+  const pitch = clipPitchTrack(value, opened.clip.width / opened.clip.height); // flat drawings lie on it, as with the picture open
+  const { shown, frame } = overlayKey(value, 0, pitch, opened.clip);
+  for (let index = 0; index < shown.length; index += 2) drawItem(context, projectItems([shown[index]], pitch?.at(frame)?.calibration || null)[0], canvas.width, canvas.height, STILL_STATE, image);
   return canvas;
 };
 const stillOf = (id) => {

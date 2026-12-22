@@ -423,6 +423,24 @@ def exercise_split_and_fullscreen(page, evidence):
     expect(page.locator('.clip-block')).to_have_count(1)
     add = page.get_by_role("button", name="Add to timeline")
     expect(add).to_be_visible()
+    # Changing the filters keeps the timeline, trims and all (the bug of 2026-12-22 emptied it, so there was
+    # nothing left to add to), and so does a search that finds nothing.
+    goal, half = page.locator('input[name="action"][value="Goal"]'), page.locator('input[name="half"]')
+    press = "control => control.click()"  # the filters are in collapsed sections here
+    goal.evaluate(press)
+    page.locator('[data-clear-players]').evaluate(press)
+    half.nth(2).evaluate(press)
+    expect(page.locator('[data-summary-half]')).to_have_text("2nd half only")
+    expect(page.locator('[data-summary-note]')).to_have_text(re.compile("^1 clip on the timeline"))
+    goal.evaluate(press)
+    find = page.get_by_role("button", name="Find clips", exact=True)
+    find.click()
+    expect(find).to_be_enabled(timeout=30000)
+    expect(page.locator('.clip-block')).to_have_count(1)
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).to_have_value("0:03.5")
+    half.nth(0).evaluate(press)
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    expect(page.locator('.clip-block')).to_have_count(1)
     add.click()
     # The same filters find the same goal: it is added again, after the trimmed one, which keeps its trim.
     expect(page.locator('.clip-block')).to_have_count(2)

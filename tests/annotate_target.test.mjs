@@ -41,3 +41,17 @@ test("with no session to join, or no list to read, the clip goes to a new sessio
   globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
   assert.deepEqual(await chooseSession("p1", null), { sessionId: null, unasked: true });
 });
+
+test("a second press while the sessions are being read does nothing, so one clip is not sent twice", async () => {
+  let answer;
+  let reads = 0;
+  globalThis.fetch = () => {
+    reads += 1;
+    return new Promise((resolve) => { answer = resolve; });
+  };
+  const first = chooseSession("p1", null);
+  assert.equal(await chooseSession("p1", null), null);
+  answer({ ok: true, json: async () => ({ sessions: [] }) });
+  assert.deepEqual(await first, { sessionId: null, unasked: true });
+  assert.equal(reads, 1);
+});

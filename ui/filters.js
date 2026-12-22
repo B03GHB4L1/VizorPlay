@@ -2,7 +2,7 @@ import { saveProject, flushProject, newProject, rememberProject } from "./projec
 import { annotateClip, revealFolder, saveClip, showSaved, showSaveError } from "./save-clip.js";
 import { chooseSession } from "./annotate-target.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
-import { createPlayer } from "./player.js?v=6";
+import { createPlayer } from "./player.js?v=7";
 import { frameButton } from "./picture-to-annotate.js";
 import { fullscreenButton } from "./fullscreen-player.js";
 import {
@@ -77,6 +77,7 @@ let activeJobIds = []; // an export of one reel per match runs one job per match
 let toastTimer;
 let corrections = [];
 let previewRevision = 0;
+let filterRevision = 0;
 let previewBusy = false;
 let shotsAndKeyPasses = false;
 let restoringProject = false;
@@ -556,8 +557,7 @@ const resetFilters = () => {
   const bothTeams = form.querySelector('input[name="team"][value=""]');
   if (bothTeams) bothTeams.checked = true;
   renderPlayers();
-  resetPreview();
-  updateSummary();
+  filtersChanged();
 };
 
 const applyOptions = (options = {}) => {
@@ -706,7 +706,7 @@ const renderCorrections = () => {
     remove.onclick = () => {
       corrections.splice(index, 1);
       renderCorrections();
-      resetPreview();
+      filtersChanged();
       persistFilters();
     };
     row.append(label, remove);
@@ -734,6 +734,16 @@ const resetPreview = () => {
   showRailActions();
   refreshExportState();
   field("summary-note").textContent = "Find clips to build the timeline.";
+};
+
+// The filters choose what the next search finds. The clips already on the timeline stay, with their edits, so
+// "Add to timeline" can add another search to them.
+const filtersChanged = () => {
+  filterRevision++;
+  field("summary-note").textContent = clips.length
+    ? `${clipCount(clips.length)} on the timeline. Add to timeline keeps them; Find clips starts a new timeline.`
+    : "Find clips to build the timeline.";
+  updateSummary();
 };
 
 // Which footage a clip plays: its match's video for its period.
@@ -861,9 +871,10 @@ const showClip = async (index, { play = false, at } = {}) => {
     const url = await sourceFor(clip);
     if (generation !== previewRevision || clip !== focused()) return;
     await loadSource(url);
+    // Another clip was chosen while this one's file was opening: what opened is that clip's.
+    if (generation !== previewRevision || clip !== focused()) return;
     video.dataset.period = sourceKey(clip);
     showCoverFor(clip);
-    if (clip !== focused()) return;
     if (!draggingEdge) renderTrimPanel(); // the footage length now bounds the trim bar
     video.currentTime = at ?? clip.start;
     video.playbackRate = clip.speed || 1;
@@ -871,6 +882,7 @@ const showClip = async (index, { play = false, at } = {}) => {
     if (play) await video.play();
   } catch (error) {
     if (error.name === "AbortError" || error.name === "NotAllowedError") return;
+    if (generation !== previewRevision || clip !== focused()) return;
     enterFallback(error.message);
   }
 };
@@ -1389,10 +1401,10 @@ const renderClip = async () => {
     video.dataset.src = result.file.url;
     video.src = result.file.url;
     const save = field("render-download");
-    save.onclick = () => saveClip(result.file.url, clip.label || `Clip ${focusIndex + 1}`, save);
+    save.onclick = () => saveClip(result.file.url, clipName(clip) || `Clip ${focusIndex + 1}`, save);
     save.hidden = false;
     const annotate = field("render-annotate");
-    annotate.onclick = () => annotateClip(result.file.url, clip.label || `Clip ${focusIndex + 1}`, annotate, activeMatch.id);
+    annotate.onclick = () => annotateClip(result.file.url, clipName(clip) || `Clip ${focusIndex + 1}`, annotate, activeMatch.id);
     annotate.hidden = false;
     field("render-status").textContent = "Clip ready";
   } catch (error) {
@@ -1534,7 +1546,7 @@ const renderMatchesPanel = async () => {
     box.value = match.id;
     box.checked = true;
     box.disabled = !match.has_events;
-    box.addEventListener("change", () => { resetPreview(); updateSummary(); persistSoon(); });
+    box.addEventListener("change", () => { filtersChanged(); persistSoon(); });
     const name = document.createElement("span");
     name.textContent = match.title;
     const state = document.createElement("small");
@@ -1705,12 +1717,8 @@ const buildPreview = async ({ add = false } = {}) => {
     return;
   }
   const adding = add && clips.length > 0;
-  // A timeline that is replaced can be brought back, edits and all.
-  const previous = clips.length && !adding
-    ? { clips: clips.map((clip) => ({ ...clip })), selected: new Set(selected), focusIndex, scope: exportScope() }
-    : null;
-  if (!adding) resetPreview();
   const generation = previewRevision;
+  const asked = filterRevision;
   previewBusy = true;
   const button = form.querySelector("[type=submit]");
   const buttons = [button, field("add-clips")];
@@ -1725,14 +1733,26 @@ const buildPreview = async ({ add = false } = {}) => {
       }),
     });
     if (generation !== previewRevision) return;
+    if (asked !== filterRevision) {
+      field("summary-note").textContent = "The filters changed while the clips were being found. Find clips again.";
+      return;
+    }
     if (adding) {
       addFoundClips(result.windows);
       return;
     }
+    if (clips.length && !result.windows?.length) {
+      field("summary-note").textContent = "No matching clips. Adjust the filters. The timeline is as it was.";
+      return;
+    }
+    remember("Undo new timeline"); // the timeline replaced here can be brought back, edits and all
+    const undo = lastRemoved;
+    previewRevision++;
+    video.pause();
     setRadio("export-scope", "all");
     showClips(result.windows);
-    if (previous) {
-      lastRemoved = { kind: "replace", ...previous, label: "Undo new timeline" };
+    if (undo) {
+      lastRemoved = undo;
       renderTimeline();
     }
     await persistFilters();
@@ -1851,16 +1871,14 @@ matchSelect.addEventListener("change", async () => {
 
 teamOptions.addEventListener("change", () => {
   renderPlayers();
-  resetPreview();
-  updateSummary();
+  filtersChanged();
 });
 
 form.addEventListener("input", (event) => {
   if (event.target.closest("#snapshots, #corrections")) return;
   if (event.target.name === "action" || event.target.name === "qualifier")
     shotsAndKeyPasses = false;
-  resetPreview();
-  updateSummary();
+  filtersChanged();
 });
 
 form.addEventListener("submit", async (event) => {
@@ -1872,28 +1890,24 @@ field("select-all-actions").addEventListener("click", () => {
   form.querySelectorAll('input[name="action"]').forEach((input) => {
     input.checked = true;
   });
-  resetPreview();
-  updateSummary();
+  filtersChanged();
 });
 
 field("clear-actions").addEventListener("click", () => {
   setCheckedValues("action");
-  resetPreview();
-  updateSummary();
+  filtersChanged();
 });
 
 field("select-all-players").addEventListener("click", () => {
   form.querySelectorAll('input[name="player"]').forEach((input) => {
     input.checked = true;
   });
-  resetPreview();
-  updateSummary();
+  filtersChanged();
 });
 
 field("clear-players").addEventListener("click", () => {
   setCheckedValues("player");
-  resetPreview();
-  updateSummary();
+  filtersChanged();
 });
 
 document.querySelectorAll("[data-preset]").forEach((button) => {
@@ -1986,7 +2000,7 @@ field("add-correction").onclick = () => {
     });
     correctionFields.forEach((name) => { field(name).value = ""; });
     renderCorrections();
-    resetPreview();
+    filtersChanged();
     persistFilters();
   } catch (error) {
     showToast(error.message);
@@ -2828,7 +2842,7 @@ async function annotateMany(targets) {
         method: "POST",
         body: JSON.stringify({
           project_id: activeMatch.id, media: String(result.file.url).split("/").pop(),
-          name: clip.label || `Clip ${clips.indexOf(clip) + 1}`,
+          name: clipName(clip) || `Clip ${clips.indexOf(clip) + 1}`,
           ...(session ? { session_id: session.id } : { session_name: sessionName }),
         }),
       });

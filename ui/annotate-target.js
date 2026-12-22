@@ -25,6 +25,7 @@ const loadChoices = async (projectId) => {
 };
 
 let open = null; // the menu on show, so a second press closes it rather than stacking another
+let asking = false; // the sessions are being read, for a menu about to show
 
 /**
  * Ask where `count` clip(s) go, in a menu under `anchor`. Resolves to {sessionId: null} for a new session,
@@ -38,11 +39,15 @@ export async function chooseSession(projectId, anchor, { count = 1 } = {}) {
     open.close(null);
     return null;
   }
+  if (asking) return null; // a second press before the menu shows: the first one is being answered
   let choices;
+  asking = true;
   try {
     choices = await loadChoices(projectId);
   } catch {
     return { sessionId: null, unasked: true };
+  } finally {
+    asking = false;
   }
   if (!choices.length) return { sessionId: null, unasked: true };
   return new Promise((resolve) => {
