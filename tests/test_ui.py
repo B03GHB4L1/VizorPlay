@@ -419,6 +419,18 @@ class SharedUiTests(unittest.TestCase):
         sequence = (UI / "annotate" / "sequence.js").read_text(encoding="utf-8")
         self.assertNotIn("session.pictures", sequence)
         self.assertIn('const local = Object.assign(el("option", "", "From this computer…"), { value: LOCAL });', sequence)
+        # Frame to Annotate asks too, before it captures; with no session yet the frame goes to Match frames.
+        frame = (UI / "picture-to-annotate.js").read_text(encoding="utf-8")
+        self.assertIn("const target = await chooseSession(projectId, anchor);", frame)
+        self.assertIn('const to = target.sessionId || (target.unasked ? "frames" : "new");', frame)
+        self.assertLess(frame.index("await chooseSession(projectId, anchor)"), frame.index('busy("Capturing...")'))
+        self.assertIn("anchor: button,", frame)
+        # A picture open in a session with a video exports the whole session as one video as well as itself.
+        html = (UI / "annotate.html").read_text(encoding="utf-8")
+        self.assertIn("data-export-session hidden", html)
+        editor = (UI / "annotate.js").read_text(encoding="utf-8")
+        self.assertIn('$("[data-export-session]").onclick = () => { if (pictureSession) exportSequence(pictureSession); };', editor)
+        self.assertIn('session.clips.some((each) => each.media !== "picture")', editor)
         self.assertIn("await addLocalClips(projectId, session.id, { status, bar, stop })", library)
 
     def test_board_from_frame_is_wired_and_hides_the_transport_while_marking(self):

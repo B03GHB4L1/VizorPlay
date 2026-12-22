@@ -89,7 +89,8 @@ test("frameToAnnotate takes the app player's own frame, at its full size", async
   assert.equal(drawn.length, 1);
   assert.equal(drawn[0][0], frame, "the player's frame is drawn, not the page's video element");
   assert.ok(frame.closed);
-  assert.equal(sent[0][0], "/api/editor-pictures/p1?to=frames");
+  // With no session to choose (the list here cannot be read), the frame goes to the project's frames session.
+  assert.deepEqual(sent.map(([url]) => url), ["/api/editor-sessions/p1", "/api/editor-pictures/p1?to=frames"]);
   assert.match(messages[0], /stop here/);
 });
 
@@ -107,4 +108,14 @@ test("frameToAnnotate draws the element itself while the page's own player has t
   await frameToAnnotate(video, "Code", { projectId: "p1", onStatus() {} });
   assert.equal(grabbed, false);
   assert.equal(drawn[0][0], video);
+});
+
+test("sendPicture sends a chosen session's id as where the picture goes", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    return { ok: true, json: async () => ({ clip: { id: "c1" }, session: { id: "s0123456789abcdef", name: "Press", count: 3 } }) };
+  });
+  await sendPicture("p1", new Blob([]), "x.png", "s0123456789abcdef");
+  assert.equal(calls[0], "/api/editor-pictures/p1?to=s0123456789abcdef");
 });

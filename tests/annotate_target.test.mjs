@@ -34,10 +34,10 @@ test("with no session to join, or no list to read, the clip goes to a new sessio
     asked.push(path);
     return { ok: true, json: async () => ({ sessions: [session("s5", "Empty", 0)] }) };
   };
-  assert.deepEqual(await chooseSession("p 1", null), { sessionId: null });
+  assert.deepEqual(await chooseSession("p 1", null), { sessionId: null, unasked: true });
   assert.deepEqual(asked, ["/api/editor-sessions/p%201"]);
   globalThis.fetch = async () => ({ ok: false, json: async () => ({ error: "broken" }) });
-  assert.deepEqual(await chooseSession("p1", null, { count: 3 }), { sessionId: null });
+  assert.deepEqual(await chooseSession("p1", null, { count: 3 }), { sessionId: null, unasked: true });
   globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
-  assert.deepEqual(await chooseSession("p1", null), { sessionId: null });
+  assert.deepEqual(await chooseSession("p1", null), { sessionId: null, unasked: true });
 });

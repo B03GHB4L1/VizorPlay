@@ -4,6 +4,7 @@
 // drawn here and sent as a PNG, and a picture over 4096 pixels on a side is made smaller first.
 
 import { paintCover } from "./cover-boxes.js";
+import { chooseSession } from "./annotate-target.js";
 
 const MAX_SIDE = 4096; // app/telestration/pictures.py
 const MAX_BYTES = 20_000_000;
@@ -45,12 +46,13 @@ export const pictureFor = async (file) => {
 };
 
 /**
- * Keep `blob` in project `projectId` as a picture to annotate. `to`: "new" (a session of its own) or "frames" (the
- * project's session for frames from the players). Answers {clip, session: {id, name, count}}.
+ * Keep `blob` in project `projectId` as a picture to annotate. `to`: "new" (a session of its own), "frames" (the
+ * project's session for frames from the players) or a session's id (the end of that session). Answers
+ * {clip, session: {id, name, count}}.
  */
 export const sendPicture = async (projectId, blob, name, to = "new") => {
   if (!projectId) throw new Error("Open a saved project first; pictures are kept with a project.");
-  const response = await fetch(`/api/editor-pictures/${encodeURIComponent(projectId)}?to=${to}`, {
+  const response = await fetch(`/api/editor-pictures/${encodeURIComponent(projectId)}?to=${encodeURIComponent(to)}`, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(name || "") },
     body: blob,
@@ -74,11 +76,12 @@ const activeProjectId = () => new URLSearchParams(window.location.search).get("p
   || sessionStorage.getItem("clipmaker.active-match") || "";
 
 /**
- * Capture the frame on show in `video` and open it in Annotate, in the project's frames session. `name` says where it
- * came from ("Filter: Saka 34'"); the video's time is added. `onStatus(text, failed)` reports; the page then leaves
- * for the editor, which says which session the picture is in.
+ * Capture the frame on show in `video` and open it in Annotate. The "Annotate in" menu under `anchor` asks which
+ * session it joins (a new one, or any the project has); with no session yet it goes to the project's frames session.
+ * `name` says where it came from ("Filter: Saka 34'"); the video's time is added. `onStatus(text, failed)` reports;
+ * the page then leaves for the editor, which says which session the picture is in.
  */
-export const frameToAnnotate = async (video, name, { projectId = activeProjectId(), button = null, onStatus = () => {} } = {}) => {
+export const frameToAnnotate = async (video, name, { projectId = activeProjectId(), button = null, anchor = null, onStatus = () => {} } = {}) => {
   const label = button?.textContent;
   const busy = (text) => { if (button) { button.disabled = true; button.textContent = text; } };
   const idle = () => { if (button) { button.disabled = false; button.textContent = label; } };
@@ -86,6 +89,13 @@ export const frameToAnnotate = async (video, name, { projectId = activeProjectId
     if (!projectId) throw new Error("Open a saved project first; pictures are kept with a project.");
     if (!video || video.readyState < 2) throw new Error("There is no picture on show yet. Wait for the video to load, then try again.");
     video.pause();
+    // Asked first: the frame on show stays put while the menu is open, and nothing is sent if it is closed.
+    const target = await chooseSession(projectId, anchor);
+    if (!target) {
+      idle();
+      return null;
+    }
+    const to = target.sessionId || (target.unasked ? "frames" : "new");
     busy("Capturing...");
     let blob;
     try {
@@ -101,7 +111,7 @@ export const frameToAnnotate = async (video, name, { projectId = activeProjectId
       if (error?.name === "SecurityError") throw new Error("This video's frames cannot be read in the page, so the frame could not be captured.");
       throw error;
     }
-    const { clip, session } = await sendPicture(projectId, blob, `${name || "Frame"} ${clock(video.currentTime)}.png`, "frames");
+    const { clip, session } = await sendPicture(projectId, blob, `${name || "Frame"} ${clock(video.currentTime)}.png`, to);
     onStatus(`Frame added to the session “${session.name}” in Annotate. Opening it...`);
     busy("Opening...");
     const { flushProject } = await import("./projects.js");
@@ -126,7 +136,7 @@ export const frameButton = (video, { name = () => "Frame", className = "native-b
   button.type = "button";
   button.className = `${className} frame-to-annotate`;
   button.innerHTML = `${FRAME_ICON}<span>Frame to Annotate</span>`;
-  button.title = "Capture the frame on show and open it in Annotate as a picture to draw on. It goes in the project's “Match frames” session.";
+  button.title = "Capture the frame on show and open it in Annotate as a picture to draw on, in a new session or one you already have.";
   const report = onStatus || (async (text, failed) => {
     if (!failed) return;
     const { showSaveError } = await import("./save-clip.js");
@@ -136,6 +146,7 @@ export const frameButton = (video, { name = () => "Frame", className = "native-b
     const label = button.querySelector("span");
     frameToAnnotate(typeof video === "function" ? video() : video, name(), {
       projectId: typeof projectId === "function" ? projectId() : projectId,
+      anchor: button,
       button: label ? { set disabled(value) { button.disabled = value; }, get textContent() { return label.textContent; }, set textContent(text) { label.textContent = text; } } : button,
       onStatus: report,
     });

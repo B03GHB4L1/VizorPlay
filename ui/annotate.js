@@ -3875,6 +3875,7 @@ const screenshot = async (button) => {
 // ---------------------------------------------------------------------------
 let exporting = null; // {session | sessions, job, cancelled}
 let sequence = null; // the sequence strip's controller (annotate/sequence.js)
+let pictureSession = null; // the session of the open picture, when it can export as one video
 const exportPanel = $("[data-export-panel]");
 const exportStatus = (text, share) => {
   exportPanel.hidden = false;
@@ -3884,6 +3885,7 @@ const exportStatus = (text, share) => {
 const endExport = (text) => {
   exporting = null;
   $("[data-export]").disabled = false;
+  $("[data-export-session]").disabled = false;
   $("[data-export-cancel]").disabled = false;
   if (text) {
     exportStatus(text, 0);
@@ -4066,6 +4068,7 @@ const exportSequence = async (session) => {
   const run = { sessions: [], job: null, cancelled: false };
   exporting = run;
   $("[data-export]").disabled = true;
+  $("[data-export-session]").disabled = true;
   exportStatus("Starting sequence export...", 0);
   const videos = session.clips.filter((each) => each.media !== "picture");
   const count = videos.length;
@@ -4077,7 +4080,9 @@ const exportSequence = async (session) => {
         // A picture is drawn here with its drawings, at its own size, and held for its seconds (fitted to the
         // first video's frame, on black, by the engine).
         exportStatus(`Drawing ${entry.name}...`, (done / Math.max(1, count)) * DRAWING_SHARE);
-        const canvas = await stillOf(entry.id);
+        // The open picture is drawn as it is now; the others as saved.
+        const canvas = entry.id === clipId && isPicture()
+          ? await drawStill({ clip, annotations: doc.value, url: still.src }) : await stillOf(entry.id);
         const png = await new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The picture could not be drawn."))), "image/png"));
         const response = await fetch("/api/editor-sequences/cards", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: png });
         const payload = await response.json().catch(() => ({}));
@@ -4197,6 +4202,7 @@ const wire = () => {
   $("[data-redo]").onclick = () => doc.redo();
   $("[data-screenshot]").onclick = (event) => screenshot(event.currentTarget);
   $("[data-export]").onclick = exportVideo;
+  $("[data-export-session]").onclick = () => { if (pictureSession) exportSequence(pictureSession); };
   $("[data-export-cancel]").onclick = cancelExport;
   $("[data-from]").onchange = (event) => setTiming("from", Number(event.target.value));
   $("[data-to]").onchange = (event) => setTiming("to", Number(event.target.value));
@@ -4727,6 +4733,12 @@ async function showPicture(opened) {
     const sessions = await loadSessions(projectId);
     const session = sessions.find((each) => each.clips.some((each) => each.id === clipId));
     if (!session) return;
+    // A session with a video exports as one video from here too; this picture alone still exports as a picture.
+    if (session.items.length > 1 && session.clips.some((each) => each.media !== "picture")) {
+      pictureSession = session;
+      $("[data-export-session]").hidden = false;
+      exportButton.classList.replace("annotate-export-button", "annotate-shot");
+    }
     const place = session.clips.findIndex((each) => each.id === clipId);
     const note = $("[data-picture-session]");
     const link = (text, label, clipIndex) => {

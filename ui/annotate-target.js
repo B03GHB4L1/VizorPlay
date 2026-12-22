@@ -29,6 +29,7 @@ let open = null; // the menu on show, so a second press closes it rather than st
 /**
  * Ask where `count` clip(s) go, in a menu under `anchor`. Resolves to {sessionId: null} for a new session,
  * {sessionId, name} for an existing one, or null when the analyst closes the menu (Esc, a click elsewhere, Tab).
+ * When nothing was asked the answer is {sessionId: null, unasked: true}, so a caller can keep its own default.
  * When the project has no session yet it resolves to a new session without asking. If the sessions cannot be
  * read the clip still goes to a new session (what every Annotate button did before sessions could be joined).
  */
@@ -41,9 +42,9 @@ export async function chooseSession(projectId, anchor, { count = 1 } = {}) {
   try {
     choices = await loadChoices(projectId);
   } catch {
-    return { sessionId: null };
+    return { sessionId: null, unasked: true };
   }
-  if (!choices.length) return { sessionId: null };
+  if (!choices.length) return { sessionId: null, unasked: true };
   return new Promise((resolve) => {
     const host = document.fullscreenElement || document.body; // a full-screen player shows only its own subtree
     const menu = document.createElement("div");
@@ -88,9 +89,12 @@ export async function chooseSession(projectId, anchor, { count = 1 } = {}) {
       const rect = anchor?.getBoundingClientRect?.() || { left: 16, right: 16, top: 16, bottom: 16 };
       const width = menu.offsetWidth;
       const height = menu.offsetHeight;
-      const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8);
+      // The page's own width and height, without its scroll bars, so the menu never sits under one.
+      const viewWidth = document.documentElement?.clientWidth || window.innerWidth;
+      const viewHeight = document.documentElement?.clientHeight || window.innerHeight;
+      const left = Math.min(Math.max(8, rect.left), viewWidth - width - 8);
       const below = rect.bottom + 6;
-      const top = below + height <= window.innerHeight - 8 ? below : Math.max(8, rect.top - height - 6);
+      const top = below + height <= viewHeight - 8 ? below : Math.max(8, rect.top - height - 6);
       menu.style.left = `${Math.round(left)}px`;
       menu.style.top = `${Math.round(top)}px`;
     };
