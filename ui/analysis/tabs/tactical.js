@@ -4,6 +4,7 @@
 import { projectRequest } from "../../projects.js";
 import { saveClipButton, plotlyConfig } from "../../save-clip.js";
 import { el, loadPlotly } from "../dom.js";
+import { keepPlaces } from "../pitch-places.js";
 import { reelClips, reelSeconds } from "../reel-spans.js";
 
 // Tabs whose single pitch map sits beside its controls and stats, not under them.
@@ -48,7 +49,7 @@ const pitchLayout = (target, figure) => {
   const natural = plotWidth * ratio + (used.t ?? 100) + (used.b ?? 80);
   // Capped so the whole pitch fits the window.
   adjusted.height = Math.round(Math.min(Math.max(natural, (narrow ? 240 : 360) + labelRoom), Math.max(420, window.innerHeight - 120) + labelRoom));
-  return adjusted;
+  return Object.assign(adjusted, keepPlaces(adjusted, adjusted.height, used, layout.height));
 };
 
 // Classic panels use inline-styled HTML built from match data; keep only

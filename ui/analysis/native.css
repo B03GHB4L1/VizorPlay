@@ -169,7 +169,7 @@ button.native-moment-row[aria-pressed="true"] { background: #eef8cf; box-shadow:
 .native-metrics .native-stat-values b { font-size: 16px; }
 .native-tab-controls { padding: 4px 0; }
 .native-check { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
-.native-match-list { display: grid; gap: 4px; margin: 0; padding: 6px 8px; border: 1px solid var(--cm-rule); max-height: 180px; overflow: auto; }
+.native-match-list { display: grid; gap: 4px; margin: 0; padding: 6px 8px; border: 1px solid var(--cm-rule); max-height: max(180px, 40vh); overflow: auto; }
 .native-info { padding: 8px 10px; border: 1px solid var(--cm-rule); }
 .native-html { font-size: 12px; overflow-x: auto; }
 .native-markdown p, .native-markdown h4 { margin: 0 0 6px; font-size: 12px; }
