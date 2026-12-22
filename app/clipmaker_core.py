@@ -1313,8 +1313,8 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
                 if effects.get("caption"):
                     caption_file = f"cap_{part:04d}.txt"
                     size = _reel_effects.caption_size(picture_size.get("height") or 1080)
-                    with open(os.path.join(effects_dir(), caption_file), "w", encoding="utf-8") as handle:
-                        handle.write(_reel_effects.wrap_caption(effects["caption"], picture_size.get("width") or 1920, size))
+                    _reel_effects.write_text(os.path.join(effects_dir(), caption_file),
+                                             _reel_effects.wrap_caption(effects["caption"], picture_size.get("width") or 1920, size))
                 graph, seconds = _reel_effects.part_graph(
                     picture, duration, rate, effects, start=start, caption_file=caption_file, fade=fade,
                     height=picture_size.get("height") or 1080, sound=bool(sound))
@@ -1385,15 +1385,13 @@ def run_clip_maker(config, log_queue, progress_queue, cancel_event=None):
             rate = rate if rate != "0" else "25"
             seconds = float(config.get("card_seconds") or 3.0)
             fade = float(config.get("fade_seconds") or 0.0)
-            size = max(24, round(height * 0.075))
+            title_text, subtitle_text = _reel_effects.card_texts(card, width, height)
             title_file = f"card_{part:04d}_title.txt"
-            with open(os.path.join(effects_dir(), title_file), "w", encoding="utf-8") as handle:
-                handle.write(_reel_effects.wrap_caption(card["title"], width, size))
+            _reel_effects.write_text(os.path.join(effects_dir(), title_file), title_text)
             subtitle_file = ""
-            if card.get("subtitle"):
+            if subtitle_text:
                 subtitle_file = f"card_{part:04d}_subtitle.txt"
-                with open(os.path.join(effects_dir(), subtitle_file), "w", encoding="utf-8") as handle:
-                    handle.write(card["subtitle"])
+                _reel_effects.write_text(os.path.join(effects_dir(), subtitle_file), subtitle_text)
             _before, video = _video_encoder.video_args(encoder, ffmpeg_bin, int(video_crf), encoder_preset)
             graph = _reel_effects.card_graph(card, seconds, width, height, fade, title_file, subtitle_file)
             cmd = [

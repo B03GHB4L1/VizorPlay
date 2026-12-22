@@ -113,6 +113,12 @@ def output_seconds(duration: float, effects: dict[str, Any]) -> float:
     return duration / float(effects.get("speed") or 1.0) + float(effects.get("freeze_hold") or 0.0)
 
 
+def write_text(path: str, text: str) -> None:
+    """A text file for drawtext. Line ends stay "\n": Windows' "\r\n" is drawn as two line breaks."""
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
 def wrap_caption(text: str, width: int, font_size: int) -> str:
     """At most two lines that fit the picture (Geist Mono is 0.6 em wide); longer text ends in an ellipsis."""
     per_line = max(12, int(width * 0.86 / (font_size * 0.6)))
@@ -181,20 +187,38 @@ def part_graph(picture: list[str], duration: float, rate: str, effects: dict[str
     return graph, seconds
 
 
+def card_sizes(height: int) -> tuple[int, int]:
+    """The title's and the subtitle's font size."""
+    return max(24, round(height * 0.075)), max(16, round(height * 0.04))
+
+
+def card_texts(card: dict[str, str], width: int, height: int) -> tuple[str, str]:
+    """The card's title and subtitle, each on at most two lines that fit the picture."""
+    def centred(text: str, size: int) -> str:
+        lines = wrap_caption(text, width, size).split("\n")  # one width for every character, so spaces centre a line
+        return "\n".join(line.center(max(map(len, lines))).rstrip() for line in lines)
+
+    title, sub = card_sizes(height)
+    return centred(card["title"], title), centred(card["subtitle"], sub) if card.get("subtitle") else ""
+
+
 def card_graph(card: dict[str, str], seconds: float, width: int, height: int, fade: float,
                title_file: str, subtitle_file: str = "") -> str:
     """A title card from a plain colour input [0:v]: title in white, subtitle in the brand lime, a short lime bar."""
-    title = max(24, round(height * 0.075))
-    sub = max(16, round(height * 0.04))
+    title, sub = card_sizes(height)
+    # A second title line moves the bar up and the subtitle down by half a line each (Geist Mono's is 1.3 em).
+    title_text, _subtitle = card_texts(card, width, height)
+    spacing = round(title * 0.2)
+    extra = round(title_text.count("\n") * (title * 1.3 + spacing) / 2)
     bar_w, bar_h = round(width * 0.06), max(4, round(height * 0.008))
     parts = [
-        f"drawbox=x=(iw-{bar_w})/2:y=ih/2-{title}-{bar_h * 4}:w={bar_w}:h={bar_h}:color={CARD_ACCENT}:t=fill",
+        f"drawbox=x=(iw-{bar_w})/2:y=ih/2-{title + extra}-{bar_h * 4}:w={bar_w}:h={bar_h}:color={CARD_ACCENT}:t=fill",
         f"drawtext=fontfile={FONT_FILE}:textfile={title_file}:expansion=none:fontcolor=white:fontsize={title}"
-        f":line_spacing={round(title * 0.2)}:x=(w-text_w)/2:y=h/2-text_h/2-{round(sub * 0.5) if subtitle_file else 0}",
+        f":line_spacing={spacing}:x=(w-text_w)/2:y=h/2-text_h/2-{round(sub * 0.5) if subtitle_file else 0}",
     ]
     if subtitle_file:
         parts.append(f"drawtext=fontfile={FONT_FILE}:textfile={subtitle_file}:expansion=none:fontcolor={CARD_ACCENT}"
-                     f":fontsize={sub}:x=(w-text_w)/2:y=h/2+{round(title * 0.6)}")
+                     f":fontsize={sub}:line_spacing={round(sub * 0.25)}:x=(w-text_w)/2:y=h/2+{round(title * 0.6) + extra}")
     parts += _fades("video", seconds, fade)
     parts.append("format=yuv420p")
     return f"[0:v]{','.join(parts)}[v]"

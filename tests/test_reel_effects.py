@@ -198,6 +198,37 @@ class RenderTests(unittest.TestCase):
         self.assertLess(np.median(card), 40)
         self.assertLess(self.loudness(files[0], 0.2, 1.8), 50)  # cards are silent
 
+    def test_long_card_texts_fit_the_picture_without_running_into_each_other(self):
+        width, height = 640, 360
+        card = {"title": "Wolverhampton Wanderers 2-1 Brighton & Hove Albion",
+                "subtitle": "Second-half pressing sequences and transitions, analysed for the Tuesday review meeting"}
+        ffmpeg = ve.find_text_ffmpeg(__import__("imageio_ffmpeg").get_ffmpeg_exe())
+        if ffmpeg is None:
+            self.skipTest("no FFmpeg here draws text")
+        folder = self.root / "longcard"
+        folder.mkdir()
+        (folder / fx.FONT_FILE).write_bytes((ROOT / "ui" / "assets" / "fonts" / "GeistMono-Variable.ttf").read_bytes())
+        for name, text in zip(("title.txt", "sub.txt"), fx.card_texts(card, width, height)):
+            self.assertEqual(text.count("\n"), 1)
+            fx.write_text(str(folder / name), text)
+            self.assertNotIn(b"\r", (folder / name).read_bytes())  # drawtext draws "\r\n" as two line breaks
+        done = subprocess.run(
+            [ffmpeg, "-v", "error", "-f", "lavfi", "-i", f"color=c={fx.CARD_INK}:s={width}x{height}:r=5:d=1",
+             "-filter_complex", fx.card_graph(card, 1, width, height, 0, "title.txt", "sub.txt"), "-map", "[v]",
+             "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], cwd=folder, capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        picture = np.frombuffer(done.stdout, np.uint8).reshape(height, width, 3).astype(int)
+        white = picture[..., 2] > 200  # only the title has much blue in it
+        lime = (picture[..., 1] > 150) & (picture[..., 2] < 90)
+        title = np.flatnonzero(white.any(axis=1))
+        green = np.flatnonzero(lime.sum(axis=1) > 3)  # a row or two of stray colour is the letters' soft edges
+        bar, subtitle = green[green < title[0]], green[green > title[-1]]
+        self.assertTrue(len(bar) and len(subtitle))
+        self.assertEqual(len(bar) + len(subtitle), len(green))  # nothing lime among the title's rows
+        columns = np.flatnonzero((white | lime).any(axis=0))
+        self.assertGreater(columns[0], 10)
+        self.assertLess(columns[-1], width - 10)
+
     def test_separate_files_keep_their_effects_without_cards(self):
         files = self.export([{"start": 2, "end": 4, "period": 1, "number": 1, "speed": 0.5},
                              {"start": 6, "end": 8, "period": 1, "number": 2}],
