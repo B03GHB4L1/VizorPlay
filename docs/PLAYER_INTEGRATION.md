@@ -116,7 +116,7 @@ Mac, not just written.
 | All | Linux unchanged | Built and unit tested; Rust check runs on Linux |
 | Packaging | libmpv, its DLLs and licence notices in the Windows installer | Done: the Windows launch test plays, steps and draws with it (E2E 50995394952, 22 December 2026) |
 | Packaging | libmpv and licence notices in the Mac app (Apple Silicon and Intel) | Done: both disk images passed their launch tests, which require the page to report the app's player (50871308088 and 50871314965, commit a45e9f0, 21 December 2026) |
-| Packaging | Homebrew app (built from source on the user's Mac) | Built: the formula downloads the tested libmpv from the release and bundles it (`packaging/libmpv/archive.py`); the Homebrew job requires the app to report its own player. CI result pending |
+| Packaging | Homebrew app (built from source on the user's Mac) | Built: the formula downloads the tested libmpv from the release and bundles it (`packaging/libmpv/archive.py`); the Homebrew job requires the app to report its own player. Passed on 22 December 2026 on an Apple Silicon Mac: installed, upgraded and opened with its own player |
 | Licence | VizorPlay's licence allows what the LGPL requires (modifying libmpv, reverse engineering to debug it) | Done: an exception from B4L1 in `LICENSE` (above the unchanged PolyForm text), covering every VizorPlay licence; tested |
 | Packaging | Packaged-app launch tests on Windows and macOS play a file | Windows: done (plays the match video). Mac: the app must report its own player; the test does not play a file yet |
 
