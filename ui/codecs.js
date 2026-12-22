@@ -64,7 +64,7 @@ let reported = null;
  * With the app's own player (ui/player.js) every video opens as it is: the engine converts nothing. */
 export const report = () => {
   if (!reported) {
-    reported = import("./player.js?v=6")
+    reported = import("./player.js?v=7")
       .then((module) => module.nativePlayer())
       .catch(() => ({ available: false }))
       .then((status) => {

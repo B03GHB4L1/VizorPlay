@@ -192,12 +192,14 @@ pub fn parse_text(value: &Value) -> Result<(TextKind, Option<String>), String> {
     Ok((kind, text))
 }
 
-/// `text` as plain ASS text: braces and backslashes would otherwise start libass's override codes.
+/// `text` as plain ASS text: braces and backslashes would otherwise start libass's override codes. A backslash
+/// has no escape of its own ("\N" is still a line break), so an invisible word joiner after it keeps it from
+/// being read together with the next letter, as mpv does for its own texts.
 pub fn ass_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
-            '\\' => out.push_str("\\\\"),
+            '\\' => out.push_str("\\\u{2060}"),
             '{' => out.push_str("\\{"),
             '}' => out.push_str("\\}"),
             c if c.is_control() => out.push(' '),
@@ -304,9 +306,9 @@ mod tests {
 
     #[test]
     fn text_cannot_carry_libass_codes() {
-        assert_eq!(ass_escape(r"{\pos(0,0)}Hi\N"), r"\{\\pos(0,0)\}Hi\\N");
+        assert_eq!(ass_escape(r"{\pos(0,0)}Hi\N"), "\\{\\\u{2060}pos(0,0)\\}Hi\\\u{2060}N");
         let (event, _) = ass_event(TextKind::Caption, "{\\c&H0000FF&}x", 800.0, 450.0);
-        assert!(event.ends_with(r"\{\\c&H0000FF&\}x"));
+        assert!(event.ends_with("\\{\\\u{2060}c&H0000FF&\\}x"));
         assert_eq!(event.matches('{').count() - event.matches("\\{").count(), 1); // only the style block
     }
 

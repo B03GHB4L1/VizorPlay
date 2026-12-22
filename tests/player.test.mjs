@@ -73,6 +73,7 @@ const fakePage = (openAnswer) => {
 
 let fresh = 0;
 const load = () => import(`../ui/player.js?case=${fresh++}`);
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test("Linux keeps the web view's player, with no message", async () => {
   const page = fakePage({ available: false, reason: "" });
@@ -99,7 +100,10 @@ test("the element's media interface drives libmpv and libmpv's events reach the 
   assert.equal(video.player.native, true);
 
   video.src = `/api/media/${TOKEN}`;
-  assert.deepEqual(page.calls.at(-1), ["player_load", { url: `http://127.0.0.1:5000/api/media/${TOKEN}`, start: null, paused: true }]);
+  const { load: number, ...asked } = page.calls.at(-1)[1];
+  assert.equal(page.calls.at(-1)[0], "player_load");
+  assert.deepEqual(asked, { url: `http://127.0.0.1:5000/api/media/${TOKEN}`, start: null, paused: true });
+  assert.ok(Number.isSafeInteger(number) && number > 0);
   assert.equal(video.src, `http://127.0.0.1:5000/api/media/${TOKEN}`);
   assert.equal(video.readyState, 0);
 
@@ -344,6 +348,7 @@ test("a live recording hands the element to the web view's player and back", asy
   page.send({ type: "loaded" });
   page.send({ type: "property", name: "duration", value: 60 });
   page.send({ type: "seeked" });
+  await settled();
 
   video.player.useWeb(true);
   assert.equal(page.calls.at(-1)[0], "player_stop");
@@ -442,4 +447,134 @@ test("the player draws cover boxes and texts on the picture when the page asks",
   assert.deepEqual(page.calls.at(-1), ["player_set", { name: "text", value: { id: "caption", text: "Saka - Pass @ 34:10" } }]);
   await video.player.setText("badge", "");
   assert.deepEqual(page.calls.at(-1), ["player_set", { name: "text", value: { id: "badge", text: null } }]);
+});
+
+// A page whose native loads take until the test says so, as on a slow disk.
+const slowLoads = (page) => {
+  const { core } = globalThis.window.__TAURI__;
+  const answer = core.invoke;
+  const waiting = [];
+  core.invoke = async (command, args) => {
+    const result = await answer(command, args);
+    if (command === "player_load") await new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+    return result;
+  };
+  const loads = () => page.calls.filter(([command]) => command === "player_load" || command === "player_stop")
+    .map(([command, args]) => (command === "player_load" ? args.url.slice(-1) : "stop"));
+  return { waiting, loads };
+};
+const link = (last) => `/api/media/${TOKEN.slice(0, -1)}${last}`;
+
+test("videos chosen quickly one after another are opened one at a time, ending on the last one", async () => {
+  const page = fakePage({ available: true });
+  const { waiting, loads } = slowLoads(page);
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  video.src = link("a");
+  video.src = link("b");
+  video.src = link("c");
+  await settled();
+  assert.deepEqual(loads(), ["a"]); // sent at once; the others wait for it
+  waiting.shift().reject("a could not be opened"); // nobody is waiting for a any more
+  await settled();
+  assert.deepEqual(loads(), ["a", "c"]); // b was replaced before it was sent
+  assert.ok(!page.events.includes("error"));
+  video.removeAttribute("src");
+  await settled();
+  assert.deepEqual(loads(), ["a", "c"]);
+  waiting.shift().resolve();
+  await settled();
+  assert.deepEqual(loads(), ["a", "c", "stop"]); // closed while c was opening: c is stopped, not left playing
+});
+
+test("what the video before still reports is not taken for the new one", async () => {
+  const page = fakePage({ available: true });
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  const number = () => page.calls.filter(([command]) => command === "player_load").at(-1)[1].load;
+  video.src = link("a");
+  await settled();
+  const first = number();
+  page.send({ type: "loaded", load: first });
+  page.send({ type: "property", name: "duration", value: 100, load: first });
+  page.send({ type: "seeked", load: first });
+  assert.equal(video.readyState, 4);
+
+  video.src = link("b");
+  await settled();
+  const second = number();
+  assert.notEqual(second, first);
+  page.events.length = 0;
+  page.send({ type: "property", name: "time-pos", value: 55, load: first });
+  page.send({ type: "property", name: "duration", value: 100, load: first });
+  page.send({ type: "seeked", load: first });
+  page.send({ type: "error", message: "a", load: first });
+  page.send({ type: "loaded", load: 0 }); // a file that was replaced before it opened
+  assert.deepEqual(page.events, []);
+  assert.equal(video.readyState, 0);
+  assert.equal(video.currentTime, 0);
+  page.send({ type: "property", name: "volume", value: 40, load: first }); // the player's own, whichever video is open
+  assert.equal(video.volume, 0.4);
+  page.send({ type: "loaded", load: second });
+  page.send({ type: "property", name: "duration", value: 200, load: second });
+  page.send({ type: "seeked", load: second });
+  assert.equal(video.duration, 200);
+  assert.equal(video.readyState, 4);
+});
+
+test("a seek or play asked for while the video is opening happens once it is open", async () => {
+  const page = fakePage({ available: true });
+  const { waiting } = slowLoads(page);
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  const sent = (command) => page.calls.filter(([name]) => name === command).map(([, args]) => args);
+  video.src = link("a");
+  video.currentTime = 30;
+  assert.equal(video.currentTime, 30);
+  const playing = video.play();
+  await settled();
+  assert.deepEqual(sent("player_seek"), []); // mpv refuses a seek with nothing open
+  assert.deepEqual(sent("player_set"), []); // the load would pause it again
+  waiting.shift().resolve();
+  await playing;
+  assert.deepEqual(sent("player_set"), [{ name: "pause", value: false }]);
+  page.send({ type: "loaded" });
+  page.send({ type: "property", name: "duration", value: 100 });
+  assert.deepEqual(sent("player_seek"), [{ seconds: 30, exact: true }]);
+  assert.ok(!page.events.includes("error"));
+
+  video.src = link("b"); // a video chosen after it does not inherit either
+  video.play();
+  video.pause();
+  await settled();
+  waiting.shift().resolve();
+  await settled();
+  assert.deepEqual(sent("player_set").at(-1), { name: "pause", value: true });
+  page.send({ type: "loaded" });
+  page.send({ type: "property", name: "duration", value: 100 });
+  assert.equal(sent("player_seek").length, 1);
+});
+
+test("stepping a frame while playing reports the pause, once; so does the end of the video", async () => {
+  const page = fakePage({ available: true });
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  video.src = link("a");
+  page.send({ type: "loaded" });
+  page.send({ type: "property", name: "duration", value: 100 });
+  page.send({ type: "seeked" });
+  const pauses = () => page.events.filter((type) => type === "pause").length;
+  page.send({ type: "property", name: "pause", value: false });
+  await video.player.step(true);
+  assert.equal(video.paused, true);
+  page.send({ type: "property", name: "pause", value: true });
+  assert.equal(pauses(), 1);
+  await video.player.step(true); // already paused
+  assert.equal(pauses(), 1);
+
+  page.send({ type: "property", name: "pause", value: false });
+  page.send({ type: "property", name: "pause", value: true });
+  page.send({ type: "property", name: "eof-reached", value: true });
+  assert.equal(pauses(), 2);
+  assert.equal(page.events.filter((type) => type === "ended").length, 1);
 });

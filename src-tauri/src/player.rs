@@ -20,6 +20,7 @@ use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -164,6 +165,7 @@ const MPV_FORMAT_DOUBLE: c_int = 5;
 
 const MPV_EVENT_NONE: c_int = 0;
 const MPV_EVENT_SHUTDOWN: c_int = 1;
+const MPV_EVENT_START_FILE: c_int = 6;
 const MPV_EVENT_END_FILE: c_int = 7;
 const MPV_EVENT_FILE_LOADED: c_int = 8;
 const MPV_EVENT_SEEK: c_int = 20;
@@ -245,6 +247,11 @@ struct MpvEventProperty {
 }
 
 #[repr(C)]
+struct MpvEventStartFile {
+    playlist_entry_id: i64,
+}
+
+#[repr(C)]
 struct MpvEventEndFile {
     reason: c_int,
     error: c_int,
@@ -261,6 +268,7 @@ type FnGetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char) -> *
 type FnSetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
 type FnObserveProperty = unsafe extern "C" fn(*mut c_void, u64, *const c_char, c_int) -> c_int;
 type FnWaitEvent = unsafe extern "C" fn(*mut c_void, c_double) -> *mut MpvEvent;
+type FnWakeup = unsafe extern "C" fn(*mut c_void);
 type FnFree = unsafe extern "C" fn(*mut c_void);
 type FnErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
 
@@ -288,6 +296,7 @@ struct Api {
     set_property_string: FnSetPropertyString,
     observe_property: FnObserveProperty,
     wait_event: FnWaitEvent,
+    wakeup: FnWakeup,
     free: FnFree,
     error_string: FnErrorString,
     #[cfg(target_os = "macos")]
@@ -367,6 +376,7 @@ impl Api {
             set_property_string: std::mem::transmute(get(b"mpv_set_property_string\0")?),
             observe_property: std::mem::transmute(get(b"mpv_observe_property\0")?),
             wait_event: std::mem::transmute(get(b"mpv_wait_event\0")?),
+            wakeup: std::mem::transmute(get(b"mpv_wakeup\0")?),
             free: std::mem::transmute(get(b"mpv_free\0")?),
             error_string: std::mem::transmute(get(b"mpv_error_string\0")?),
             #[cfg(target_os = "macos")]
@@ -568,6 +578,34 @@ struct SeekCount {
     restarts_at_seek: u64,
 }
 
+/// Which video the player's events belong to. The page numbers every video it opens; mpv numbers every
+/// playlist entry. An event is passed on with the page's number of the file mpv is on, or 0 for a file
+/// that has since been replaced, so the page can tell a new video's events from those of the one before.
+#[derive(Default)]
+struct Files {
+    /// Counts the pages this window has shown, so a load asked for by a page that has gone is dropped.
+    page: u64,
+    wanted_entry: i64,
+    wanted: u64,
+    current: u64,
+}
+
+impl Files {
+    fn asked(&mut self, entry: i64, number: u64) {
+        self.wanted_entry = entry;
+        self.wanted = number;
+    }
+
+    fn started(&mut self, entry: i64) {
+        self.current = if entry == self.wanted_entry { self.wanted } else { 0 };
+    }
+
+    fn new_page(&mut self) -> u64 {
+        *self = Self { page: self.page + 1, ..Self::default() };
+        self.page
+    }
+}
+
 /// Apple Silicon decoding state for the open file.
 #[derive(Default)]
 struct Decoding {
@@ -588,9 +626,9 @@ struct Player {
     events: Mutex<Option<Channel<Value>>>,
     seeks: Mutex<SeekCount>,
     decoding: Mutex<Decoding>,
-    /// Which page load the events belong to; bumped by player_open, so a page that went away does not
-    /// get the next page's events and vice versa.
-    page: Mutex<u64>,
+    files: Mutex<Files>,
+    /// The app is closing: the event thread and any command still waiting let go of the player.
+    closing: AtomicBool,
     /// Where playback pauses by itself (the end of a clip); checked on every frame in the event thread,
     /// so the stop does not wait for the page.
     pause_at: Mutex<Option<f64>>,
@@ -659,7 +697,8 @@ impl Player {
             events: Mutex::new(None),
             seeks: Mutex::new(SeekCount::default()),
             decoding: Mutex::new(Decoding::default()),
-            page: Mutex::new(0),
+            files: Mutex::new(Files::default()),
+            closing: AtomicBool::new(false),
             pause_at: Mutex::new(None),
             drawn: Mutex::new(Drawn { size: (1280.0, 720.0), ..Drawn::default() }),
         });
@@ -957,7 +996,13 @@ impl Player {
         Some(at)
     }
 
-    fn load(&self, path: &str, start: Option<f64>, paused: bool) -> Result<(), String> {
+    /// Open `path` as the page's video `number`, unless the page that asked (`page`) has gone.
+    fn load(&self, path: &str, start: Option<f64>, paused: bool, number: u64, page: u64) -> Result<(), String> {
+        // Held until mpv's entry is noted, so the event thread cannot meet the new file before it is.
+        let mut files = self.files.lock().map_err(|_| "The video player stopped working.".to_string())?;
+        if files.page != page {
+            return Ok(());
+        }
         self.set_pause_point(None);
         if let Ok(mut decoding) = self.decoding.lock() {
             *decoding = Decoding { current: decoding.current.clone(), ..Decoding::default() };
@@ -966,7 +1011,17 @@ impl Player {
         self.set("pause", if paused { "yes" } else { "no" })?;
         let start = start.filter(|s| s.is_finite() && *s > 0.0).map(|s| format!("{s:.6}")).unwrap_or_else(|| "none".to_string());
         self.set("start", &start)?;
-        self.command(&["loadfile", path, "replace"])
+        self.command(&["loadfile", path, "replace"])?;
+        files.asked(self.int("playlist/0/id").unwrap_or(0), number);
+        Ok(())
+    }
+
+    fn page(&self) -> u64 {
+        self.files.lock().map(|files| files.page).unwrap_or(0)
+    }
+
+    fn new_page(&self) -> u64 {
+        self.files.lock().map(|mut files| files.new_page()).unwrap_or(0)
     }
 
     /// Run a seeking command and wait (up to 3 s) for that seek's picture. Returns where it landed.
@@ -976,6 +1031,9 @@ impl Player {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(3) {
             thread::sleep(Duration::from_millis(2));
+            if self.closing.load(Ordering::SeqCst) {
+                return Err("The video player is closing.".to_string());
+            }
             let done = self.seeks.lock().map(|s| s.begun > begun_before && s.restarts > s.restarts_at_seek).unwrap_or(false);
             if done && !self.flag("seeking") {
                 return self.double("time-pos").ok_or_else(|| "No position after the seek.".to_string());
@@ -1056,11 +1114,22 @@ impl Player {
         }
     }
 
-    fn destroy(&self) {
+    /// Close the player. mpv must not be taken away while the event thread or a command still uses it, so
+    /// those are given a moment to let go; if one does not, mpv is left to end with the app.
+    fn destroy(self: Arc<Self>) {
         if let Ok(mut drawn) = self.drawn.lock() {
             if let Some(file) = drawn.shader.take() {
                 let _ = std::fs::remove_file(file);
             }
+        }
+        self.closing.store(true, Ordering::SeqCst);
+        unsafe { (self.api.wakeup)(self.ctx) };
+        let until = Instant::now() + Duration::from_secs(1);
+        while Arc::strong_count(&self) > 1 {
+            if Instant::now() >= until {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
         }
         unsafe {
             #[cfg(target_os = "macos")]
@@ -1079,7 +1148,7 @@ fn spawn_events(player: Arc<Player>) {
     thread::spawn(move || {
         let mut last_drop_check = Instant::now();
         let (mut playing, mut fps) = (false, 0.0);
-        loop {
+        while !player.closing.load(Ordering::SeqCst) {
             let event = unsafe { (player.api.wait_event)(player.ctx, 0.25) };
             if event.is_null() {
                 break;
@@ -1092,6 +1161,13 @@ fn spawn_events(player: Arc<Player>) {
                 last_drop_check = Instant::now();
                 player.check_drops();
             }
+            if id == MPV_EVENT_START_FILE && !data.is_null() {
+                let start = unsafe { &*(data as *const MpvEventStartFile) };
+                if let Ok(mut files) = player.files.lock() {
+                    files.started(start.playlist_entry_id);
+                }
+            }
+            let load = player.files.lock().map(|files| files.current).unwrap_or(0);
             match id {
                 MPV_EVENT_NONE => {}
                 MPV_EVENT_PROPERTY_CHANGE if !data.is_null() => {
@@ -1104,23 +1180,23 @@ fn spawn_events(player: Arc<Player>) {
                     } else if name == "container-fps" {
                         fps = value.as_f64().unwrap_or(0.0);
                     }
-                    player.send(json!({ "type": "property", "name": name, "value": value }));
+                    player.send(json!({ "type": "property", "name": name, "value": value, "load": load }));
                     if let (true, "time-pos", Some(time)) = (playing, name.as_str(), value.as_f64()) {
                         if let Some(at) = player.pause_if_reached(time, fps) {
                             playing = false;
-                            player.send(json!({ "type": "paused-at", "time": at }));
+                            player.send(json!({ "type": "paused-at", "time": at, "load": load }));
                         }
                     }
                 }
                 MPV_EVENT_FILE_LOADED => {
                     let format = player.string("file-format");
                     let _ = player.set("hr-seek-demuxer-offset", demuxer_offset_for(&format));
-                    player.send(json!({ "type": "loaded" }));
+                    player.send(json!({ "type": "loaded", "load": load }));
                 }
                 MPV_EVENT_END_FILE if !data.is_null() => {
                     let end = unsafe { &*(data as *const MpvEventEndFile) };
                     if end.reason == MPV_END_FILE_REASON_ERROR {
-                        player.send(json!({ "type": "error", "message": player.api.err_text(end.error) }));
+                        player.send(json!({ "type": "error", "message": player.api.err_text(end.error), "load": load }));
                     }
                 }
                 MPV_EVENT_SEEK => {
@@ -1128,13 +1204,13 @@ fn spawn_events(player: Arc<Player>) {
                         seeks.begun += 1;
                         seeks.restarts_at_seek = seeks.restarts;
                     }
-                    player.send(json!({ "type": "seeking" }));
+                    player.send(json!({ "type": "seeking", "load": load }));
                 }
                 MPV_EVENT_PLAYBACK_RESTART => {
                     if let Ok(mut seeks) = player.seeks.lock() {
                         seeks.restarts += 1;
                     }
-                    player.send(json!({ "type": "seeked" }));
+                    player.send(json!({ "type": "seeked", "load": load }));
                 }
                 _ => {}
             }
@@ -1266,30 +1342,30 @@ pub fn player_open(window: WebviewWindow, events: Channel<Value>, players: tauri
             }
         },
     };
-    let page = player.page.lock().map(|mut page| {
-        *page += 1;
-        *page
-    });
+    let page = player.new_page();
     if let Ok(mut slot) = player.events.lock() {
         *slot = Some(events);
     }
-    json!({ "available": true, "library": player.api.path, "page": page.unwrap_or(0) })
+    json!({ "available": true, "library": player.api.path, "page": page })
 }
 
-/// Open an engine media link. `start` is where to begin (seconds); `paused` keeps it paused there.
+/// Open an engine media link. `start` is where to begin (seconds); `paused` keeps it paused there; `load` is
+/// the page's own number for this video, which comes back with the video's events.
 #[tauri::command(async)]
 pub fn player_load(
     window: WebviewWindow,
     url: String,
     start: Option<f64>,
     paused: bool,
+    load: Option<u64>,
     players: tauri::State<'_, Players>,
     engine: tauri::State<'_, EngineLink>,
 ) -> Result<(), String> {
     let player = players.get(&window)?;
+    let page = player.page();
     let token = media_token(&url, engine.port)?;
     let path = engine.resolve(&token)?;
-    player.load(&path, start, paused)
+    player.load(&path, start, paused, load.unwrap_or(0), page)
 }
 
 /// Change one setting: pause, mute (true/false), speed (rate), volume (0 to 1), or pauseAt (a time
@@ -1406,6 +1482,7 @@ pub fn page_changed(window: &WebviewWindow) {
     if let Ok(mut events) = player.events.lock() {
         *events = None;
     }
+    player.new_page();
     player.hide();
     let _ = player.command(&["stop"]);
     player.clear_drawn();
@@ -1425,6 +1502,24 @@ mod tests {
         assert_eq!(back_step_targets(1.0, f64::NAN)[1], 1.0 - 1.5 / 25.0);
         assert!((back_step_retry_offset(50.0) - 0.25).abs() < 1e-9);
         assert!((back_step_retry_offset(10.0) - 0.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn events_are_matched_to_the_video_the_page_asked_for_last() {
+        let mut files = Files::default();
+        files.asked(1, 700);
+        files.started(1);
+        assert_eq!(files.current, 700);
+        files.asked(2, 701); // asked for, not open yet: events are still the first video's
+        assert_eq!(files.current, 700);
+        files.asked(3, 702); // the second was replaced before it opened
+        files.started(2);
+        assert_eq!(files.current, 0);
+        files.started(3);
+        assert_eq!(files.current, 702);
+        assert_eq!(files.new_page(), 1);
+        assert_eq!((files.current, files.wanted, files.wanted_entry), (0, 0, 0));
+        assert_eq!(files.new_page(), 2);
     }
 
     #[test]

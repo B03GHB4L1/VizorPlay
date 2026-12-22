@@ -107,6 +107,11 @@ const underBars = (video, box) => {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Every video opened gets its own number, never used again (a new page starts from the clock), and the app's
+// player says which one an event belongs to: what the video before it still had to say is then left out.
+let lastLoad = Date.now();
+const PLAYER_WIDE = new Set(["pause", "speed", "mute", "volume"]); // about the player, whichever video is open
+
 const ranges = (end) => ({ length: end > 0 ? 1 : 0, start: () => 0, end: () => end });
 
 class NativeVideo {
@@ -120,6 +125,11 @@ class NativeVideo {
     this.frameCallbacks = new Map();
     this.nextCallback = 1;
     this.lastTimeupdate = 0;
+    this.loadId = 0; // the number of the video asked for last; 0 for none
+    this.asked = null; // the newest load or stop not sent yet
+    this.sending = null; // resolves when the app's player has taken every load and stop asked for
+    this.playAsked = false;
+    this.startAt = null; // a seek asked for before the video was open
     this.covered = false;
     this.web = false;
     this.placed = "";
@@ -209,6 +219,13 @@ class NativeVideo {
 
   seek(seconds, exact = true) {
     const target = Math.max(0, Number(seconds) || 0);
+    if (this.state.readyState === 0) {
+      // Nothing is open to seek in yet: the video starts there once it is, as in the web view's player.
+      this.startAt = { target, exact };
+      this.state.time = target;
+      return;
+    }
+    this.startAt = null;
     Object.assign(this.state, { time: target, stamp: performance.now(), seeking: true, ended: false });
     this.emit("seeking");
     call("player_seek", { seconds: target, exact }).catch((error) => this.fail(error));
@@ -221,13 +238,64 @@ class NativeVideo {
       width: 0, height: 0, error: null });
     this.loaded = false;
     this.placed = "";
+    this.startAt = null;
+    this.playAsked = false;
     if (!this.src) {
-      call("player_stop").catch(() => {});
+      this.loadId = 0;
+      this.ask({ stop: true });
       this.emit("emptied");
       return;
     }
+    this.loadId = ++lastLoad;
+    this.ask({ url: this.src, start: null, paused: !this.autoplay, load: this.loadId });
     this.emit("loadstart");
-    call("player_load", { url: this.src, start: null, paused: !this.autoplay }).catch((error) => this.fail(error));
+  }
+
+  /** Send a load or stop: at once, or, while an earlier one is on its way, after it. They can finish out of
+   * order on the native side, so only one goes at a time, and of those waiting only the newest is sent. */
+  ask(request) {
+    this.asked = request;
+    if (!this.sending) this.sending = this.sendAsked();
+  }
+
+  async sendAsked() {
+    while (this.asked) {
+      const request = this.asked;
+      this.asked = null;
+      try {
+        await (request.stop ? call("player_stop") : call("player_load", request));
+      } catch (error) {
+        if (!request.stop && request.load === this.loadId) this.fail(error);
+      }
+    }
+    this.sending = null;
+  }
+
+  /** Play. Opening a video sets it paused, so a play asked for meanwhile waits until that is done. */
+  async play() {
+    const start = () => call("player_set", { name: "pause", value: false });
+    if (!this.sending) {
+      await start();
+      return;
+    }
+    this.playAsked = true;
+    await this.sending;
+    if (!this.playAsked) return; // paused, or another video chosen, in the meantime
+    this.playAsked = false;
+    await start();
+  }
+
+  pause() {
+    this.playAsked = false;
+    call("player_set", { name: "pause", value: true }).catch(() => {});
+  }
+
+  /** Playback stopped: "pause", then "pausepoint" when it was the pause point that stopped it. */
+  stopped() {
+    this.state.paused = true;
+    this.emit("pause");
+    if (this.pausePoint) this.emit("pausepoint");
+    this.pausePoint = false;
   }
 
   fail(error) {
@@ -238,6 +306,7 @@ class NativeVideo {
   receive(event) {
     if (this.web) return; // the web view's player has the element (a live recording)
     const s = this.state;
+    if ("load" in event && event.load !== this.loadId && !(event.type === "property" && PLAYER_WIDE.has(event.name))) return;
     if (event.type === "property") {
       const { name, value } = event;
       if (name === "time-pos" && typeof value === "number") {
@@ -255,13 +324,11 @@ class NativeVideo {
         this.metadata();
       } else if (name === "pause") {
         if (s.paused === Boolean(value)) return;
-        s.paused = Boolean(value);
         s.stamp = performance.now();
-        if (s.paused) {
-          this.emit("pause");
-          if (this.pausePoint) this.emit("pausepoint");
-          this.pausePoint = false;
+        if (value) {
+          this.stopped();
         } else {
+          s.paused = false;
           this.pausePoint = false;
           this.emit("play");
           this.emit("playing");
@@ -276,8 +343,7 @@ class NativeVideo {
       } else if (name === "eof-reached") {
         s.ended = Boolean(value);
         if (s.ended) {
-          s.paused = true;
-          this.emit("pause");
+          if (!s.paused) this.stopped(); // mpv reports its pause at the end too, before or after this
           this.emit("ended");
         }
       } else if (name === "width" || name === "height") {
@@ -297,10 +363,7 @@ class NativeVideo {
     } else if (event.type === "seeked") {
       if (s.readyState < 2) {
         // The first picture of a newly opened video (a file without a duration has none to wait for).
-        if (s.readyState === 0) {
-          s.readyState = 1;
-          this.emit("loadedmetadata");
-        }
+        if (s.readyState === 0) this.opened();
         s.readyState = 4;
         s.seeking = false;
         for (const type of ["loadeddata", "canplay", "canplaythrough"]) this.emit(type);
@@ -325,10 +388,16 @@ class NativeVideo {
   /** "loadedmetadata" once the file is open and its duration known (mpv can report them in either order). */
   metadata() {
     const s = this.state;
-    if (s.readyState === 0 && this.loaded && Number.isFinite(s.duration)) {
-      s.readyState = 1;
-      this.emit("loadedmetadata");
-    }
+    if (s.readyState === 0 && this.loaded && Number.isFinite(s.duration)) this.opened();
+  }
+
+  opened() {
+    const { startAt } = this;
+    this.startAt = null;
+    this.state.readyState = 1;
+    // Before the event, so a page that seeks when it hears it has the last word.
+    if (startAt) this.seek(startAt.target, startAt.exact);
+    this.emit("loadedmetadata");
   }
 
   frame(mediaTime) {
@@ -412,9 +481,9 @@ const define = (video, native) => {
   });
   video.play = () => {
     if (s.ended) native.seek(0);
-    return call("player_set", { name: "pause", value: false }).then(() => undefined);
+    return native.play();
   };
-  video.pause = () => { call("player_set", { name: "pause", value: true }).catch(() => {}); };
+  video.pause = () => native.pause();
   video.load = () => native.setSource(native.src);
   video.fastSeek = (seconds) => native.seek(seconds, false);
   video.canPlayType = () => "probably"; // libmpv decodes every format the engine hands it
@@ -459,8 +528,10 @@ export const createPlayer = async (video) => {
     native: true,
     /** One frame forward or back, paused; resolves when the new frame is shown. */
     step: (forward) => {
-      native.state.paused = true;
-      return call("player_step", { forward: Boolean(forward) });
+      const stepped = call("player_step", { forward: Boolean(forward) });
+      native.playAsked = false;
+      if (!native.state.paused) native.stopped();
+      return stepped;
     },
     /** Pause by itself on the frame at `seconds` (the end of a clip), without waiting for the page;
      * the element then fires "pausepoint". null clears it; opening another video clears it too. */

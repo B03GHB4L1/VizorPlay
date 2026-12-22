@@ -458,9 +458,10 @@ void *vizor_macos_create_mpv_view(void *ns_window_ptr, void *mpv_ctx, const Vizo
 void vizor_macos_set_bounds(void *ns_window_ptr, void *ns_view_ptr, double x, double y, double w, double h,
                             double top, double bottom) {
     if (!ns_window_ptr || !ns_view_ptr) return;
+    // Held here, not looked up in the block: the view may be destroyed before the block runs.
+    NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
+    NSView *host = (__bridge NSView *)ns_view_ptr;
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
-        NSView *host = (__bridge NSView *)ns_view_ptr;
         NSView *clip = host.superview;
         if (!win.contentView || !clip) return;
         NSRect rect = css_rect_in_content_view(win, x, y, w, h);
@@ -560,8 +561,8 @@ void vizor_macos_destroy_mpv_view(void *ns_view_ptr) {
 // no video yet or covers it with a still picture.
 void vizor_macos_set_visible(void *ns_view_ptr, int visible) {
     if (!ns_view_ptr) return;
+    NSView *host = (__bridge NSView *)ns_view_ptr; // kept alive by the block
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSView *host = (__bridge NSView *)ns_view_ptr;
         host.hidden = visible ? NO : YES;
     });
 }
