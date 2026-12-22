@@ -2,7 +2,7 @@ import { saveProject, flushProject, newProject, rememberProject } from "./projec
 import { annotateClip, revealFolder, saveClip, showSaved, showSaveError } from "./save-clip.js";
 import { chooseSession } from "./annotate-target.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
-import { createPlayer } from "./player.js?v=5";
+import { createPlayer } from "./player.js?v=6";
 import { frameButton } from "./picture-to-annotate.js";
 import { fullscreenButton } from "./fullscreen-player.js";
 import {

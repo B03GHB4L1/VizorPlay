@@ -409,7 +409,7 @@ class SharedUiTests(unittest.TestCase):
             self.assertIn(hook, menu)
         self.assertIn(".annotate-target {", (UI / "design.css").read_text(encoding="utf-8"))
         for page in ("index.html", "code.html", "filters.html", "analysis.html", "annotate.html"):
-            self.assertIn("design.css?v=12", (UI / page).read_text(encoding="utf-8"), page)
+            self.assertIn("design.css?v=13", (UI / page).read_text(encoding="utf-8"), page)
         # No kind of session: every session is offered, and every saved session takes videos and pictures from this
         # computer straight from the sessions page and from its timeline.
         self.assertNotIn("session.pictures", menu)

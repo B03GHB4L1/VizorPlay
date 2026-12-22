@@ -73,6 +73,8 @@ static void *gl_get_proc_address(void *ctx, const char *name) {
 @property (nonatomic, assign) void *renderCtx;
 @property (nonatomic, assign) CGLContextObj savedGlCtx;
 @property (nonatomic, assign) VizorMpvRenderFns fns;
+// The view is hidden (a menu is over the video), so no draw is coming for a grab to join.
+@property (nonatomic, assign) BOOL viewHidden;
 @end
 
 // mpv waits (up to about 200 ms) for each new frame to be drawn before it reports a seek as
@@ -317,7 +319,9 @@ enum { GRAB_IDLE = 0, GRAB_ASKED = 1, GRAB_TAKEN = 2, GRAB_DONE = 3 };
     atomic_store(&grabState, GRAB_ASKED);
     [self setNeedsDisplay];
     BOOL ok = NO;
-    if (dispatch_semaphore_wait(grabDone, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC)) == 0) {
+    // Hidden: only long enough for a draw already under way, as this wait holds up the app's main thread.
+    int64_t patience = (self.viewHidden ? 30 : 300) * (int64_t)NSEC_PER_MSEC;
+    if (dispatch_semaphore_wait(grabDone, dispatch_time(DISPATCH_TIME_NOW, patience)) == 0) {
         ok = grabOK;
     } else {
         int asked = GRAB_ASKED;
@@ -514,6 +518,7 @@ int vizor_macos_grab_frame(void *ns_view_ptr, const char *out_path, int w, int h
     run_on_main_sync(^{
         NSView *host = (__bridge NSView *)ns_view_ptr;
         if ([host.layer isKindOfClass:[VizorMpvLayer class]]) {
+            ((VizorMpvLayer *)host.layer).viewHidden = host.hidden;
             ok = [(VizorMpvLayer *)host.layer grabFrameToJpegPath:path width:w height:h] ? 1 : 0;
         }
     });

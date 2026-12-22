@@ -300,6 +300,8 @@ button.cover-toggle svg { flex: none; }
 .cover-layer { position: absolute; z-index: 3; pointer-events: none; }
 /* The frame the boxes are edited on, in place of the app's own player (ui/cover-boxes.js). */
 .cover-still { position: absolute; z-index: 2; pointer-events: none; }
+/* The frame on show, in place of the app's own player while a menu or dialog is over it (ui/player.js). */
+.player-still { position: absolute; background: #000; object-fit: contain; pointer-events: none; }
 .cover-layer.is-editing { pointer-events: auto; cursor: crosshair; touch-action: none; }
 .cover-box { position: absolute; box-sizing: border-box; }
 .cover-box[data-style="black"] { background: #000; }

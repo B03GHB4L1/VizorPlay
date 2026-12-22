@@ -10,9 +10,11 @@ const fakePage = (openAnswer) => {
   let channel = null;
   const notices = [];
   const frames = [];
+  const overlays = { dialog: null, menus: [], still: null, draws: 0, full: null }; // what the page has open
   globalThis.location = { href: "http://127.0.0.1:5000/index.html", origin: "http://127.0.0.1:5000" };
   globalThis.requestAnimationFrame = (callback) => frames.push(callback);
-  globalThis.getComputedStyle = () => ({ visibility: "visible" });
+  globalThis.getComputedStyle = () => ({ visibility: "visible", zIndex: "2" });
+  globalThis.createImageBitmap = async () => ({ width: 1920, height: 1080, close() {} });
   globalThis.window = {
     devicePixelRatio: 1.5,
     __TAURI__: {
@@ -29,9 +31,10 @@ const fakePage = (openAnswer) => {
   };
   globalThis.document = {
     visibilityState: "visible",
-    querySelector: () => null,
-    createElement: () => ({ dataset: {}, children: [], setAttribute() {}, append(...children) { this.children.push(...children); },
-      addEventListener() {} }),
+    querySelector: (selector) => (selector.startsWith("dialog") ? overlays.dialog : null),
+    querySelectorAll: (selector) => overlays.menus.filter((menu) => selector.includes(menu.selector)),
+    createElement: () => ({ dataset: {}, style: {}, children: [], setAttribute() {}, append(...children) { this.children.push(...children); },
+      addEventListener() {}, getContext: () => ({ drawImage: () => overlays.draws++ }), remove() { overlays.still = null; } }),
     body: { prepend: (element) => notices.push(element) },
   };
   // The web view's own player: what the element does when libmpv is not driving it.
@@ -53,6 +56,8 @@ const fakePage = (openAnswer) => {
     autoplay: false,
     isConnected: true,
     offsetParent: {},
+    closest: () => overlays.full,
+    after: (still) => { overlays.still = still; },
     getBoundingClientRect: () => ({ left: 10, top: 20, width: 640, height: 360 }),
   });
   const events = [];
@@ -62,7 +67,7 @@ const fakePage = (openAnswer) => {
   }
   const send = (event) => channel.onmessage(event);
   const drawFrame = () => frames.splice(0).forEach((callback) => callback());
-  return { calls, video, events, send, notices, drawFrame };
+  return { calls, video, events, send, notices, drawFrame, overlays };
 };
 
 let fresh = 0;
@@ -167,6 +172,96 @@ test("the picture is placed over the element once it has a first frame, and hidd
   video.player.cover(true);
   page.drawFrame();
   assert.equal(bounds().at(-1).visible, false);
+});
+
+const settle = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+const box = (left, top, width, height) => ({ getBoundingClientRect: () => ({ left, top, width, height }) });
+const playing = async (page) => {
+  const { createPlayer } = await load();
+  const video = await createPlayer(page.video);
+  video.src = `/api/media/${TOKEN}`;
+  page.send({ type: "loaded" });
+  page.send({ type: "seeked" });
+  page.drawFrame();
+  return { video, visible: () => page.calls.filter(([c]) => c === "player_bounds").at(-1)[1].visible,
+    grabs: () => page.calls.filter(([c]) => c === "player_frame").length };
+};
+
+test("a menu over the video shows over a still of the frame, and the picture comes back after it", async () => {
+  const page = fakePage({ available: true });
+  const { visible, grabs } = await playing(page);
+  page.overlays.menus = [{ selector: ".annotate-target", ...box(600, 300, 320, 200) }];
+  page.drawFrame();
+  assert.equal(visible(), true); // no gap: the picture stays until the still is there
+  await settle(20);
+  page.drawFrame();
+  assert.equal(visible(), false);
+  assert.equal(page.overlays.still.className, "player-still");
+  assert.equal(page.overlays.still.style.zIndex, "2"); // over the element, under the boxes laid on it
+
+  await settle(250);
+  assert.equal(grabs(), 1); // the same frame is not read again
+  page.send({ type: "property", name: "time-pos", value: 3 });
+  await settle(250);
+  assert.equal(grabs(), 2); // a new frame is
+  assert.equal(page.overlays.draws, 2);
+
+  page.overlays.menus = [];
+  page.drawFrame();
+  assert.equal(visible(), true);
+  await settle(250);
+  assert.equal(page.overlays.still, null);
+});
+
+test("menus beside the video leave the picture alone; a dialog dims the whole page, so it does not", async () => {
+  const page = fakePage({ available: true });
+  const { visible, grabs } = await playing(page);
+  page.overlays.menus = [{ selector: ".annotate-target", ...box(700, 20, 320, 200) }, // to its right
+    { selector: ".project-menu", ...box(0, 0, 0, 0) }];
+  page.drawFrame();
+  await settle(20);
+  page.drawFrame();
+  assert.equal(visible(), true);
+  assert.equal(grabs(), 0);
+  page.overlays.dialog = {};
+  page.drawFrame();
+  await settle(20);
+  page.drawFrame();
+  assert.equal(visible(), false);
+  page.overlays.dialog = null;
+  page.drawFrame();
+});
+
+test("in full screen a note is under the player, so only menus and dialogs replace the picture", async () => {
+  const page = fakePage({ available: true });
+  const { visible } = await playing(page);
+  page.overlays.menus = [{ selector: ".toast.is-visible", ...box(400, 300, 200, 40) }];
+  page.overlays.full = {};
+  page.drawFrame();
+  await settle(20);
+  page.drawFrame();
+  assert.equal(visible(), true);
+  page.overlays.full = null;
+  page.drawFrame();
+  await settle(20);
+  page.drawFrame();
+  assert.equal(visible(), false);
+  page.overlays.menus = [];
+  page.drawFrame();
+});
+
+test("a menu still shows when no frame can be read", async () => {
+  const page = fakePage({ available: true });
+  const { visible } = await playing(page);
+  globalThis.createImageBitmap = async () => { throw new Error("no picture"); };
+  page.overlays.dialog = {};
+  page.drawFrame();
+  await settle(20);
+  page.drawFrame();
+  assert.equal(visible(), false);
+  assert.equal(page.overlays.still, null);
+  page.overlays.dialog = null;
+  page.drawFrame();
 });
 
 test("frame callbacks fire with the shown frame's time", async () => {

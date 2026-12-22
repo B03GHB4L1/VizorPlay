@@ -73,61 +73,61 @@ Mac, not just written.
 
 | Screen | Behaviour today | Status |
 |---|---|---|
-| Intake | Open a match video; preview shows its first frame; duration shown | Wired, unit tested; not yet run with libmpv in the app |
-| Intake | Play/pause button and keyboard shortcut | Wired, unit tested; not yet run with libmpv in the app |
-| Intake | Scrub bar seeks; time shown while scrubbing | Wired, unit tested; not yet run with libmpv in the app |
-| Intake | Step back/forward by one frame, by the measured frame length | Wired to libmpv's exact steps; not yet run in the app |
-| Intake | Step by a number of seconds | Wired, unit tested; not yet run with libmpv in the app |
-| Intake | Playback speed menu, kept across files | Wired, unit tested; not yet run with libmpv in the app |
-| Intake | Mute button | Wired, unit tested; not yet run with libmpv in the app |
-| Intake | Set a period's kickoff to the current time | Wired, unit tested; not yet run with libmpv in the app |
-| Intake | Loading progress over the frame while a file opens | Picture hidden until the first frame, so the note shows; not yet run in the app |
-| Intake | Placeholder pitch drawing when there is no video | Not started |
-| Intake | Clearing the video when the project changes | Wired, unit tested; not yet run with libmpv in the app |
-| Intake | Frame-exact time from frame callbacks | Wired, unit tested; not yet run with libmpv in the app |
-| Code | Load the project's video; swap source keeping time and play state | Wired, unit tested; not yet run with libmpv in the app |
-| Code | Event times taken from the current position | Wired, unit tested; not yet run with libmpv in the app |
-| Code | Scrub, seek by seconds, play/pause | Wired, unit tested; not yet run with libmpv in the app |
-| Code | Jump to an event's start or end; nudge an edge | Wired, unit tested; not yet run with libmpv in the app |
-| Code | Clock and period shown for the current time | Wired, unit tested; not yet run with libmpv in the app |
-| Code | Frame length measured from frame callbacks | Frame numbers come from the frame rate; unit tested, not yet run in the app |
-| Code | Live recording played while it records (stays on `<video>` with MediaSource) | The element goes back to the web view's player while live; unit tested, not yet run in the app |
-| Code | A saved live recording plays like any other file | Wired, unit tested; not yet run with libmpv in the app |
-| Filters | Show a clip: seek to its start, play to its end and stop | Wired: libmpv pauses by itself on the clip's last frame (`pauseAt`, checked each frame in the player's event thread), no jump back; unit tested; not yet run with libmpv in the app |
-| Filters | Playhead follows playback | Wired (the element's time and play/pause events); not yet run with libmpv in the app |
-| Filters | Trim a clip's edges to the current time, with and without seeking | Wired: keyframe jumps while an edge is dragged, the exact frame when it is let go; not yet run with libmpv in the app |
-| Filters | Step through a clip; change clips while playing | Wired: "Play all" carries on from the pause point into the next clip; not yet run with libmpv in the app |
+| Intake | Open a match video; preview shows its first frame; duration shown | Works in the installed Windows app (launch test); on a Mac, unit tested only |
+| Intake | Play/pause button and keyboard shortcut | The button works in the installed Windows app (launch test); the shortcut, and Macs, unit tested only |
+| Intake | Scrub bar seeks; time shown while scrubbing | Wired, unit tested; not yet run in the installed app |
+| Intake | Step back/forward by one frame, by the measured frame length | One frame forward works in the installed Windows app (launch test); back, and Macs, not yet run in the integrated app |
+| Intake | Step by a number of seconds | Wired, unit tested; not yet run in the installed app |
+| Intake | Playback speed menu, kept across files | Wired, unit tested; not yet run in the installed app |
+| Intake | Mute button | Wired, unit tested; not yet run in the installed app |
+| Intake | Set a period's kickoff to the current time | Wired, unit tested; not yet run in the installed app |
+| Intake | Loading progress over the frame while a file opens | Picture hidden until the first frame, so the note shows; not yet run in the installed app |
+| Intake | Placeholder pitch drawing when there is no video | Unchanged: the picture is hidden while there is no video (unit tested) |
+| Intake | Clearing the video when the project changes | Wired, unit tested; not yet run in the installed app |
+| Intake | Frame-exact time from frame callbacks | Wired, unit tested; not yet run in the installed app |
+| Code | Load the project's video; swap source keeping time and play state | Wired, unit tested; not yet run in the installed app |
+| Code | Event times taken from the current position | Wired, unit tested; not yet run in the installed app |
+| Code | Scrub, seek by seconds, play/pause | Wired, unit tested; not yet run in the installed app |
+| Code | Jump to an event's start or end; nudge an edge | Wired, unit tested; not yet run in the installed app |
+| Code | Clock and period shown for the current time | Wired, unit tested; not yet run in the installed app |
+| Code | Frame length measured from frame callbacks | Frame numbers come from the frame rate; unit tested, not yet run in the installed app |
+| Code | Live recording played while it records (stays on `<video>` with MediaSource) | The element goes back to the web view's player while live; unit tested, not yet run in the installed app |
+| Code | A saved live recording plays like any other file | Wired, unit tested; not yet run in the installed app |
+| Filters | Show a clip: seek to its start, play to its end and stop | Wired: libmpv pauses by itself on the clip's last frame (`pauseAt`, checked each frame in the player's event thread), no jump back; unit tested; not yet run in the installed app |
+| Filters | Playhead follows playback | Wired (the element's time and play/pause events); not yet run in the installed app |
+| Filters | Trim a clip's edges to the current time, with and without seeking | Wired: keyframe jumps while an edge is dragged, the exact frame when it is let go; not yet run in the installed app |
+| Filters | Step through a clip; change clips while playing | Wired: "Play all" carries on from the pause point into the next clip; not yet run in the installed app |
 | Filters | Converted fallback file when a source cannot be played | libmpv opens every file, so there is no freeze watch; a rendered clip still plays when the preview cannot. Viewer messages hide the picture so they can be read |
 | Intake, Filters | Cover boxes over the playing video, blurred or black, as the export draws them | Drawn by the player's shader; checked on this PC with the LGPL libmpv build and in the Windows launch test (the shader's passes run); edited over a still of the frame |
 | Filters | Clip title and freeze badge over the video | Drawn by the player (mpv OSD), mirrored from the page's own elements; unit tested; the launch test draws a caption |
-| Annotate | Sequence playback across clips, cutting at the right frame | Not started |
-| Annotate | Preloaded next clip, so a cut does not stall | Not started |
-| Annotate | Drawings shown over the playing video | Not started |
-| Annotate | Pitch colours from the frame | Not started |
-| Annotate | Player cut-outs from the frame | Not started |
-| Annotate | Tracker reading frames | Not started |
-| Annotate | Magnifier and spotlight drawn from the frame | Not started |
-| Annotate | Still frame and frame capture for export | Not started |
-| Annotate | Mute carried over between clips | Not started |
-| All | Menus, toasts and dialogs over the video stay visible | Not started |
-| All | Video follows window resize, scroll, layout changes and full screen | Placement follows the element every frame; not yet run in the app |
-| All | Keyboard shortcuts work while the video has the pointer | Not started |
+| Annotate | Sequence playback across clips, cutting at the right frame | Not moved: Annotate plays with the web view's player, as before |
+| Annotate | Preloaded next clip, so a cut does not stall | Not moved: Annotate plays with the web view's player, as before |
+| Annotate | Drawings shown over the playing video | Not moved: Annotate plays with the web view's player, as before |
+| Annotate | Pitch colours from the frame | Not moved: Annotate plays with the web view's player, as before |
+| Annotate | Player cut-outs from the frame | Not moved: Annotate plays with the web view's player, as before |
+| Annotate | Tracker reading frames | Not moved: Annotate plays with the web view's player, as before |
+| Annotate | Magnifier and spotlight drawn from the frame | Not moved: Annotate plays with the web view's player, as before |
+| Annotate | Still frame and frame capture for export | Not moved: Annotate plays with the web view's player, as before |
+| Annotate | Mute carried over between clips | Not moved: Annotate plays with the web view's player, as before |
+| All | Menus, toasts and dialogs over the video stay visible | Built: the picture gives way to anything listed in `ui/player.js` (`OVER_PAGE`, `MENUS`, `NOTES`), over a still of the frame. Unit tested, checked in a browser against a stand-in player, and in the Windows launch test (the native window hides for a menu and comes back). A new menu has to be added to those lists. Not yet run on a Mac |
+| All | Video follows window resize, scroll, layout changes and full screen | Placement follows the element every frame; not yet run in the installed app. Known gap: when the page is scrolled so the video passes under the fixed top bar or the footer, the picture is drawn over them |
+| All | Keyboard shortcuts work while the video has the pointer | Built on Windows: the picture is a disabled window, so the page keeps the mouse and keyboard. On a Mac nothing passes clicks on the picture to the page. Neither tried by hand in the installed app |
 | All | Clear message and `<video>` fallback when libmpv cannot load | Built and unit tested |
 | All | Linux unchanged | Built and unit tested; Rust check runs on Linux |
-| Packaging | libmpv, its DLLs and licence notices in the Windows installer | Built (`packaging/libmpv/stage.py`, `src-tauri/libmpv-windows.json`); launch test plays and steps a frame with it; CI result pending |
-| Packaging | libmpv and licence notices in the Mac app (Apple Silicon and Intel) | Built (`Contents/Frameworks`, notices in `Contents/Resources/libmpv`); launch test checks the page reports the app's player; CI result pending |
+| Packaging | libmpv, its DLLs and licence notices in the Windows installer | Done: the Windows launch test plays, steps and draws with it (E2E 50995394952, 22 December 2026) |
+| Packaging | libmpv and licence notices in the Mac app (Apple Silicon and Intel) | Done: both disk images passed their launch tests, which require the page to report the app's player (50871308088 and 50871314965, commit a45e9f0, 21 December 2026) |
 | Packaging | Homebrew app (built from source on the user's Mac) | Not started: it has no libmpv, so it plays with the web view's player and says so |
 | Licence | VizorPlay's licence allows what the LGPL requires (modifying libmpv, reverse engineering to debug it) | Done: an exception from B4L1 in `LICENSE` (above the unchanged PolyForm text), covering every VizorPlay licence; tested |
-| Packaging | Packaged-app launch tests on Windows and macOS play a file | Not started |
+| Packaging | Packaged-app launch tests on Windows and macOS play a file | Windows: done (plays the match video). Mac: the app must report its own player; the test does not play a file yet |
 
-## Where it stands (20 December 2026)
+## Where it stands (22 December 2026)
 
 - The engine side, the native player (`src-tauri/src/player.rs`) and the page side (`ui/player.js`) are built,
-  with unit tests. Intake, Code and Filters use them.
+  with unit tests. Intake, Code and Filters use them; Annotate, Analyst and Tactical keep the web view's player.
 - The Windows installer and both Mac apps bundle libmpv with its notice (`NOTICE.txt`), the LGPL text and each
-  library's own licence. The Homebrew app does not yet: it shows the "video player could not start" message and
-  plays with the web view's player.
-- Page content drawn over the video box (menus, toasts) is hidden under the native picture until the still cover
-  and overlay window are wired. The cover boxes, clip title and freeze badge are drawn by the player instead.
-- The launch tests check the packaged app's own player: Windows plays the match video and steps a frame with it;
-  the Mac test checks the page reported the app's player and logs libmpv's load result (`app.log`).
+  library's own licence. The Homebrew app does not: its formula builds the app on the user's Mac and has no
+  libmpv step, so it shows the "video player could not start" message and plays with the web view's player.
+- Menus, dialogs and notes that open over the video show over a still of the frame. The cover boxes, clip title
+  and freeze badge are drawn by the player.
+- The proof of concept was tested by hand on Windows, Apple Silicon and Intel. The integrated app has only been
+  through the launch tests: rows that say "not yet run in the installed app" need a try by hand before release.

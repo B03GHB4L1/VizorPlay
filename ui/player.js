@@ -67,6 +67,28 @@ const engineLink = (url) => {
   }
 };
 
+// Page content that opens over a video. The app's picture is drawn above the page and would hide it, so while
+// one of these is over the video a still of the frame stands in for the picture (NativeVideo.coverForPage).
+// Anything new that can open over a player belongs in one of these lists.
+const OVER_PAGE = "dialog[open], .drawer-open .drawer-overlay"; // these dim the whole page behind them
+const MENUS = ".annotate-target, .project-menu:not([hidden]), .matches-menu[open] .matches-panel";
+const NOTES = ".toast.is-visible, .saved-popup.is-visible"; // under the player in full screen, so nothing to show there
+const STILL_WAIT_MS = 400; // the menu shows by then, with or without a still
+const STILL_REFRESH_MS = 200;
+
+/** Is something the page opened over this box? */
+const pageOver = (video, box) => {
+  if (document.querySelector(OVER_PAGE)) return true;
+  const full = Boolean(video.closest(".is-player-fullscreen"));
+  return [...document.querySelectorAll(full ? MENUS : `${MENUS}, ${NOTES}`)].some((element) => {
+    const over = element.getBoundingClientRect();
+    return over.width > 0 && over.height > 0 && over.left < box.left + box.width && over.left + over.width > box.left
+      && over.top < box.top + box.height && over.top + over.height > box.top;
+  });
+};
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const ranges = (end) => ({ length: end > 0 ? 1 : 0, start: () => 0, end: () => end });
 
 class NativeVideo {
@@ -83,7 +105,76 @@ class NativeVideo {
     this.covered = false;
     this.web = false;
     this.placed = "";
+    this.pageOver = false; // a menu, dialog or note is open over the video...
+    this.stillShown = false; // ...and the still (or, without one, the empty element) shows in place of the picture
+    this.still = null;
+    this.stillRun = 0;
+    this.grabbing = Promise.resolve();
     this.place = this.place.bind(this);
+  }
+
+  /** The decoded picture on show, as an ImageBitmap. One grab at a time: they share a file on the native side. */
+  grab() {
+    const next = this.grabbing.then(async () => {
+      const bytes = await call("player_frame");
+      return createImageBitmap(new Blob([bytes instanceof ArrayBuffer ? bytes : new Uint8Array(bytes)]));
+    });
+    this.grabbing = next.catch(() => {});
+    return next;
+  }
+
+  /** Show a still of the frame in place of the picture while page content is over the video, kept up to date. */
+  async coverForPage() {
+    const run = ++this.stillRun;
+    const current = () => run === this.stillRun;
+    const timer = setTimeout(() => { if (current()) this.stillShown = true; }, STILL_WAIT_MS);
+    let drawn = null;
+    while (current()) {
+      const frame = `${this.src} ${this.state.time}`;
+      if (frame !== drawn && !this.state.seeking) {
+        drawn = frame;
+        try {
+          const picture = await this.grab();
+          if (current()) this.drawStill(picture);
+          picture.close?.();
+        } catch {
+          // No frame to be had: the menu still shows, over the player's empty box.
+        }
+        if (current()) this.stillShown = true;
+      }
+      await wait(STILL_REFRESH_MS);
+    }
+    clearTimeout(timer);
+  }
+
+  drawStill(picture) {
+    const { video } = this;
+    const canvas = this.still || document.createElement("canvas");
+    Object.assign(canvas, { width: picture.width, height: picture.height, className: "player-still" });
+    canvas.getContext("2d").drawImage(picture, 0, 0);
+    if (!this.still) video.after(canvas);
+    this.still = canvas;
+    this.placeStill();
+  }
+
+  /** Directly over the element, under what the page lays on it (cover boxes, the clip's title). */
+  placeStill() {
+    const { video, still } = this;
+    if (!still) return;
+    Object.assign(still.style, { left: `${video.offsetLeft}px`, top: `${video.offsetTop}px`, width: `${video.offsetWidth}px`,
+      height: `${video.offsetHeight}px`, zIndex: getComputedStyle(video).zIndex });
+  }
+
+  /** Nothing is over the video any more: the picture comes back, then the still under it goes. */
+  uncoverForPage() {
+    const run = ++this.stillRun;
+    this.stillShown = false;
+    const { still } = this;
+    if (still) setTimeout(() => {
+      if (run !== this.stillRun) return; // covered again meanwhile
+      still.remove();
+      this.still = null;
+    }, STILL_REFRESH_MS);
   }
 
   emit(type) {
@@ -246,9 +337,17 @@ class NativeVideo {
     requestAnimationFrame(this.place);
     const box = this.video.getBoundingClientRect();
     // Shown from the first picture on: until then the page's loading note shows in its place.
-    const shown = !this.web && Boolean(this.src) && this.state.readyState >= 2 && !this.covered && this.video.isConnected && document.visibilityState === "visible"
+    const ready = !this.web && Boolean(this.src) && this.state.readyState >= 2 && !this.covered && this.video.isConnected && document.visibilityState === "visible"
       && box.width >= 1 && box.height >= 1 && this.video.offsetParent !== null
       && getComputedStyle(this.video).visibility !== "hidden";
+    const over = ready && pageOver(this.video, box);
+    if (over !== this.pageOver) {
+      this.pageOver = over;
+      if (over) this.coverForPage();
+      else this.uncoverForPage();
+    }
+    if (over) this.placeStill();
+    const shown = ready && !this.stillShown;
     const scale = window.devicePixelRatio || 1;
     const key = shown ? [box.left, box.top, box.width, box.height, scale].map((v) => v.toFixed(1)).join() : "hidden";
     if (key === this.placed) return;
@@ -355,11 +454,9 @@ export const createPlayer = async (video) => {
     /** Show a short text on the picture: id "caption" (the clip's name) or "badge" ("Freeze frame"); null hides it. */
     setText: (id, text) => call("player_set", { name: "text", value: { id, text: text || null } }),
     /** The decoded picture on show, without covers or texts, as an ImageBitmap (for drawing, colours or a still). */
-    grabFrame: async () => {
-      const bytes = await call("player_frame");
-      return createImageBitmap(new Blob([bytes instanceof ArrayBuffer ? bytes : new Uint8Array(bytes)]));
-    },
-    /** Hide the native picture (true) so page content can show over the video, or show it again. */
+    grabFrame: () => native.grab(),
+    /** Hide the native picture (true) for a page that puts its own still or message there, or show it again.
+     * Menus, dialogs and notes need no call: the picture gives way to them by itself (coverForPage). */
     cover: (on) => {
       native.covered = Boolean(on);
       native.placed = "";

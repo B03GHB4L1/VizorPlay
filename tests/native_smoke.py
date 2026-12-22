@@ -182,6 +182,7 @@ def check_app_player(driver, wait, base, element, evidence, project_id):
         "return document.querySelector('[data-match-video]').currentTime") - (before + 1 / 24)) < 0.02)
     stage(evidence, f"libmpv played and stepped one frame from {before:.3f} s")
     check_player_drawing(driver, wait, evidence)
+    check_menu_over_video(driver, wait, base, evidence)
 
 
 # Cover boxes and a text drawn by the app's player itself (src-tauri/src/overlay.rs), on this system's GPU.
@@ -205,6 +206,72 @@ const done = arguments[arguments.length - 1];
 document.querySelector('[data-match-video]').player.grabFrame()
   .then((frame) => done([frame.width, frame.height]), (error) => done(String(error)));
 """
+
+
+# A menu over the video: is the app's picture hidden for it, with a still of the frame in its place?
+OPEN_MENU = """
+const video = document.querySelector('[data-match-video]');
+const box = video.getBoundingClientRect();
+const menu = Object.assign(document.createElement('div'), {className: 'annotate-target'});
+menu.dataset.launchTest = '';
+menu.style.left = `${box.left + 10}px`;
+menu.style.top = `${box.top + 10}px`;
+menu.textContent = 'VizorPlay launch test';
+document.body.append(menu);
+"""
+STILL = """
+const still = document.querySelector('.player-still');
+if (!still) return null;
+const [a, b] = [still, document.querySelector('[data-match-video]')].map((e) => e.getBoundingClientRect());
+const pixels = still.getContext('2d').getImageData(0, 0, still.width, still.height).data;
+return {width: still.width, height: still.height, painted: pixels.some((v, i) => i % 4 < 3 && v > 0),
+  placed: Math.abs(a.left - b.left) < 2 && Math.abs(a.top - b.top) < 2 && Math.abs(a.width - b.width) < 2};
+"""
+
+
+def video_window_shown(pid):
+    """Is the app's native video window (src-tauri/src/player.rs, class VizorPlayVideo) on show?"""
+    import ctypes
+    from ctypes import wintypes
+    user = ctypes.windll.user32
+    found = []
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def child(hwnd, _):
+        name = ctypes.create_unicode_buffer(64)
+        user.GetClassNameW(hwnd, name, 64)
+        if name.value == "VizorPlayVideo":
+            found.append(bool(user.IsWindowVisible(hwnd)))
+        return True
+
+    def top(hwnd, _):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid:
+            user.EnumChildWindows(hwnd, callback(child), 0)
+        return True
+
+    user.EnumWindows(callback(top), 0)
+    assert found, "The app has no native video window"
+    return any(found)
+
+
+def check_menu_over_video(driver, wait, base, evidence):
+    """A menu that opens over the video must be readable: Windows draws the app's picture above the page."""
+    stage(evidence, "open a menu over the app's own player")
+    app_pid = request(base, "/api/health")["desktop_owner_pid"]
+    wait.until(lambda _: video_window_shown(app_pid))
+    driver.execute_script(OPEN_MENU)
+    try:
+        wait.until(lambda _: not video_window_shown(app_pid))
+        still = driver.execute_script(STILL)
+        assert still and still["painted"] and still["placed"], f"No still of the frame under the menu: {still}"
+        assert [still["width"], still["height"]] == [320, 180], still
+    finally:
+        driver.execute_script("document.querySelector('[data-launch-test]').remove()")
+    wait.until(lambda _: video_window_shown(app_pid))
+    wait.until(lambda current: current.execute_script("return !document.querySelector('.player-still')"))
+    stage(evidence, "the video gave way to the menu, over a still of its frame, and came back")
 
 
 def check_player_drawing(driver, wait, evidence):

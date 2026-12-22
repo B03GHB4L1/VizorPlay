@@ -1,6 +1,6 @@
 import { saveProject, flushProject, newProject, rememberProject, projectRequest, beginProjectOperation, deleteButton } from "./projects.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
-import { createPlayer } from "./player.js?v=5";
+import { createPlayer } from "./player.js?v=6";
 import { frameButton } from "./picture-to-annotate.js";
 import { fullscreenButton } from "./fullscreen-player.js";
 import { coverButton, coverLayer, saveCover } from "./cover-boxes.js";
