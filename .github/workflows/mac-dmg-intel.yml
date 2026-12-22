@@ -144,8 +144,11 @@ jobs:
       - name: Retain the exact disk image that passed (the release attaches these bytes)
         run: |
           VERSION="$(python -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")"
+          # The same libmpv build, for the app Homebrew builds on an Intel Mac.
+          python packaging/libmpv/archive.py build/libmpv --output "build/vizorplay-${VERSION}-libmpv-macos-x64.tar.gz"
           python packaging/release_candidate.py receipt --platform macOS-Intel --payload "build/dmg/VizorPlay_${VERSION}_x64.dmg" --evidence build/dmg-evidence/result.json --output build/release-packages \
-            --signature "build/update/VizorPlay_${VERSION}_x64.app.tar.gz.sig" --updater-archive "build/update/VizorPlay_${VERSION}_x64.app.tar.gz"
+            --signature "build/update/VizorPlay_${VERSION}_x64.app.tar.gz.sig" --updater-archive "build/update/VizorPlay_${VERSION}_x64.app.tar.gz" \
+            --libmpv "build/vizorplay-${VERSION}-libmpv-macos-x64.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
           name: tested-package-macOS-Intel

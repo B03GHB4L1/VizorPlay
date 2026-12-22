@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from packaging.release_candidate import assemble, digest, record_receipt, verify_receipts
+from packaging.release_candidate import LIBMPV_ARCHIVES, assemble, digest, record_receipt, verify_receipts
 
 
 class ReleaseCandidateTests(unittest.TestCase):
@@ -25,6 +25,7 @@ class ReleaseCandidateTests(unittest.TestCase):
                   else ["0.9.0", "1.0.6", "1.0.6"], "shutdown_verified": True, "reinstall_and_uninstall": True}
         if platform == "macOS":  # tests/macos_app_smoke.py: the Homebrew-built app ran its engine
             result["engine_stopped"] = {"pid": True, "parent_pid": True}
+            result["player"] = {"native": True}
         if platform.startswith("macOS-"):  # tests/macos_dmg_smoke.py result.json
             arch = "arm64" if platform == "macOS-AppleSilicon" else "x86_64"
             result = {"status": "passed", "dmg": payload.name, "expected_arch": arch, "architectures": arch,
@@ -70,7 +71,46 @@ class ReleaseCandidateTests(unittest.TestCase):
             result["engine_stopped"] = stopped
             evidence.write_text(json.dumps(result))
             with self.assertRaisesRegex(ValueError, "VizorPlay.app"):
-                record_receipt("macOS", payload, [evidence], self.receipts, self.commit)
+                record_receipt("macOS", payload, [evidence], self.receipts, self.commit, libmpv=self.libmpv("macOS"))
+
+    def libmpv(self, platform):
+        """The video player archive for the Homebrew app (packaging/libmpv/archive.py)."""
+        archive = self.root / LIBMPV_ARCHIVES[platform][1]
+        archive.write_bytes(("libmpv for " + platform).encode())
+        return archive
+
+    def test_homebrew_needs_the_player_it_was_tested_with(self):
+        payload, evidence = self.fixture("macOS")
+        with self.assertRaisesRegex(ValueError, "libmpv archive"):
+            record_receipt("macOS", payload, [evidence], self.receipts, self.commit)
+        with self.assertRaisesRegex(ValueError, "Unexpected libmpv"):
+            record_receipt("macOS", payload, [evidence], self.receipts, self.commit, libmpv=self.libmpv("macOS-Intel"))
+        good = json.loads(evidence.read_text())
+        for player in ({}, {"native": False}):
+            evidence.write_text(json.dumps({**good, "player": player}))
+            with self.assertRaisesRegex(ValueError, "its own player"):
+                record_receipt("macOS", payload, [evidence], self.receipts, self.commit, libmpv=self.libmpv("macOS"))
+        windows, windows_evidence = self.fixture("Windows")
+        with self.assertRaisesRegex(ValueError, "Unexpected libmpv"):
+            record_receipt("Windows", windows, [windows_evidence], self.receipts, self.commit, libmpv=self.libmpv("macOS"))
+
+    def test_the_formula_downloads_the_tested_player_and_intel_only_when_it_passed(self):
+        self.record_all()
+        assemble(self.receipts, self.root / "arm", self.commit, "B03GHB4L1/VizorPlay")
+        formula = (self.root / "arm/vizorplay.rb").read_text()
+        name = LIBMPV_ARCHIVES["macOS"][1]
+        self.assertIn(f'url "https://github.com/B03GHB4L1/VizorPlay/releases/download/v1.0.6/{name}"', formula)
+        self.assertIn(digest(self.root / "arm" / name), formula)
+        self.assertIn(name, (self.root / "arm/SHA256SUMS").read_text())
+        self.assertNotIn("on_intel", formula)
+        self.record_all(intel=True)
+        assemble(self.receipts, self.root / "both", self.commit, "B03GHB4L1/VizorPlay")
+        formula = (self.root / "both/vizorplay.rb").read_text()
+        self.assertIn("on_intel do", formula)
+        self.assertIn(digest(self.root / "both" / LIBMPV_ARCHIVES["macOS-Intel"][1]), formula)
+        (self.receipts / name).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "libmpv archive has changed"):
+            verify_receipts(self.receipts, self.commit)
 
     def updater(self, passed=True, name="VizorPlay_1.0.6_x64-setup.exe.sig"):
         signature = self.root / name
@@ -91,7 +131,8 @@ class ReleaseCandidateTests(unittest.TestCase):
             payload, evidence = self.fixture(platform)
             if platform.startswith("macOS-") and signed:
                 archive, signature = self.mac_archive(payload)
-                record_receipt(platform, payload, [evidence], self.receipts, self.commit, signature, archive)
+                libmpv = self.libmpv(platform) if platform in LIBMPV_ARCHIVES else None
+                record_receipt(platform, payload, [evidence], self.receipts, self.commit, signature, archive, libmpv)
             elif platform == "Windows" and signed:
                 signature, update = self.updater()
                 record_receipt(platform, payload, [evidence, update], self.receipts, self.commit, signature)
@@ -99,7 +140,8 @@ class ReleaseCandidateTests(unittest.TestCase):
                 signature, _ = self.updater(name="VizorPlay_1.0.6_amd64.deb.sig")
                 record_receipt(platform, payload, [evidence], self.receipts, self.commit, signature)
             else:
-                record_receipt(platform, payload, [evidence], self.receipts, self.commit)
+                libmpv = self.libmpv(platform) if platform in LIBMPV_ARCHIVES else None
+                record_receipt(platform, payload, [evidence], self.receipts, self.commit, libmpv=libmpv)
 
     def test_assembles_exact_tested_bytes_and_consistent_install_manifests(self):
         self.record_all()
@@ -152,7 +194,7 @@ class ReleaseCandidateTests(unittest.TestCase):
             record_receipt("Windows", payload, [evidence], self.receipts, self.commit, signature)
         mac, mac_evidence = self.fixture("macOS")
         with self.assertRaisesRegex(ValueError, "Only the Windows"):
-            record_receipt("macOS", mac, [mac_evidence], self.receipts, self.commit, signature)
+            record_receipt("macOS", mac, [mac_evidence], self.receipts, self.commit, signature, libmpv=self.libmpv("macOS"))
 
     def test_release_needs_a_signed_linux_deb(self):
         self.record_all()

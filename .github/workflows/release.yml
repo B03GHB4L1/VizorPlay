@@ -107,6 +107,7 @@ jobs:
             release-artifacts/*.dmg
             release-artifacts/*.app.tar.gz
             release-artifacts/*-source.tar.gz
+            release-artifacts/*-libmpv-macos-*.tar.gz
             release-artifacts/vizorplay.rb
             release-artifacts/B4L1.VizorPlay*.yaml
             release-artifacts/latest.json

@@ -311,8 +311,19 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  # The same player for the app Homebrew builds. Its artifact has its own name: a release run also
+  # builds the disk images, which upload theirs.
+  libmpv-homebrew:
+    uses: ./.github/workflows/libmpv-lgpl.yml
+    with:
+      macos: true
+      macos_arch: '["arm64"]'
+      windows: false
+      artifact_suffix: -homebrew
+
   homebrew:
     name: Installed Homebrew app and launch (macOS)
+    needs: libmpv-homebrew
     runs-on: macos-latest
     # The formula builds VizorPlay.app on the Mac, once per install and upgrade.
     timeout-minutes: 100
@@ -326,18 +337,26 @@ jobs:
           cache: pip
       - run: python -m pip install -r requirements-e2e.txt
       - run: python -m playwright install chromium
+      - name: Get the LGPL libmpv build
+        uses: actions/download-artifact@v4
+        with:
+          name: libmpv-lgpl-macos-arm64-homebrew
+          path: build/libmpv
       - name: Install a local formula from this exact commit
         run: |
           mkdir -p build/homebrew-candidate
+          libmpv="$PWD/build/homebrew-candidate/vizorplay-1.0.6-libmpv-macos-arm64.tar.gz"
+          python packaging/libmpv/archive.py build/libmpv --output "$libmpv"
+          player=(--libmpv-arm64-sha256 "$(shasum -a 256 "$libmpv" | cut -d ' ' -f 1)" --libmpv-arm64-url "file://$libmpv")
           archive="$PWD/build/homebrew-candidate/vizorplay-1.0.6-source.tar.gz"
           git archive --format=tar.gz --prefix=vizorplay/ --output="$archive" HEAD
           sha256="$(shasum -a 256 "$archive" | cut -d ' ' -f 1)"
           brew tap-new local/vizorplay
           formula="$(brew --repository local/vizorplay)/Formula/vizorplay.rb"
-          python packaging/render_homebrew_formula.py --version 0.9.0 --sha256 "$sha256" --source-url "file://$archive" --output "$formula"
+          python packaging/render_homebrew_formula.py --version 0.9.0 --sha256 "$sha256" --source-url "file://$archive" "${player[@]}" --output "$formula"
           brew install --build-from-source local/vizorplay/vizorplay
           brew test local/vizorplay/vizorplay
-          python packaging/render_homebrew_formula.py --version 1.0.6 --sha256 "$sha256" --source-url "file://$archive" --output build/homebrew-candidate/upgrade.rb
+          python packaging/render_homebrew_formula.py --version 1.0.6 --sha256 "$sha256" --source-url "file://$archive" "${player[@]}" --output build/homebrew-candidate/upgrade.rb
       - name: Upgrade installed Homebrew formula and preserve local project
         timeout-minutes: 40
         env:
@@ -352,9 +371,9 @@ jobs:
         timeout-minutes: 25
         env:
           VIZORPLAY_RUNTIME_DIR: ${{ runner.temp }}/vizorplay-runtime
-        run: python tests/macos_app_smoke.py --app "$(brew --prefix)/opt/vizorplay/VizorPlay.app" --evidence build/macos-app-evidence
-      - name: Retain the exact source archive tested by Homebrew
-        run: python packaging/release_candidate.py receipt --platform macOS --payload build/homebrew-candidate/vizorplay-1.0.6-source.tar.gz --evidence build/homebrew-evidence/result.json --evidence build/homebrew-upgrade/result.json --evidence build/macos-app-evidence/result.json --output build/release-packages
+        run: python tests/macos_app_smoke.py --app "$(brew --prefix)/opt/vizorplay/VizorPlay.app" --evidence build/macos-app-evidence --expect-native-player
+      - name: Retain the exact source and libmpv archives tested by Homebrew
+        run: python packaging/release_candidate.py receipt --platform macOS --payload build/homebrew-candidate/vizorplay-1.0.6-source.tar.gz --libmpv build/homebrew-candidate/vizorplay-1.0.6-libmpv-macos-arm64.tar.gz --evidence build/homebrew-evidence/result.json --evidence build/homebrew-upgrade/result.json --evidence build/macos-app-evidence/result.json --output build/release-packages
       - uses: actions/upload-artifact@v4
         with:
           name: tested-package-macOS

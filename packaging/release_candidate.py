@@ -21,6 +21,11 @@ PLATFORMS = {"Windows": ".exe", "Linux": ".deb", "macOS": ".tar.gz",
 # its absence does not block the other packages.
 OPTIONAL_PLATFORMS = {"macOS-Intel"}
 DISK_IMAGES = {"macOS-AppleSilicon": ("aarch64", "arm64"), "macOS-Intel": ("x64", "x86_64")}
+# The video player for the Homebrew app (packaging/libmpv/archive.py): the Homebrew job tests the
+# Apple Silicon one in the app the formula builds. The Intel one comes with the Intel disk image, whose
+# test ran the same build; without it an Intel Homebrew app plays with the web view's player and says so.
+LIBMPV_ARCHIVES = {"macOS": ("arm64", "vizorplay-1.0.6-libmpv-macos-arm64.tar.gz"),
+                   "macOS-Intel": ("x64", "vizorplay-1.0.6-libmpv-macos-x64.tar.gz")}
 # Feed keys the desktop updater looks up; Windows and Linux update from their own package.
 UPDATER_TARGETS = {"Windows": "windows-x86_64", "Linux": "linux-x86_64"}
 # The Mac disk-image app updates from a signed archive of the same VizorPlay.app that is inside
@@ -50,10 +55,14 @@ def update_verified(results):
     return any(result.get("update_installed") and result.get("bad_signature_rejected") for result in results)
 
 
-def record_receipt(platform, payload, evidence, output, commit, signature=None, updater_archive=None):
+def record_receipt(platform, payload, evidence, output, commit, signature=None, updater_archive=None, libmpv=None):
     validate_commit(commit)
     if platform not in PLATFORMS or not payload.name.endswith(PLATFORMS[platform]):
         raise ValueError("Unexpected release payload type")
+    if libmpv is not None and (platform not in LIBMPV_ARCHIVES or libmpv.name != LIBMPV_ARCHIVES[platform][1]):
+        raise ValueError(f"Unexpected libmpv archive {libmpv.name} for {platform}")
+    if platform == "macOS" and libmpv is None:
+        raise ValueError("The Homebrew app needs the libmpv archive it was tested with")
     if platform in MAC_UPDATER_TARGETS:
         if (signature is None) != (updater_archive is None):
             raise ValueError("A Mac update archive and its signature go together")
@@ -84,16 +93,22 @@ def record_receipt(platform, payload, evidence, output, commit, signature=None, 
             raise ValueError("Homebrew upgrade evidence is required")
         if not any(result.get("engine_stopped") and all(result["engine_stopped"].values()) for result in results):
             raise ValueError("Evidence that the Homebrew-built VizorPlay.app starts and stops its engine is required")
+        if not any((result.get("player") or {}).get("native") is True for result in results):
+            raise ValueError("Evidence that the Homebrew-built VizorPlay.app plays with its own player is required")
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(payload, output / payload.name)
     if updater_archive is not None:
         shutil.copy2(updater_archive, output / updater_archive.name)
+    if libmpv is not None:
+        shutil.copy2(libmpv, output / libmpv.name)
     receipt = {"schema": 1, "platform": platform, "version": "1.0.6", "commit": commit,
                "payload": payload.name, "sha256": digest(payload), "size": payload.stat().st_size,
                "acceptance": results}
     if updater_archive is not None:
         receipt["updater_archive"] = {"name": updater_archive.name, "sha256": digest(updater_archive),
                                       "size": updater_archive.stat().st_size}
+    if libmpv is not None:
+        receipt["libmpv"] = {"name": libmpv.name, "sha256": digest(libmpv), "size": libmpv.stat().st_size}
     if signature is not None:
         receipt["updater_signature"] = read_signature(signature)
     (output / f"receipt-{platform}.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -127,6 +142,15 @@ def verify_receipts(directory, commit):
                 raise ValueError(f"Tested {platform} update archive has changed")
             if not receipt.get("updater_signature"):
                 raise ValueError(f"The {platform} update archive has no signature")
+        libmpv = receipt.get("libmpv")
+        if platform == "macOS" and libmpv is None:
+            raise ValueError("The macOS receipt has no libmpv archive for the Homebrew app")
+        if libmpv is not None:
+            if platform not in LIBMPV_ARCHIVES or not isinstance(libmpv, dict) or libmpv.get("name") != LIBMPV_ARCHIVES[platform][1]:
+                raise ValueError(f"Unexpected libmpv archive in the {platform} receipt")
+            tested = directory / libmpv["name"]
+            if tested.is_symlink() or digest(tested) != libmpv.get("sha256") or tested.stat().st_size != libmpv.get("size"):
+                raise ValueError(f"The tested {platform} libmpv archive has changed")
         receipts.append(receipt)
     return receipts
 
@@ -143,13 +167,19 @@ def assemble(directory, output, commit, repository):
         shutil.copy2(directory / f"receipt-{receipt['platform']}.json", output / f"receipt-{receipt['platform']}.json")
         if "updater_archive" in receipt:
             shutil.copy2(directory / receipt["updater_archive"]["name"], output / receipt["updater_archive"]["name"])
+        if "libmpv" in receipt:
+            shutil.copy2(directory / receipt["libmpv"]["name"], output / receipt["libmpv"]["name"])
     base = f"https://github.com/{repository}/releases/download/v1.0.6/"
     source = next(receipt for receipt in receipts if receipt["platform"] == "macOS")
     windows = next(receipt for receipt in receipts if receipt["platform"] == "Windows")
     linux = next(receipt for receipt in receipts if receipt["platform"] == "Linux")
     if not windows.get("updater_signature") or not update_verified(windows["acceptance"]):
         raise ValueError("A Windows release needs a signed updater installer and passed in-app update evidence")
-    subprocess.run([sys.executable, str(ROOT / "packaging/render_homebrew_formula.py"),
+    libmpv = [option for receipt in receipts if "libmpv" in receipt
+              for arch in (LIBMPV_ARCHIVES[receipt["platform"]][0],)
+              for option in (f"--libmpv-{arch}-sha256", receipt["libmpv"]["sha256"],
+                             f"--libmpv-{arch}-url", base + quote(receipt["libmpv"]["name"]))]
+    subprocess.run([sys.executable, str(ROOT / "packaging/render_homebrew_formula.py"), *libmpv,
                     "--version", "1.0.6", "--sha256", source["sha256"],
                     "--source-url", base + quote(source["payload"]), "--output", str(output / "vizorplay.rb")], check=True)
     subprocess.run([sys.executable, str(ROOT / "packaging/render_winget_manifests.py"),
@@ -178,6 +208,7 @@ def assemble(directory, output, commit, repository):
                            "Unsigned Windows installer may show a security warning",
                            "macOS: the disk images are ad hoc signed and not notarized, so the first launch needs Open Anyway; Homebrew builds VizorPlay.app on the Mac instead",
                            "The Intel (x64) disk image is included only when it passed its tests; real Macs and macOS 11 to 13 are not tested",
+                           "Homebrew on an Intel Mac has the app's own video player only when the Intel disk image passed; that build is tested in the disk image, not through Homebrew",
                            "In-app updates: Windows, Linux and the Mac disk-image app install them; the Mac update has not been tried on a real Mac, and a Homebrew install updates with brew",
                            "Public Homebrew tap and WinGet submissions are separate publication steps",
                            "Linux support verified on Ubuntu 22.04 DEB; RPM is not included",
@@ -213,6 +244,7 @@ def main():
     receipt.add_argument("--output", type=Path, required=True)
     receipt.add_argument("--signature", type=Path, help="Windows, Linux and Mac: the updater .sig file")
     receipt.add_argument("--updater-archive", type=Path, help="Mac disk images: the signed VizorPlay .app.tar.gz")
+    receipt.add_argument("--libmpv", type=Path, help="macOS and macOS-Intel: the libmpv archive for the Homebrew app")
     candidate = commands.add_parser("assemble")
     candidate.add_argument("--input", type=Path, required=True)
     candidate.add_argument("--output", type=Path, required=True)
@@ -221,7 +253,8 @@ def main():
         command.add_argument("--commit", default=os.environ.get("GITHUB_SHA", ""))
     args = parser.parse_args()
     if args.command == "receipt":
-        record_receipt(args.platform, args.payload, args.evidence, args.output, args.commit, args.signature, args.updater_archive)
+        record_receipt(args.platform, args.payload, args.evidence, args.output, args.commit, args.signature,
+                       args.updater_archive, args.libmpv)
     else:
         assemble(args.input, args.output, args.commit, args.repository)
 

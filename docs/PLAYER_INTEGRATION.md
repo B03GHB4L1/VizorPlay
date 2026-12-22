@@ -110,13 +110,13 @@ Mac, not just written.
 | Annotate | Still frame and frame capture for export | Not moved: Annotate plays with the web view's player, as before |
 | Annotate | Mute carried over between clips | Not moved: Annotate plays with the web view's player, as before |
 | All | Menus, toasts and dialogs over the video stay visible | Built: the picture gives way to anything listed in `ui/player.js` (`OVER_PAGE`, `MENUS`, `NOTES`), over a still of the frame. Unit tested, checked in a browser against a stand-in player, and in the Windows launch test (the native window hides for a menu and comes back). A new menu has to be added to those lists. Not yet run on a Mac |
-| All | Video follows window resize, scroll, layout changes and full screen | Placement follows the element every frame; not yet run in the installed app. Known gap: when the page is scrolled so the video passes under the fixed top bar or the footer, the picture is drawn over them |
-| All | Keyboard shortcuts work while the video has the pointer | Built on Windows: the picture is a disabled window, so the page keeps the mouse and keyboard. On a Mac nothing passes clicks on the picture to the page. Neither tried by hand in the installed app |
+| All | Video follows window resize, scroll, layout changes and full screen | Placement follows the element every frame; not yet tried by hand in the installed app. Under the fixed top bar or footer the picture is cut off at their edge (`BARS` in `ui/player.js`): unit tested, tried on this PC with the LGPL libmpv, and in the Windows launch test. Not yet run on a Mac |
+| All | Keyboard shortcuts work while the video has the pointer | Built on Windows: the picture is a disabled window, so the page keeps the mouse and keyboard. On a Mac the view around the picture passes clicks to the page. Neither tried by hand in the installed app |
 | All | Clear message and `<video>` fallback when libmpv cannot load | Built and unit tested |
 | All | Linux unchanged | Built and unit tested; Rust check runs on Linux |
 | Packaging | libmpv, its DLLs and licence notices in the Windows installer | Done: the Windows launch test plays, steps and draws with it (E2E 50995394952, 22 December 2026) |
 | Packaging | libmpv and licence notices in the Mac app (Apple Silicon and Intel) | Done: both disk images passed their launch tests, which require the page to report the app's player (50871308088 and 50871314965, commit a45e9f0, 21 December 2026) |
-| Packaging | Homebrew app (built from source on the user's Mac) | Not started: it has no libmpv, so it plays with the web view's player and says so |
+| Packaging | Homebrew app (built from source on the user's Mac) | Built: the formula downloads the tested libmpv from the release and bundles it (`packaging/libmpv/archive.py`); the Homebrew job requires the app to report its own player. CI result pending |
 | Licence | VizorPlay's licence allows what the LGPL requires (modifying libmpv, reverse engineering to debug it) | Done: an exception from B4L1 in `LICENSE` (above the unchanged PolyForm text), covering every VizorPlay licence; tested |
 | Packaging | Packaged-app launch tests on Windows and macOS play a file | Windows: done (plays the match video). Mac: the app must report its own player; the test does not play a file yet |
 
@@ -125,8 +125,8 @@ Mac, not just written.
 - The engine side, the native player (`src-tauri/src/player.rs`) and the page side (`ui/player.js`) are built,
   with unit tests. Intake, Code and Filters use them; Annotate, Analyst and Tactical keep the web view's player.
 - The Windows installer and both Mac apps bundle libmpv with its notice (`NOTICE.txt`), the LGPL text and each
-  library's own licence. The Homebrew app does not: its formula builds the app on the user's Mac and has no
-  libmpv step, so it shows the "video player could not start" message and plays with the web view's player.
+  library's own licence. The Homebrew formula downloads the same player from the release and bundles it in the
+  app it builds. On an Intel Mac it does so only when the Intel disk image passed.
 - Menus, dialogs and notes that open over the video show over a still of the frame. The cover boxes, clip title
   and freeze badge are drawn by the player.
 - The proof of concept was tested by hand on Windows, Apple Silicon and Intel. The integrated app has only been

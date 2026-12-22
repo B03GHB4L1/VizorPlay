@@ -72,6 +72,11 @@ private Python environment under the user's Library on first run and installs th
 pinned dependencies (no browser download). `vizorplay` opens the app;
 `vizorplay --browser` keeps the older default-browser route. The app is not
 notarized; acceptance records Gatekeeper's assessment rather than claiming it passes.
+The formula downloads the app's video player (libmpv, the same build the disk images
+bundle) from the release, checks its SHA-256 and bundles it, so the app plays like the disk
+image's. The Homebrew job tests the Apple Silicon file in the app it builds. The Intel file comes
+from the Intel disk image job and is offered only when that image passed; it is not tested through
+Homebrew. It needs macOS 12, so on macOS 11 the app says so and plays with the web view's player.
 The formula includes the process-owner adapter. Video and CSV selection use
 browser-safe local imports on macOS; the export-folder picker uses macOS's own
 folder chooser, with a typed-path fallback. No quarantine-removal workaround is
@@ -94,7 +99,7 @@ The candidate includes a rendered `vizorplay.rb` formula with its source SHA-256
 To render a tag-archive formula locally when troubleshooting, run:
 
 ```text
-python packaging/render_homebrew_formula.py --version 1.0.6 --sha256 HASH --output Formula/vizorplay.rb
+python packaging/render_homebrew_formula.py --version 1.0.6 --sha256 HASH --libmpv-arm64-sha256 HASH --libmpv-x64-sha256 HASH --output Formula/vizorplay.rb
 ```
 
 The resulting formula belongs in the separate `homebrew-vizorplay` tap. After a

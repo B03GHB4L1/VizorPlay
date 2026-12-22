@@ -167,7 +167,10 @@ class AutomationContracts(unittest.TestCase):
         formula = (ROOT / "packaging/homebrew/vizorplay.rb.in").read_text(encoding="utf-8")
         for line in ('depends_on "rust" => :build', 'depends_on "node" => :build', '"--bundles", "app"',
                      'ENV["VIZORPLAY_ENGINE_LAUNCHER"] = "#{opt_libexec}/vizorplay-engine"',
-                     '(libexec/"vizorplay-engine").write', '"resources": null', '"signingIdentity": "-"',
+                     '(libexec/"vizorplay-engine").write', '"signingIdentity" => "-"',
+                     # The video player, bundled where the disk images have it (src-tauri/libmpv-macos.json).
+                     "preserve_rpath", 'resource("libmpv").stage', '"resources/backend/" => nil',
+                     '"resources/libmpv/" => "libmpv/"', '["resources/libmpv-framework/libmpv.2.dylib"]',
                      'prefix.install "src-tauri/target/release/bundle/macos/VizorPlay.app"',
                      'exec open "#{opt_prefix}/VizorPlay.app"', 'exec "#{opt_libexec}/vizorplay-engine" "$@"'):
             self.assertIn(line, formula)
@@ -428,14 +431,20 @@ class AutomationContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "vizorplay.rb"
             command = [sys.executable, str(ROOT / "packaging/render_homebrew_formula.py"),
-                       "--version", "1.0.6", "--sha256", "a" * 64, "--output", str(target)]
+                       "--version", "1.0.6", "--sha256", "a" * 64, "--output", str(target),
+                       "--libmpv-arm64-sha256", "b" * 64]
             subprocess.run([*command, "--source-url", "file:///tmp/vizorplay.tar.gz"], check=True, capture_output=True)
             source = target.read_text()
             self.assertIn('url "file:///tmp/vizorplay.tar.gz"', source)
             self.assertIn('version "1.0.6"', source)
             self.assertIn('homepage "https://github.com/B03GHB4L1/VizorPlay"', source)
-            rejected = subprocess.run([*command, "--source-url", 'file:///tmp/a"; system("bad")'], capture_output=True)
-            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("releases/download/v1.0.6/vizorplay-1.0.6-libmpv-macos-arm64.tar.gz", source)
+            self.assertNotIn("@", source.replace("python@3.12", "").replace('"$@"', "").replace("@rpath", ""))
+            for bad in (["--source-url", 'file:///tmp/a"; system("bad")'], ["--libmpv-arm64-url", "http://example.com/a"],
+                        ["--libmpv-x64-sha256", "short"], ["--libmpv-x64-url", "https://example.com/a"]):
+                self.assertNotEqual(subprocess.run([*command, *bad], capture_output=True).returncode, 0, bad)
+            # The Homebrew app must have a player: a formula without its checksum is not rendered.
+            self.assertNotEqual(subprocess.run(command[:-2], capture_output=True).returncode, 0)
 
     def test_native_selectors_exist_in_shipped_pages(self):
         intake = (ROOT / "ui/index.html").read_text(encoding="utf-8")
@@ -478,7 +487,14 @@ class AutomationContracts(unittest.TestCase):
         self.assertEqual(parsed["permissions"], {"contents": "read"})
         self.assertEqual(set(parsed["jobs"]["verdict"]["needs"]),
                          {"core", "installed-desktop", "homebrew", "live-providers"})
+        # The Homebrew app is tested with its player, whose artifact name differs from the disk images' in a release run.
+        brew = json.dumps(parsed["jobs"]["homebrew"])
+        self.assertEqual(parsed["jobs"]["homebrew"]["needs"], "libmpv-homebrew")
+        self.assertEqual(parsed["jobs"]["libmpv-homebrew"]["with"]["artifact_suffix"], "-homebrew")
+        self.assertIn("libmpv-lgpl-macos-arm64-homebrew", brew)
+        self.assertIn("--expect-native-player", brew)
         release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+        self.assertIn("release-artifacts/*-libmpv-macos-*.tar.gz", json.dumps(release["jobs"]["publish"]))
         self.assertEqual(release["jobs"]["acceptance"]["uses"], "./.github/workflows/e2e.yml")
         self.assertEqual(set(release["jobs"]["candidate"]["needs"]), {"acceptance", "mac-dmg", "mac-dmg-intel"})
         self.assertEqual(release["jobs"]["mac-dmg"]["uses"], "./.github/workflows/mac-dmg.yml")

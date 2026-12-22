@@ -71,6 +71,44 @@ class StageTests(unittest.TestCase):
         self.assertIn('dir.join("../Frameworks").join(name)', player)
 
 
+spec_archive = importlib.util.spec_from_file_location("archive", ROOT / "packaging/libmpv/archive.py")
+archive = importlib.util.module_from_spec(spec_archive)
+spec_archive.loader.exec_module(archive)
+
+
+class HomebrewArchiveTests(unittest.TestCase):
+    """packaging/libmpv/archive.py: the same build, packed for the formula."""
+
+    def test_the_library_is_renamed_signed_checked_and_packed_with_its_notices(self):
+        import tarfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory) / "build"
+            complete_build(build, "macos")
+            outputs = [Path(directory) / name for name in ("a.tar.gz", "b.tar.gz")]
+            with patch.object(archive.subprocess, "run") as run:
+                for output in outputs:
+                    self.assertEqual(archive.main([str(build), "--output", str(output)]), 0)
+            steps = [" ".join(map(str, call.args[0])) for call in run.call_args_list[:4]]
+            for step, words in zip(steps, ("-id @rpath/libmpv.2.dylib", "codesign --force --sign -", "check_lgpl.py", "check_options.py")):
+                self.assertIn(words, step)
+            self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+            self.assertEqual(*[output.read_bytes() for output in outputs])
+            with tarfile.open(outputs[0]) as packed:
+                names = packed.getnames()
+            self.assertEqual({name.split("/")[0] for name in names}, {"libmpv"})  # Homebrew enters the one folder
+            for name in ("libmpv.2.dylib", *stage.NOTICES):
+                self.assertIn(f"libmpv/{name}", names)
+
+    def test_a_build_without_its_notices_is_not_packed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory) / "build"
+            complete_build(build, "macos")
+            (build / "NOTICE.txt").unlink()
+            output = Path(directory) / "a.tar.gz"
+            self.assertEqual(archive.main([str(build), "--output", str(output)]), 1)
+            self.assertFalse(output.exists())
+
 if __name__ == "__main__":
     unittest.main()
 

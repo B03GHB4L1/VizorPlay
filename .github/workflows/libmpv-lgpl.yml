@@ -7,6 +7,10 @@ name: LGPL libmpv
 on:
   workflow_call:
     inputs:
+      artifact_suffix:
+        description: Added to the artifact names, so two jobs of one run can each have a build
+        type: string
+        default: ''
       macos:
         description: Build for macOS
         type: boolean
@@ -80,7 +84,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: libmpv-lgpl-macos-${{ matrix.arch }}
+          name: libmpv-lgpl-macos-${{ matrix.arch }}${{ inputs.artifact_suffix }}
           path: libmpv-out/
           retention-days: 14
 
@@ -136,6 +140,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: libmpv-lgpl-windows-x64
+          name: libmpv-lgpl-windows-x64${{ inputs.artifact_suffix }}
           path: libmpv-out/
           retention-days: 14
