@@ -21,6 +21,7 @@
 
 ## Fixes
 
+- Windows: a screen could now and then open without its data ("Setup needs attention") because the system dropped one of its many connections to the engine. Screens now use a few connections and keep them open.
 - Tactical Lab: a pitch map's title no longer runs into the "ATTACK ->" label on a wide window, and the list for analysing several matches shows more of them at once.
 - Tactical Lab Video Lab: reel moments whose clips overlap, such as two events in the same second, play once as one clip instead of repeating the same footage. The list marks them and the reel length counts them once.
 - Filter: the title cards settings sit in rows again instead of being squeezed into narrow columns.

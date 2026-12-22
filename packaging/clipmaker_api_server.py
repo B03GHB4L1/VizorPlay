@@ -1831,14 +1831,46 @@ def scrape_match(url: str, output_dir: Path) -> dict[str, Any]:
 
 class ClipMakerHandler(SimpleHTTPRequestHandler):
     server_version = "VizorPlay/1.0"
+    # Connections stay open and are used again. A page used to open about 50, and Windows now and then drops a
+    # new one, which could stop a whole page from loading. They are never closed for being idle: a page that
+    # sends a request just as that happens would lose it. The browser closes those it is done with.
+    protocol_version = "HTTP/1.1"
+    # Send small replies at once instead of waiting for the last one to be acknowledged (up to 200 ms).
+    disable_nagle_algorithm = True
     _cache_header_sent = False
+    _body_read = 0  # of this request
+    _replied = False  # this request's reply is under way
 
     def send_header(self, keyword: str, value: str) -> None:
         if keyword.lower() == "cache-control":
             self._cache_header_sent = True
         super().send_header(keyword, value)
 
+    def handle_one_request(self) -> None:
+        self._replied = False
+        super().handle_one_request()
+        if not self._replied:
+            self.close_connection = True  # nothing was answered: the page must not wait for it
+
+    def parse_request(self) -> bool:
+        self.headers = None
+        self._body_read = 0
+        self._cache_header_sent = False
+        self._headers_buffer = []
+        return super().parse_request()
+
+    def handle_expect_100(self) -> bool:
+        self.send_response_only(HTTPStatus.CONTINUE)
+        super().end_headers()  # not a reply yet
+        return True
+
     def end_headers(self) -> None:
+        # What is left of a request would be read as the start of the next one on this connection.
+        closing = self.close_connection
+        self.discard_unread_body()
+        if self.close_connection and not closing:
+            super().send_header("Connection", "close")
+        self._replied = True
         # Page files are checked with the engine on every load (a cheap 304 when
         # unchanged), so an updated app never runs a mix of old and new scripts.
         if not self._cache_header_sent:
@@ -1894,54 +1926,50 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if length <= 0 or length > 1_000_000:
             raise ValueError("A JSON request body is required")
         raw = self.rfile.read(length)
-        self._body_read = getattr(self, "_body_read", 0) + len(raw)
+        self._body_read += len(raw)
         value = json.loads(raw.decode("utf-8"))
         if not isinstance(value, dict):
             raise ValueError("The request body must be a JSON object")
         return value
 
-    DRAIN_LIMIT = 1_000_000
+    DRAIN_LIMIT = 100_000_000  # above the largest upload; it comes from this computer, so it takes no time
 
     def discard_unread_body(self) -> None:
         """Consume the rest of a rejected request before replying.
 
         Closing a socket with unread data makes Windows reset the connection,
         so the client sees "connection aborted" instead of the error reply.
-        Small bodies are drained; larger ones get ``Connection: close``.
+        Bodies are drained; absurdly large ones get ``Connection: close``, as do
+        requests that do not say plainly how long they are.
         """
-        try:
-            length = int(self.headers.get("Content-Length", "0") or 0)
-        except ValueError:
-            length = 0
-        remaining = length - getattr(self, "_body_read", 0)
+        headers = getattr(self, "headers", None)
+        if headers is None:  # the request could not be read at all
+            return
+        lengths = headers.get_all("Content-Length") or ["0"]
+        if len(lengths) > 1 or not re.fullmatch(r"\d+", lengths[0].strip()) or headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            return
+        remaining = int(lengths[0]) - self._body_read
         if remaining <= 0:
             return
         if remaining > self.DRAIN_LIMIT:
             self.close_connection = True
             return
+        waited = self.connection.gettimeout()
         try:
             self.connection.settimeout(2)
             while remaining > 0:
                 chunk = self.rfile.read(min(65536, remaining))
                 if not chunk:
+                    self.close_connection = True
                     break
                 remaining -= len(chunk)
-                self._body_read = getattr(self, "_body_read", 0) + len(chunk)
+                self._body_read += len(chunk)
+            self.connection.settimeout(waited)
         except OSError:
             self.close_connection = True
 
     def send_post_error(self, status: HTTPStatus, message: str) -> None:
-        self.discard_unread_body()
-        if self.close_connection:
-            self.send_response(status)
-            encoded = json.dumps({"error": message}).encode("utf-8")
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(encoded)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(encoded)
-            return
         self.send_json(status, {"error": message})
 
     def analysis_clip(self, project, frames, handler, controls, body) -> dict[str, Any]:
@@ -2123,7 +2151,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                         raise ValueError("File import was interrupted; no partial file was saved.")
                     output.write(chunk)
                     remaining -= len(chunk)
-                    self._body_read = getattr(self, "_body_read", 0) + len(chunk)
+                    self._body_read += len(chunk)
             from clipmaker_core import read_csv_safe
             frame = read_csv_safe(str(temporary))
             missing = {"minute", "second", "type"} - set(frame.columns)
@@ -2161,7 +2189,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if length <= 0 or length > IMAGE_LIMIT:
             raise ValueError("Pictures must be under 50 MB.")
         data = self.rfile.read(length)
-        self._body_read = getattr(self, "_body_read", 0) + len(data)
+        self._body_read += len(data)
         if len(data) != length:
             raise ValueError("The picture did not arrive in full; nothing was saved.")
         suffix = image_suffix(data)
@@ -2201,7 +2229,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if length <= 0 or length > pictures.MAX_BYTES:
             raise ValueError("A picture must be under 20 MB.")
         data = self.rfile.read(length)
-        self._body_read = getattr(self, "_body_read", 0) + len(data)
+        self._body_read += len(data)
         if len(data) != length:
             raise ValueError("The picture did not arrive in full; nothing was added.")
         record = pictures.add(folder, data, unquote(self.headers.get("X-File-Name", "")))
@@ -2216,7 +2244,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if length <= 0 or length > cutouts.MAX_BYTES:
             raise ValueError("A cut-out must be under 4 MB.")
         data = self.rfile.read(length)
-        self._body_read = getattr(self, "_body_read", 0) + len(data)
+        self._body_read += len(data)
         if len(data) != length:
             raise ValueError("The cut-out did not arrive in full; nothing was saved.")
         cutout_id = cutouts.add(folder, data)
@@ -2378,7 +2406,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if length <= 0 or length > pictures.MAX_BYTES:
             raise ValueError("A picture must be under 20 MB.")
         data = self.rfile.read(length)
-        self._body_read = getattr(self, "_body_read", 0) + len(data)
+        self._body_read += len(data)
         if len(data) != length:
             raise ValueError("The picture did not arrive in full; nothing was added.")
         clips = self.editor_clips
@@ -2672,7 +2700,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if length <= 0 or length > BATCH_LIMIT:
             raise ValueError("Send overlays in batches under 64 MB.")
         data = self.rfile.read(length)
-        self._body_read = getattr(self, "_body_read", 0) + len(data)
+        self._body_read += len(data)
         if len(data) != length:
             raise ValueError("The overlays did not arrive in full.")
         try:
@@ -2717,7 +2745,7 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         if length <= 0 or length > pictures.MAX_BYTES:
             raise ValueError("A card's picture must be under 20 MB.")
         data = self.rfile.read(length)
-        self._body_read = getattr(self, "_body_read", 0) + len(data)
+        self._body_read += len(data)
         if len(data) != length:
             raise ValueError("The card did not arrive in full.")
         self.send_json(HTTPStatus.CREATED, {"card": self.editor_exports.add_still(data)})
@@ -2855,6 +2883,9 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
         }
 
     def _send_head_status(self, status: HTTPStatus) -> None:
+        if self._replied:
+            self.close_connection = True
+            return
         self.send_response(status)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -2995,9 +3026,11 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
                     break
                 try:
                     self.wfile.write(chunk)
-                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                except ConnectionError:
                     break
                 remaining -= len(chunk)
+        if remaining:
+            self.close_connection = True  # part of the reply is missing, so nothing can follow it
 
     def do_HEAD(self) -> None:  # noqa: N802
         try:
@@ -3029,6 +3062,10 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
 
     def reply_error(self, status: HTTPStatus, message: str, post: bool = False) -> None:
         """Send an error reply unless the client has already disconnected."""
+        if getattr(self, "_replied", False):
+            self.close_connection = True  # it failed part of the way through its reply: no second one inside it
+            return
+        self._headers_buffer = []
         try:
             if post:
                 self.send_post_error(status, message)
@@ -3191,7 +3228,6 @@ class ClipMakerHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
-        self._body_read = 0
         try:
             self.validate_local_request()
             if path == "/api/files/upload":
