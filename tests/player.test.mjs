@@ -17,6 +17,7 @@ const fakePage = (openAnswer) => {
   globalThis.createImageBitmap = async () => ({ width: 1920, height: 1080, close() {} });
   globalThis.window = {
     devicePixelRatio: 1.5,
+    innerHeight: 400,
     __TAURI__: {
       core: {
         Channel: class { constructor() { channel = this; } },
@@ -165,7 +166,7 @@ test("the picture is placed over the element once it has a first frame, and hidd
   page.send({ type: "loaded" });
   page.send({ type: "seeked" });
   page.drawFrame();
-  assert.deepEqual(bounds().at(-1), { x: 10, y: 20, width: 640, height: 360, scale: 1.5, visible: true });
+  assert.deepEqual(bounds().at(-1), { x: 10, y: 20, width: 640, height: 360, top: 0, bottom: 0, scale: 1.5, visible: true });
   const count = bounds().length;
   page.drawFrame();
   assert.equal(bounds().length, count); // unchanged placement is not sent again
@@ -248,6 +249,26 @@ test("in full screen a note is under the player, so only menus and dialogs repla
   assert.equal(visible(), false);
   page.overlays.menus = [];
   page.drawFrame();
+});
+
+test("a video scrolled under the page's bars is cut off at them, and is whole again in full screen", async () => {
+  const page = fakePage({ available: true }); // the video: 10,20 640x360 in a page 400 high
+  await playing(page);
+  const cut = () => {
+    page.drawFrame();
+    const { top, bottom, visible, height } = page.calls.filter(([c]) => c === "player_bounds").at(-1)[1];
+    return { top, bottom, visible, height };
+  };
+  page.overlays.menus = [{ selector: ".topbar", ...box(24, 16, 900, 42) }, { selector: ".app-footer", ...box(0, 367, 1000, 33) }];
+  assert.deepEqual(cut(), { top: 38, bottom: 13, visible: true, height: 360 }); // the picture keeps its size
+  page.overlays.full = {}; // full screen is over the bars
+  assert.deepEqual(cut(), { top: 0, bottom: 0, visible: true, height: 360 });
+  page.overlays.full = null;
+  page.overlays.menus = [{ selector: ".app-footer", ...box(0, 380, 1000, 20) }, { selector: ".topbar", ...box(700, 0, 300, 60) }];
+  assert.deepEqual(cut(), { top: 0, bottom: 0, visible: true, height: 360 }); // touching or beside it cuts nothing
+  page.overlays.menus = [{ selector: ".topbar", ...box(0, 0, 1000, 380) }, { selector: ".app-footer", ...box(0, 380, 1000, 20) }];
+  window.innerHeight = 1000;
+  assert.equal(cut().visible, false); // all of it under a bar
 });
 
 test("a menu still shows when no frame can be read", async () => {

@@ -401,6 +401,7 @@ mod surface {
     const WS_CHILD: u32 = 0x4000_0000;
     const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
     const WS_DISABLED: u32 = 0x0800_0000;
+    const WS_VISIBLE: u32 = 0x1000_0000;
     const HWND_TOP: Hwnd = ptr::null_mut();
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
@@ -444,6 +445,7 @@ mod surface {
         fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
         fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
         fn DestroyWindow(hwnd: Hwnd) -> i32;
+        fn GetParent(hwnd: Hwnd) -> Hwnd;
     }
     #[link(name = "kernel32")]
     extern "system" {
@@ -462,8 +464,9 @@ mod surface {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// A hidden child window of `parent`, above the web view, that mpv draws into. Disabled, so the
-    /// mouse goes to the window underneath.
+    /// The window mpv draws into, inside a hidden child window of `parent` above the web view. The
+    /// outer one shows only the part of the picture the page's fixed bars leave free: Windows cuts a
+    /// child window off at its parent's edges. Disabled, so the mouse goes to the window underneath.
     pub fn create(parent: Hwnd) -> Result<Hwnd, String> {
         unsafe {
             let instance = GetModuleHandleW(ptr::null());
@@ -482,37 +485,49 @@ mod surface {
             };
             RegisterClassW(&class); // fails harmlessly once the class exists
             let title = wide("");
-            let hwnd = CreateWindowExW(
-                0,
-                class_name.as_ptr(),
-                title.as_ptr(),
-                WS_CHILD | WS_CLIPSIBLINGS | WS_DISABLED,
-                0,
-                0,
-                1,
-                1,
-                parent,
-                ptr::null_mut(),
-                instance,
-                ptr::null_mut(),
-            );
-            if hwnd.is_null() {
+            let child = |parent: Hwnd, style: u32| {
+                CreateWindowExW(
+                    0,
+                    class_name.as_ptr(),
+                    title.as_ptr(),
+                    WS_CHILD | WS_CLIPSIBLINGS | WS_DISABLED | style,
+                    0,
+                    0,
+                    1,
+                    1,
+                    parent,
+                    ptr::null_mut(),
+                    instance,
+                    ptr::null_mut(),
+                )
+            };
+            let outer = child(parent, 0);
+            let picture = if outer.is_null() { outer } else { child(outer, WS_VISIBLE) };
+            if picture.is_null() {
+                if !outer.is_null() {
+                    DestroyWindow(outer);
+                }
                 return Err("Windows could not make the video window.".to_string());
             }
-            Ok(hwnd)
+            Ok(picture)
         }
     }
 
-    pub fn place(hwnd: Hwnd, x: i32, y: i32, w: i32, h: i32, visible: bool) {
+    /// `top` and `bottom` are how much of the picture is cut off there; its size stays the same.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place(picture: Hwnd, x: i32, y: i32, w: i32, h: i32, top: i32, bottom: i32, visible: bool) {
+        const FLAGS: u32 = SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
         unsafe {
-            SetWindowPos(hwnd, HWND_TOP, x, y, w.max(1), h.max(1), SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-            ShowWindow(hwnd, if visible { SW_SHOWNA } else { SW_HIDE });
+            let outer = GetParent(picture);
+            SetWindowPos(outer, HWND_TOP, x, y + top, w.max(1), (h - top - bottom).max(1), FLAGS);
+            SetWindowPos(picture, HWND_TOP, 0, -top, w.max(1), h.max(1), FLAGS);
+            ShowWindow(outer, if visible { SW_SHOWNA } else { SW_HIDE });
         }
     }
 
-    pub fn destroy(hwnd: Hwnd) {
+    pub fn destroy(picture: Hwnd) {
         unsafe {
-            DestroyWindow(hwnd);
+            DestroyWindow(GetParent(picture)); // and the picture's window in it
         }
     }
 }
@@ -524,7 +539,17 @@ mod surface {
 
     extern "C" {
         pub fn vizor_macos_create_mpv_view(ns_window: *mut c_void, mpv: *mut c_void, fns: *const RenderFns) -> *mut c_void;
-        pub fn vizor_macos_set_bounds(ns_window: *mut c_void, ns_view: *mut c_void, x: f64, y: f64, w: f64, h: f64);
+        #[allow(clippy::too_many_arguments)]
+        pub fn vizor_macos_set_bounds(
+            ns_window: *mut c_void,
+            ns_view: *mut c_void,
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+            top: f64,
+            bottom: f64,
+        );
         pub fn vizor_macos_set_visible(ns_view: *mut c_void, visible: i32);
         pub fn vizor_macos_grab_frame(ns_view: *mut c_void, out_path: *const c_char, w: i32, h: i32) -> i32;
         pub fn vizor_macos_destroy_mpv_view(ns_view: *mut c_void);
@@ -768,7 +793,12 @@ impl Player {
         }
     }
 
-    fn show(&self, x: f64, y: f64, width: f64, height: f64, scale: f64, visible: bool) {
+    fn hide(&self) {
+        self.show([0.0, 0.0, 1.0, 1.0], [0.0, 0.0], 1.0, false);
+    }
+
+    /// Place the picture (x, y, width, height), cut off at the top and bottom by `cut`.
+    fn show(&self, [x, y, width, height]: [f64; 4], [top, bottom]: [f64; 2], scale: f64, visible: bool) {
         if visible {
             self.resize_texts(width, height);
         }
@@ -776,16 +806,16 @@ impl Player {
         {
             let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
             let r = |v: f64| (v * scale).round() as i32;
-            surface::place(self.hwnd, r(x), r(y), r(width), r(height), visible);
+            surface::place(self.hwnd, r(x), r(y), r(width), r(height), r(top), r(bottom), visible);
         }
         #[cfg(target_os = "macos")]
         unsafe {
             let _ = scale;
-            surface::vizor_macos_set_bounds(self.ns_window, self.ns_view, x, y, width, height);
+            surface::vizor_macos_set_bounds(self.ns_window, self.ns_view, x, y, width, height, top, bottom);
             surface::vizor_macos_set_visible(self.ns_view, visible as i32);
         }
         #[cfg(not(any(windows, target_os = "macos")))]
-        let _ = (x, y, width, height, scale, visible);
+        let _ = (x, y, width, height, top, bottom, scale, visible);
     }
 
     /// Switch decoders when the Apple Silicon rule says so (see hwdec_choice).
@@ -1215,7 +1245,7 @@ pub fn player_open(window: WebviewWindow, events: Channel<Value>, players: tauri
     let player = match existing {
         Some(player) => {
             let _ = player.command(&["stop"]);
-            player.show(0.0, 0.0, 1.0, 1.0, 1.0, false);
+            player.hide();
             player
         }
         None => match Player::create(&window) {
@@ -1305,7 +1335,8 @@ pub fn player_step(window: WebviewWindow, forward: bool, players: tauri::State<'
 }
 
 /// Where the video goes, in CSS pixels from the page's top left, and the page's device pixel
-/// ratio. `visible: false` hides it (no video yet, or covered by a still picture).
+/// ratio. `top` and `bottom` are how much of it is under the page's fixed bars, and so cut off.
+/// `visible: false` hides it (no video yet, or covered by a still picture).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn player_bounds(
@@ -1314,14 +1345,18 @@ pub fn player_bounds(
     y: f64,
     width: f64,
     height: f64,
+    top: f64,
+    bottom: f64,
     scale: f64,
     visible: bool,
     players: tauri::State<'_, Players>,
 ) -> Result<(), String> {
-    if ![x, y, width, height, scale].iter().all(|v| v.is_finite()) {
+    if ![x, y, width, height, top, bottom, scale].iter().all(|v| v.is_finite()) {
         return Err("The video's place on the page is not a number.".to_string());
     }
-    players.get(&window)?.show(x, y, width, height, scale, visible && width >= 1.0 && height >= 1.0);
+    let (top, bottom) = (top.max(0.0), bottom.max(0.0));
+    let visible = visible && width >= 1.0 && height - top - bottom >= 1.0;
+    players.get(&window)?.show([x, y, width, height], [top, bottom], scale, visible);
     Ok(())
 }
 
@@ -1353,7 +1388,7 @@ pub fn player_drawn(window: WebviewWindow, players: tauri::State<'_, Players>) -
 pub fn player_stop(window: WebviewWindow, players: tauri::State<'_, Players>) -> Result<(), String> {
     let player = players.get(&window)?;
     player.set_pause_point(None);
-    player.show(0.0, 0.0, 1.0, 1.0, 1.0, false);
+    player.hide();
     player.command(&["stop"])
 }
 
@@ -1371,7 +1406,7 @@ pub fn page_changed(window: &WebviewWindow) {
     if let Ok(mut events) = player.events.lock() {
         *events = None;
     }
-    player.show(0.0, 0.0, 1.0, 1.0, 1.0, false);
+    player.hide();
     let _ = player.command(&["stop"]);
     player.clear_drawn();
 }

@@ -87,6 +87,24 @@ const pageOver = (video, box) => {
   });
 };
 
+// The page's fixed bars: a video scrolled under one is cut off at its edge.
+const BARS = ".topbar, .filter-topbar, .app-footer, .codec-advice";
+
+/** How much of the box's top and bottom is under the page's bars (none in full screen, which is over them). */
+const underBars = (video, box) => {
+  const cut = { top: 0, bottom: 0 };
+  if (video.closest(".is-player-fullscreen")) return cut;
+  for (const element of document.querySelectorAll(BARS)) {
+    const bar = element.getBoundingClientRect();
+    const [boxBottom, barBottom] = [box.top + box.height, bar.top + bar.height];
+    if (!bar.width || !bar.height || bar.left >= box.left + box.width || bar.left + bar.width <= box.left
+      || bar.top >= boxBottom || barBottom <= box.top) continue;
+    if (bar.top + barBottom < window.innerHeight) cut.top = Math.max(cut.top, barBottom - box.top);
+    else cut.bottom = Math.max(cut.bottom, boxBottom - bar.top);
+  }
+  return cut;
+};
+
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const ranges = (end) => ({ length: end > 0 ? 1 : 0, start: () => 0, end: () => end });
@@ -347,12 +365,13 @@ class NativeVideo {
       else this.uncoverForPage();
     }
     if (over) this.placeStill();
-    const shown = ready && !this.stillShown;
+    const cut = ready ? underBars(this.video, box) : { top: 0, bottom: 0 };
+    const shown = ready && !this.stillShown && box.height - cut.top - cut.bottom >= 1;
     const scale = window.devicePixelRatio || 1;
-    const key = shown ? [box.left, box.top, box.width, box.height, scale].map((v) => v.toFixed(1)).join() : "hidden";
+    const key = shown ? [box.left, box.top, box.width, box.height, cut.top, cut.bottom, scale].map((v) => v.toFixed(1)).join() : "hidden";
     if (key === this.placed) return;
     this.placed = key;
-    call("player_bounds", { x: box.left, y: box.top, width: box.width, height: box.height, scale, visible: shown })
+    call("player_bounds", { x: box.left, y: box.top, width: box.width, height: box.height, ...cut, scale, visible: shown })
       .catch(() => {});
   }
 }

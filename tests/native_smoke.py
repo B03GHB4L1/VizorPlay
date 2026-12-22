@@ -183,6 +183,7 @@ def check_app_player(driver, wait, base, element, evidence, project_id):
     stage(evidence, f"libmpv played and stepped one frame from {before:.3f} s")
     check_player_drawing(driver, wait, evidence)
     check_menu_over_video(driver, wait, base, evidence)
+    check_video_under_footer(driver, wait, base, evidence)
 
 
 # Cover boxes and a text drawn by the app's player itself (src-tauri/src/overlay.rs), on this system's GPU.
@@ -229,8 +230,9 @@ return {width: still.width, height: still.height, painted: pixels.some((v, i) =>
 """
 
 
-def video_window_shown(pid):
-    """Is the app's native video window (src-tauri/src/player.rs, class VizorPlayVideo) on show?"""
+def video_windows(pid):
+    """The app's native video windows (src-tauri/src/player.rs, class VizorPlayVideo) as (visible, height):
+    the picture's own, and the one around it that the page's bars cut short."""
     import ctypes
     from ctypes import wintypes
     user = ctypes.windll.user32
@@ -241,7 +243,9 @@ def video_window_shown(pid):
         name = ctypes.create_unicode_buffer(64)
         user.GetClassNameW(hwnd, name, 64)
         if name.value == "VizorPlayVideo":
-            found.append(bool(user.IsWindowVisible(hwnd)))
+            rect = wintypes.RECT()
+            user.GetWindowRect(hwnd, ctypes.byref(rect))
+            found.append((bool(user.IsWindowVisible(hwnd)), rect.bottom - rect.top))
         return True
 
     def top(hwnd, _):
@@ -252,8 +256,35 @@ def video_window_shown(pid):
         return True
 
     user.EnumWindows(callback(top), 0)
-    assert found, "The app has no native video window"
-    return any(found)
+    assert len(found) == 2, f"Expected the picture's window and the one around it: {found}"
+    return found
+
+
+def video_window_shown(pid):
+    return any(visible for visible, _ in video_windows(pid))
+
+
+def check_video_under_footer(driver, wait, base, evidence):
+    """The page's footer stays on top: the picture is cut off where it passes under it."""
+    stage(evidence, "scroll the video under the footer")
+    app_pid = request(base, "/api/health")["desktop_owner_pid"]
+    scroll = ("const v = document.querySelector('[data-match-video]').getBoundingClientRect();"
+              "const f = document.querySelector('.app-footer').getBoundingClientRect();"
+              "window.scrollBy({top: v.bottom - f.top - v.height * arguments[0], behavior: 'instant'});")
+
+    def shown_part(_=None):
+        windows = video_windows(app_pid)
+        heights = [height for _, height in windows]
+        return min(heights) / max(heights) if all(visible for visible, _ in windows) else 0
+
+    driver.execute_script(scroll, 0.5)  # half of it under the footer
+    try:
+        wait.until(lambda _: 0.45 < shown_part() < 0.55)
+    except Exception as error:
+        raise AssertionError(f"The video was not cut off at the footer: {video_windows(app_pid)}") from error
+    driver.execute_script(scroll, 0)
+    wait.until(lambda _: shown_part() > 0.98)
+    stage(evidence, "the video was cut off at the footer, and whole again above it")
 
 
 def check_menu_over_video(driver, wait, base, evidence):

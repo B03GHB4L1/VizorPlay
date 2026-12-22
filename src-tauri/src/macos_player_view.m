@@ -420,6 +420,16 @@ static NSRect css_rect_in_content_view(NSWindow *win, double x, double y, double
     return NSMakeRect(nx, ny, nw, nh);
 }
 
+// Holds the video view and shows only the part of it the page's fixed bars leave free. Clicks go
+// through it to the page underneath, as they do on Windows.
+@interface VizorClipView : NSView
+@end
+@implementation VizorClipView
+- (NSView *)hitTest:(NSPoint)point {
+    return nil;
+}
+@end
+
 void *vizor_macos_create_mpv_view(void *ns_window_ptr, void *mpv_ctx, const VizorMpvRenderFns *fns) {
     __block void *result = NULL;
     VizorMpvRenderFns copy = *fns;
@@ -434,22 +444,31 @@ void *vizor_macos_create_mpv_view(void *ns_window_ptr, void *mpv_ctx, const Vizo
         layer.contentsScale = win.backingScaleFactor > 0 ? win.backingScaleFactor : 2.0;
         host.layer = layer;
         host.wantsLayer = YES;
-        [content addSubview:host positioned:NSWindowAbove relativeTo:nil];
+        VizorClipView *clip = [[VizorClipView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
+        clip.wantsLayer = YES;
+        clip.layer.masksToBounds = YES;
+        [clip addSubview:host];
+        [content addSubview:clip positioned:NSWindowAbove relativeTo:nil];
         result = (__bridge_retained void *)host;
     });
     return result;
 }
 
-void vizor_macos_set_bounds(void *ns_window_ptr, void *ns_view_ptr, double x, double y, double w, double h) {
+// top and bottom: how much of the picture is cut off there. Its own size stays the same.
+void vizor_macos_set_bounds(void *ns_window_ptr, void *ns_view_ptr, double x, double y, double w, double h,
+                            double top, double bottom) {
     if (!ns_window_ptr || !ns_view_ptr) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
         NSView *host = (__bridge NSView *)ns_view_ptr;
-        if (!win.contentView) return;
+        NSView *clip = host.superview;
+        if (!win.contentView || !clip) return;
         NSRect rect = css_rect_in_content_view(win, x, y, w, h);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        host.frame = rect;
+        clip.frame = css_rect_in_content_view(win, x, y + top, w, h - top - bottom);
+        clip.layer.masksToBounds = YES;
+        host.frame = [clip convertRect:rect fromView:win.contentView];
         host.layer.contentsScale = win.backingScaleFactor > 0 ? win.backingScaleFactor : 2.0;
         [CATransaction commit];
         [host.layer setNeedsDisplay];
@@ -532,6 +551,7 @@ void vizor_macos_destroy_mpv_view(void *ns_view_ptr) {
         if ([host.layer isKindOfClass:[VizorMpvLayer class]]) {
             [(VizorMpvLayer *)host.layer teardownRender];
         }
+        [host.superview removeFromSuperview]; // the clip view, with the host in it
         [host removeFromSuperview];
     });
 }
