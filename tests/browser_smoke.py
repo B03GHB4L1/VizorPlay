@@ -255,10 +255,11 @@ def exercise_clip_editor(page, evidence):
     # Without the retry the page stops at the dropped read and never asks for the matches.
     with page.expect_response(lambda response: response.url.endswith("/api/matches"), timeout=30000):
         page.reload()
-    page.unroute("**/api/snapshots", drop_first)
     assert dropped, "the dropped connection was not exercised"
     expect(page.locator("[data-engine-state]")).to_have_text("Engine ready", timeout=30000)
     page.locator('[data-preview-count]').filter(has_text="1").wait_for()
+    # Only once the page has loaded: a request sent while Chromium stops intercepting can be lost.
+    page.unroute("**/api/snapshots", drop_first)
     assert page.locator('input[name="action"][value="Goal"]').is_checked()
     expect(page.locator('[data-summary-note]')).to_have_text("1 clip ready to review.")
     expect(page.locator('[data-editor-empty]')).to_be_hidden()
