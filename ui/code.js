@@ -14,7 +14,7 @@ import { watchStalls, showProgress } from "./playback-guard.js";
 import { frameButton } from "./picture-to-annotate.js";
 import { fullscreenButton } from "./fullscreen-player.js";
 import { LivePlayer, RECORDING_STATES, liveSummary, markerText, nextKickoff } from "./code/live.js";
-import { createPlayer } from "./player.js?v=7";
+import { createPlayer } from "./player.js?v=8";
 
 const $ = (selector) => document.querySelector(selector);
 const params = new URLSearchParams(location.search);

@@ -68,13 +68,18 @@ const engineLink = (url) => {
 };
 
 // Page content that opens over a video. The app's picture is drawn above the page and would hide it, so while
-// one of these is over the video a still of the frame stands in for the picture (NativeVideo.coverForPage).
+// one of these is over the video a copy of the picture in the page stands in for it (NativeVideo.standIn).
 // Anything new that can open over a player belongs in one of these lists.
 const OVER_PAGE = "dialog[open], .drawer-open .drawer-overlay"; // these dim the whole page behind them
 const MENUS = ".annotate-target, .project-menu:not([hidden]), .matches-menu[open] .matches-panel";
 const NOTES = ".toast.is-visible, .saved-popup.is-visible"; // under the player in full screen, so nothing to show there
-const STILL_WAIT_MS = 400; // the menu shows by then, with or without a still
-const STILL_REFRESH_MS = 200;
+const COPY_WAIT_MS = 400; // the menu shows by then, with or without a copy
+const RETRY_MS = 200; // before asking again for a picture that could not be read
+const SETTLE_MS = 120; // a paused picture is copied, ready for use, once it has stood still this long
+const MOVING_MS = 150; // the page has stopped moving the picture when it has not for this long
+const WARM_MS = 600; // copies are kept coming this long after a press or a turn of the wheel while playing
+const STALE_MS = 250; // the oldest copy that stands in for a playing picture
+const PAINT_FRAMES = 2; // page frames until a new copy is sure to be on screen
 
 /** Is something the page opened over this box? */
 const pageOver = (video, box) => {
@@ -105,7 +110,17 @@ const underBars = (video, box) => {
   return cut;
 };
 
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Will this turn of the mouse wheel scroll something that has the video in it? */
+const wheelMoves = (event, video) => {
+  if (event.ctrlKey || !event.deltaY) return false; // zoom, or sideways
+  for (let element = event.target; element; element = element.parentElement) {
+    const root = element === document.scrollingElement;
+    if (!root && !/auto|scroll/.test(getComputedStyle(element).overflowY)) continue;
+    const room = event.deltaY > 0 ? element.scrollHeight - element.clientHeight - element.scrollTop : element.scrollTop;
+    if (room > 1) return root || element.contains(video);
+  }
+  return false;
+};
 
 // Every video opened gets its own number, never used again (a new page starts from the clock), and the app's
 // player says which one an event belongs to: what the video before it still had to say is then left out.
@@ -133,12 +148,25 @@ class NativeVideo {
     this.covered = false;
     this.web = false;
     this.placed = "";
-    this.pageOver = false; // a menu, dialog or note is open over the video...
-    this.stillShown = false; // ...and the still (or, without one, the empty element) shows in place of the picture
-    this.still = null;
-    this.stillRun = 0;
+    this.ready = false; // there is a picture to show and a place for it
+    this.standing = false; // the copy in the page (or, without one, the empty element) shows instead of the picture
+    this.still = null; // that copy, a canvas over the element
+    this.copy = { of: "", at: 0, sure: false }; // what it shows, and when that was read
+    this.copyFrames = 0; // page frames it has been up to date for
+    this.copying = false;
+    this.retryAt = 0;
+    this.shows = ""; // what the picture shows now: which video, frame, covers and texts, and its size
+    this.changedAt = 0;
+    this.drawing = 0; // counts changes to the covers and texts on the picture
+    this.spot = null; // where the picture was a frame ago
+    this.movingUntil = 0;
+    this.warmUntil = 0;
+    this.neededAt = 0;
     this.grabbing = Promise.resolve();
     this.place = this.place.bind(this);
+    for (const type of ["wheel", "pointerdown"]) {
+      window.addEventListener(type, (event) => this.expect(event), { capture: true, passive: true });
+    }
   }
 
   /** The decoded picture on show, as an ImageBitmap. One grab at a time: they share a file on the native side. */
@@ -151,58 +179,122 @@ class NativeVideo {
     return next;
   }
 
-  /** Show a still of the frame in place of the picture while page content is over the video, kept up to date. */
-  async coverForPage() {
-    const run = ++this.stillRun;
-    const current = () => run === this.stillRun;
-    const timer = setTimeout(() => { if (current()) this.stillShown = true; }, STILL_WAIT_MS);
-    let drawn = null;
-    while (current()) {
-      const frame = `${this.src} ${this.state.time}`;
-      if (frame !== drawn && !this.state.seeking) {
-        drawn = frame;
-        try {
-          const picture = await this.grab();
-          if (current()) this.drawStill(picture);
-          picture.close?.();
-        } catch {
-          // No frame to be had: the menu still shows, over the player's empty box.
-        }
-        if (current()) this.stillShown = true;
-      }
-      await wait(STILL_REFRESH_MS);
-    }
-    clearTimeout(timer);
+  /** The picture as it is on screen, covers and texts included, painted on `canvas` at that size. */
+  copyTo(canvas, width, height) {
+    const next = this.grabbing.then(async () => {
+      const reply = await call("player_shown", { width, height });
+      const bytes = reply instanceof ArrayBuffer ? new Uint8Array(reply) : Uint8Array.from(reply);
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const [w, h] = [view.getUint32(0, true), view.getUint32(4, true)];
+      const pixels = new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + 8, w * h * 4);
+      return () => {
+        if (canvas.width !== w || canvas.height !== h) Object.assign(canvas, { width: w, height: h });
+        canvas.getContext("2d").putImageData(new ImageData(pixels, w, h), 0, 0);
+      };
+    });
+    this.grabbing = next.catch(() => {});
+    return next;
   }
 
-  drawStill(picture) {
-    const { video } = this;
-    const canvas = this.still || document.createElement("canvas");
-    Object.assign(canvas, { width: picture.width, height: picture.height, className: "player-still" });
-    canvas.getContext("2d").drawImage(picture, 0, 0);
-    if (!this.still) video.after(canvas);
-    this.still = canvas;
-    this.placeStill();
+  /** Is the copy in the page the picture on screen (or, while that plays, one from a moment ago)? */
+  copied(now) {
+    if (!this.still) return false;
+    return this.state.paused ? this.copy.of === this.shows : now - this.copy.at < STALE_MS;
+  }
+
+  async makeCopy(box) {
+    this.copying = true;
+    const { shows, state } = this;
+    const scale = window.devicePixelRatio || 1;
+    const canvas = this.still || Object.assign(document.createElement("canvas"), { className: "player-still" });
+    // Read this soon after a change, the player may not have drawn that change yet: read again later.
+    const sure = performance.now() - this.changedAt >= SETTLE_MS;
+    try {
+      const paint = await this.copyTo(canvas, box.width * scale, box.height * scale);
+      // Hidden or on another video meanwhile; or it moved on while paused, so this is the picture before.
+      if (!this.ready || (state.paused && shows !== this.shows)) return;
+      paint();
+      if (!this.still) this.video.after(canvas);
+      this.still = canvas;
+      this.copy = { of: shows, at: performance.now(), sure };
+      this.placeStill();
+    } catch {
+      this.retryAt = performance.now() + RETRY_MS; // no picture to be had just now
+    } finally {
+      this.copying = false;
+    }
   }
 
   /** Directly over the element, under what the page lays on it (cover boxes, the clip's title). */
   placeStill() {
     const { video, still } = this;
-    if (!still) return;
-    Object.assign(still.style, { left: `${video.offsetLeft}px`, top: `${video.offsetTop}px`, width: `${video.offsetWidth}px`,
-      height: `${video.offsetHeight}px`, zIndex: getComputedStyle(video).zIndex });
+    const where = [video.offsetLeft, video.offsetTop, video.offsetWidth, video.offsetHeight, getComputedStyle(video).zIndex];
+    if (still.placedAt === where.join()) return;
+    still.placedAt = where.join();
+    Object.assign(still.style, { left: `${where[0]}px`, top: `${where[1]}px`, width: `${where[2]}px`, height: `${where[3]}px`,
+      zIndex: where[4] });
   }
 
-  /** Nothing is over the video any more: the picture comes back, then the still under it goes. */
-  uncoverForPage() {
-    const run = ++this.stillRun;
-    this.stillShown = false;
-    const { still } = this;
-    if (still) setTimeout(() => {
-      if (run !== this.stillRun) return; // covered again meanwhile
-      still.remove();
-      this.still = null;
-    }, STILL_REFRESH_MS);
+  dropStill() {
+    this.still?.remove();
+    this.still = null;
+    this.copyFrames = 0;
+    this.standing = false;
+  }
+
+  /** The user is about to scroll or press something: have a copy ready by then if the picture is playing. */
+  expect(event) {
+    if (bound !== this || !this.ready) return;
+    const now = performance.now();
+    this.warmUntil = now + WARM_MS;
+    if (event.type === "wheel" && wheelMoves(event, this.video)) this.movingUntil = now + MOVING_MS;
+    this.arrange();
+  }
+
+  /**
+   * Page or player: which one shows the picture now. The app's picture is a layer of its own above the page. It
+   * cannot move in step with the page and hides what opens over it, so while the page moves it, or something is
+   * open over it, a copy of the picture in the page itself stands in. The copy is live while the video plays;
+   * while it is paused one is kept ready under the picture, so the change happens at once and cannot be seen.
+   */
+  standIn(box) {
+    const now = performance.now();
+    const { state } = this;
+    const spot = { left: box.left, top: box.top, width: box.width, height: box.height };
+    const was = this.spot;
+    this.spot = spot;
+    if (was && Math.abs(was.width - spot.width) < 0.5 && Math.abs(was.height - spot.height) < 0.5
+      && (Math.abs(was.left - spot.left) >= 0.5 || Math.abs(was.top - spot.top) >= 0.5)) this.movingUntil = now + MOVING_MS;
+    const shows = [this.loadId, state.time, this.drawing, Math.round(box.width), Math.round(box.height)].join();
+    if (shows !== this.shows) {
+      this.shows = shows;
+      this.changedAt = now;
+    }
+    const over = pageOver(this.video, box);
+    const needed = over || now < this.movingUntil;
+    const copied = this.copied(now);
+    const settled = now - this.changedAt >= SETTLE_MS;
+    const due = state.paused ? (needed || settled) && (!copied || (settled && !this.copy.sure)) : needed || now < this.warmUntil;
+    if (due && !this.copying && !state.seeking && now >= this.retryAt) this.makeCopy(box);
+    if (this.still) this.placeStill();
+    this.copyFrames = copied ? this.copyFrames + 1 : 0;
+    if (!needed) {
+      this.neededAt = 0;
+      this.standing = false;
+      return;
+    }
+    this.neededAt ||= now;
+    // A menu shows by the end of the wait, with or without a copy; a moving picture just follows the page then.
+    if (this.copyFrames > PAINT_FRAMES || (over && now - this.neededAt >= COPY_WAIT_MS)) this.standing = true;
+  }
+
+  /** Change what the player draws on the picture. The copy is out of date from when that is done. */
+  async draw(name, value) {
+    try {
+      return await call("player_set", { name, value });
+    } finally {
+      this.drawing += 1;
+    }
   }
 
   emit(type) {
@@ -422,22 +514,26 @@ class NativeVideo {
   place() {
     if (bound !== this) return;
     requestAnimationFrame(this.place);
+    this.arrange();
+  }
+
+  arrange() {
     const box = this.video.getBoundingClientRect();
     // Shown from the first picture on: until then the page's loading note shows in its place.
-    const ready = !this.web && Boolean(this.src) && this.state.readyState >= 2 && !this.covered && this.video.isConnected && document.visibilityState === "visible"
+    this.ready = !this.web && Boolean(this.src) && this.state.readyState >= 2 && !this.covered && this.video.isConnected && document.visibilityState === "visible"
       && box.width >= 1 && box.height >= 1 && this.video.offsetParent !== null
       && getComputedStyle(this.video).visibility !== "hidden";
-    const over = ready && pageOver(this.video, box);
-    if (over !== this.pageOver) {
-      this.pageOver = over;
-      if (over) this.coverForPage();
-      else this.uncoverForPage();
+    if (this.ready) {
+      this.standIn(box);
+    } else {
+      this.dropStill();
+      this.spot = null;
     }
-    if (over) this.placeStill();
-    const cut = ready ? underBars(this.video, box) : { top: 0, bottom: 0 };
-    const shown = ready && !this.stillShown && box.height - cut.top - cut.bottom >= 1;
+    const cut = this.ready ? underBars(this.video, box) : { top: 0, bottom: 0 };
+    const shown = this.ready && !this.standing && box.height - cut.top - cut.bottom >= 1;
     const scale = window.devicePixelRatio || 1;
-    const key = shown ? [box.left, box.top, box.width, box.height, cut.top, cut.bottom, scale].map((v) => v.toFixed(1)).join() : "hidden";
+    const key = shown ? [box.left, box.top, box.width, box.height, cut.top, cut.bottom, scale, window.innerWidth || 0].map((v) => v.toFixed(1)).join() // the last: the page may be shown larger or smaller (fit_page in lib.rs)
+      : `hidden ${this.standing ? `${Math.round(box.width)}x${Math.round(box.height)}` : ""}`; // copies are made at the size it would have
     if (key === this.placed) return;
     this.placed = key;
     call("player_bounds", { x: box.left, y: box.top, width: box.width, height: box.height, ...cut, scale, visible: shown })
@@ -540,13 +636,13 @@ export const createPlayer = async (video) => {
     }),
     /** Draw the match's cover boxes ({x, y, w, h, style} fractions of the picture) on the picture itself,
      * as the export does: page content over the video would be hidden under the app's picture. [] clears. */
-    setCover: (boxes) => call("player_set", { name: "cover", value: Array.isArray(boxes) ? boxes : [] }),
+    setCover: (boxes) => native.draw("cover", Array.isArray(boxes) ? boxes : []),
     /** Show a short text on the picture: id "caption" (the clip's name) or "badge" ("Freeze frame"); null hides it. */
-    setText: (id, text) => call("player_set", { name: "text", value: { id, text: text || null } }),
+    setText: (id, text) => native.draw("text", { id, text: text || null }),
     /** The decoded picture on show, without covers or texts, as an ImageBitmap (for drawing, colours or a still). */
     grabFrame: () => native.grab(),
     /** Hide the native picture (true) for a page that puts its own still or message there, or show it again.
-     * Menus, dialogs and notes need no call: the picture gives way to them by itself (coverForPage). */
+     * Menus, dialogs and notes need no call: the picture gives way to them by itself (standIn). */
     cover: (on) => {
       native.covered = Boolean(on);
       native.placed = "";

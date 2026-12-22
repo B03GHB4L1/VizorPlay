@@ -23,6 +23,7 @@
     "allow-player-bounds",
     "allow-player-stop",
     "allow-player-frame",
+    "allow-player-shown",
     "allow-player-drawn"
   ]
 }

@@ -10,12 +10,16 @@ const fakePage = (openAnswer) => {
   let channel = null;
   const notices = [];
   const frames = [];
-  const overlays = { dialog: null, menus: [], still: null, draws: 0, full: null }; // what the page has open
+  const overlays = { dialog: null, menus: [], still: null, shade: 0, painted: 0, full: null, unreadable: false }; // what the page has open
   globalThis.location = { href: "http://127.0.0.1:5000/index.html", origin: "http://127.0.0.1:5000" };
   globalThis.requestAnimationFrame = (callback) => frames.push(callback);
   globalThis.getComputedStyle = () => ({ visibility: "visible", zIndex: "2" });
   globalThis.createImageBitmap = async () => ({ width: 1920, height: 1080, close() {} });
+  globalThis.ImageData = class { constructor(data, width, height) { Object.assign(this, { data, width, height }); } };
+  const listeners = {};
+  const spot = { left: 10, top: 20, width: 640, height: 360 };
   globalThis.window = {
+    addEventListener: (type, listener) => { listeners[type] = listener; },
     devicePixelRatio: 1.5,
     innerHeight: 400,
     __TAURI__: {
@@ -25,6 +29,13 @@ const fakePage = (openAnswer) => {
           calls.push([command, args]);
           if (command === "player_open") return openAnswer;
           if (command === "player_frame") return new ArrayBuffer(4);
+          if (command === "player_shown") {
+            if (overlays.unreadable) throw new Error("no picture");
+            const bytes = new Uint8Array(8 + 2 * 1 * 4); // a picture of 2 by 1 pixels
+            new Uint32Array(bytes.buffer, 0, 2).set([2, 1]);
+            bytes.fill(++overlays.shade, 8);
+            return bytes.buffer;
+          }
           return null;
         },
       },
@@ -34,8 +45,9 @@ const fakePage = (openAnswer) => {
     visibilityState: "visible",
     querySelector: (selector) => (selector.startsWith("dialog") ? overlays.dialog : null),
     querySelectorAll: (selector) => overlays.menus.filter((menu) => selector.includes(menu.selector)),
+    scrollingElement: { scrollHeight: 2000, clientHeight: 400, scrollTop: 0, parentElement: null },
     createElement: () => ({ dataset: {}, style: {}, children: [], setAttribute() {}, append(...children) { this.children.push(...children); },
-      addEventListener() {}, getContext: () => ({ drawImage: () => overlays.draws++ }), remove() { overlays.still = null; } }),
+      addEventListener() {}, getContext: () => ({ putImageData: (image) => { overlays.painted = image.data[0]; } }), remove() { overlays.still = null; } }),
     body: { prepend: (element) => notices.push(element) },
   };
   // The web view's own player: what the element does when libmpv is not driving it.
@@ -59,7 +71,7 @@ const fakePage = (openAnswer) => {
     offsetParent: {},
     closest: () => overlays.full,
     after: (still) => { overlays.still = still; },
-    getBoundingClientRect: () => ({ left: 10, top: 20, width: 640, height: 360 }),
+    getBoundingClientRect: () => ({ ...spot }),
   });
   const events = [];
   for (const type of ["loadstart", "loadedmetadata", "loadeddata", "canplay", "timeupdate", "play", "pause", "pausepoint",
@@ -68,7 +80,8 @@ const fakePage = (openAnswer) => {
   }
   const send = (event) => channel.onmessage(event);
   const drawFrame = () => frames.splice(0).forEach((callback) => callback());
-  return { calls, video, events, send, notices, drawFrame, overlays };
+  const user = (type, more = {}) => listeners[type]({ type, target: document.scrollingElement, ...more });
+  return { calls, video, events, send, notices, drawFrame, overlays, spot, user };
 };
 
 let fresh = 0;
@@ -189,48 +202,132 @@ const playing = async (page) => {
   page.send({ type: "seeked" });
   page.drawFrame();
   return { video, visible: () => page.calls.filter(([c]) => c === "player_bounds").at(-1)[1].visible,
-    grabs: () => page.calls.filter(([c]) => c === "player_frame").length };
+    copies: () => page.calls.filter(([c]) => c === "player_shown").length,
+    // Page frames, as the browser runs them, for this long.
+    run: async (ms) => { for (const end = performance.now() + ms; performance.now() < end;) { page.drawFrame(); await settle(5); } } };
 };
 
-test("a menu over the video shows over a still of the frame, and the picture comes back after it", async () => {
+test("while paused a copy of the picture is kept ready, so a menu over the video shows at once", async () => {
   const page = fakePage({ available: true });
-  const { visible, grabs } = await playing(page);
-  page.overlays.menus = [{ selector: ".annotate-target", ...box(600, 300, 320, 200) }];
-  page.drawFrame();
-  assert.equal(visible(), true); // no gap: the picture stays until the still is there
-  await settle(20);
-  page.drawFrame();
-  assert.equal(visible(), false);
+  const { visible, copies, run } = await playing(page);
+  await run(200);
+  assert.equal(visible(), true); // the picture is over its copy
+  assert.equal(copies(), 1); // read once: nothing changed
   assert.equal(page.overlays.still.className, "player-still");
   assert.equal(page.overlays.still.style.zIndex, "2"); // over the element, under the boxes laid on it
+  assert.deepEqual([page.overlays.still.width, page.overlays.still.height], [2, 1]);
 
-  await settle(250);
-  assert.equal(grabs(), 1); // the same frame is not read again
-  page.send({ type: "property", name: "time-pos", value: 3 });
-  await settle(250);
-  assert.equal(grabs(), 2); // a new frame is
-  assert.equal(page.overlays.draws, 2);
+  page.overlays.menus = [{ selector: ".annotate-target", ...box(600, 300, 320, 200) }];
+  page.drawFrame();
+  assert.equal(visible(), false); // in the frame that shows the menu
+
+  page.send({ type: "property", name: "time-pos", value: 3 }); // a step under the open menu
+  await run(200);
+  assert.equal(visible(), false);
+  assert.equal(page.overlays.painted, page.overlays.shade); // the copy is of the new frame
+  assert.ok(copies() >= 2);
+  const before = copies();
+  await run(150);
+  assert.equal(copies(), before);
 
   page.overlays.menus = [];
   page.drawFrame();
   assert.equal(visible(), true);
-  await settle(250);
+});
+
+test("scrolling a paused video shows the copy, which moves with the page, until the page stands still", async () => {
+  const page = fakePage({ available: true });
+  const { visible, copies, run } = await playing(page);
+  await run(200);
+  const { spot } = page;
+  page.user("wheel", { deltaY: 100 });
+  assert.equal(visible(), false); // before the page moves at all
+  for (let step = 0; step < 6; step += 1) {
+    spot.top -= 20;
+    await run(40);
+    assert.equal(visible(), false);
+  }
+  await run(200);
+  assert.equal(visible(), true);
+  assert.equal(page.calls.filter(([c]) => c === "player_bounds").at(-1)[1].y, -100);
+  assert.equal(copies(), 1); // the same picture all along
+
+  spot.top += 5; // the scroll bar or keyboard: no wheel to announce it
+  page.drawFrame();
+  assert.equal(visible(), false);
+  await run(200);
+  assert.equal(visible(), true);
+
+  page.user("wheel", { deltaY: -100 }); // the page is at its top: nothing will move
+  assert.equal(visible(), true);
+  page.user("wheel", { deltaY: 100, ctrlKey: true }); // zoom
+  assert.equal(visible(), true);
+});
+
+test("while the video plays the copy is live, and there is none when nothing needs it", async () => {
+  const page = fakePage({ available: true });
+  const { visible, copies, run } = await playing(page);
+  page.send({ type: "property", name: "pause", value: false });
+  await run(300);
+  assert.equal(copies(), 0); // playing costs nothing extra
+  page.user("pointerdown"); // may open a menu
+  await run(60);
+  assert.ok(copies() > 1);
+  assert.equal(visible(), true);
+  page.overlays.menus = [{ selector: ".annotate-target", ...box(600, 300, 320, 200) }];
+  page.drawFrame();
+  assert.equal(visible(), false);
+  const before = copies();
+  await run(100);
+  assert.ok(copies() > before + 2);
+  page.overlays.menus = [];
+  page.drawFrame();
+  assert.equal(visible(), true);
+});
+
+test("a copy that is not on screen yet does not replace the picture, so nothing flashes", async () => {
+  const page = fakePage({ available: true });
+  const { visible } = await playing(page);
+  page.send({ type: "property", name: "pause", value: false });
+  page.overlays.dialog = {};
+  page.drawFrame(); // asks for the copy
+  await settle(5);
+  assert.ok(page.overlays.still);
+  page.drawFrame();
+  page.drawFrame();
+  assert.equal(visible(), true);
+  page.drawFrame();
+  assert.equal(visible(), false);
+  page.overlays.dialog = null;
+  page.drawFrame();
+});
+
+test("changed covers or texts make a new copy; a resize is not a move", async () => {
+  const page = fakePage({ available: true });
+  const { video, visible, copies, run } = await playing(page);
+  await run(200);
+  await video.player.setText("caption", "Goal");
+  await run(200);
+  assert.equal(copies(), 2);
+  Object.assign(page.spot, { left: 0, width: 800, height: 450 });
+  page.drawFrame();
+  assert.equal(visible(), true);
+  await run(200);
+  assert.equal(copies(), 3);
+  video.player.cover(true); // the page shows its own still there
+  page.drawFrame();
   assert.equal(page.overlays.still, null);
+  assert.equal(visible(), false);
 });
 
 test("menus beside the video leave the picture alone; a dialog dims the whole page, so it does not", async () => {
   const page = fakePage({ available: true });
-  const { visible, grabs } = await playing(page);
+  const { visible, run } = await playing(page);
   page.overlays.menus = [{ selector: ".annotate-target", ...box(700, 20, 320, 200) }, // to its right
     { selector: ".project-menu", ...box(0, 0, 0, 0) }];
-  page.drawFrame();
-  await settle(20);
-  page.drawFrame();
+  await run(200);
   assert.equal(visible(), true);
-  assert.equal(grabs(), 0);
   page.overlays.dialog = {};
-  page.drawFrame();
-  await settle(20);
   page.drawFrame();
   assert.equal(visible(), false);
   page.overlays.dialog = null;
@@ -239,16 +336,12 @@ test("menus beside the video leave the picture alone; a dialog dims the whole pa
 
 test("in full screen a note is under the player, so only menus and dialogs replace the picture", async () => {
   const page = fakePage({ available: true });
-  const { visible } = await playing(page);
+  const { visible, run } = await playing(page);
   page.overlays.menus = [{ selector: ".toast.is-visible", ...box(400, 300, 200, 40) }];
   page.overlays.full = {};
-  page.drawFrame();
-  await settle(20);
-  page.drawFrame();
+  await run(200);
   assert.equal(visible(), true);
   page.overlays.full = null;
-  page.drawFrame();
-  await settle(20);
   page.drawFrame();
   assert.equal(visible(), false);
   page.overlays.menus = [];
@@ -275,16 +368,21 @@ test("a video scrolled under the page's bars is cut off at them, and is whole ag
   assert.equal(cut().visible, false); // all of it under a bar
 });
 
-test("a menu still shows when no frame can be read", async () => {
+test("a menu still shows when no picture can be read; scrolling then just takes the picture along", async () => {
   const page = fakePage({ available: true });
-  const { visible } = await playing(page);
-  globalThis.createImageBitmap = async () => { throw new Error("no picture"); };
+  page.overlays.unreadable = true;
+  const { visible, copies, run } = await playing(page);
+  page.spot.top -= 50;
+  await run(100);
+  assert.equal(visible(), true);
+  await run(200);
   page.overlays.dialog = {};
-  page.drawFrame();
-  await settle(20);
-  page.drawFrame();
+  await run(200);
+  assert.equal(visible(), true); // still hoping for a copy
+  await run(300);
   assert.equal(visible(), false);
   assert.equal(page.overlays.still, null);
+  assert.ok(copies() < 8, `${copies()} tries`);
   page.overlays.dialog = null;
   page.drawFrame();
 });

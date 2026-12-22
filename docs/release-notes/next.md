@@ -17,9 +17,11 @@
 - **Export clips as GIFs.** Choose **GIF** as the format to make a reel or each clip a GIF, at Small, Standard or High quality or your own size, frame rate and colours, looping or playing once. VizorPlay shows how big each GIF will be and how long it will take, warns about long or large GIFs, and asks before making a very heavy one. GIFs have no sound.
 - **Cover part of the picture.** **Cover** under the Intake and Filter players adds boxes that blur or black out part of the picture. Drag to move them, drag a corner to resize, and remove them with one click. They are kept with the match and applied to every clip, reel, GIF and preview cut from it.
 - **Watch full screen.** Every player (Intake, Code, Filter, Analyst and Tactical) has a full-screen button, with its own controls along the bottom. `Esc` leaves; in Filter and Intake `F` toggles it.
+- **Made for large screens.** On 2K, 4K and ultrawide monitors every screen now fills the window, with larger text, controls and video, instead of a small column in the middle.
 
 ## Fixes
 
+- Tactical Lab: a pitch map's title no longer runs into the "ATTACK ->" label on a wide window, and the list for analysing several matches shows more of them at once.
 - Tactical Lab Video Lab: reel moments whose clips overlap, such as two events in the same second, play once as one clip instead of repeating the same footage. The list marks them and the reel length counts them once.
 - Filter: the title cards settings sit in rows again instead of being squeezed into narrow columns.
 - Clicking a clip on the Filter timeline after lengthening or shortening it now plays that clip, not the first clip.

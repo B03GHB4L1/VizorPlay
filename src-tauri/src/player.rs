@@ -20,7 +20,7 @@ use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -163,6 +163,9 @@ const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_INT64: c_int = 4;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 
+const MPV_FORMAT_NODE_MAP: c_int = 8;
+const MPV_FORMAT_BYTE_ARRAY: c_int = 9;
+
 const MPV_EVENT_NONE: c_int = 0;
 const MPV_EVENT_SHUTDOWN: c_int = 1;
 const MPV_EVENT_START_FILE: c_int = 6;
@@ -246,6 +249,27 @@ struct MpvEventProperty {
     data: *mut c_void,
 }
 
+/// A value with parts (mpv_node): what `screenshot-raw` answers with. `data` holds the value itself or a
+/// pointer to it, as `format` says.
+#[repr(C)]
+struct MpvNode {
+    data: u64,
+    format: c_int,
+}
+
+#[repr(C)]
+struct MpvNodeList {
+    num: c_int,
+    values: *const MpvNode,
+    keys: *const *const c_char,
+}
+
+#[repr(C)]
+struct MpvByteArray {
+    data: *const c_void,
+    size: usize,
+}
+
 #[repr(C)]
 struct MpvEventStartFile {
     playlist_entry_id: i64,
@@ -263,6 +287,8 @@ type FnTerminateDestroy = unsafe extern "C" fn(*mut c_void);
 type FnSetOption = unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int;
 type FnSetOptionString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
 type FnCommand = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int;
+type FnCommandRet = unsafe extern "C" fn(*mut c_void, *const *const c_char, *mut MpvNode) -> c_int;
+type FnFreeNodeContents = unsafe extern "C" fn(*mut MpvNode);
 type FnGetProperty = unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int;
 type FnGetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
 type FnSetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
@@ -291,6 +317,10 @@ struct Api {
     set_option: FnSetOption,
     set_option_string: FnSetOptionString,
     command: FnCommand,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    command_ret: FnCommandRet,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    free_node_contents: FnFreeNodeContents,
     get_property: FnGetProperty,
     get_property_string: FnGetPropertyString,
     set_property_string: FnSetPropertyString,
@@ -371,6 +401,8 @@ impl Api {
             set_option: std::mem::transmute(get(b"mpv_set_option\0")?),
             set_option_string: std::mem::transmute(get(b"mpv_set_option_string\0")?),
             command: std::mem::transmute(get(b"mpv_command\0")?),
+            command_ret: std::mem::transmute(get(b"mpv_command_ret\0")?),
+            free_node_contents: std::mem::transmute(get(b"mpv_free_node_contents\0")?),
             get_property: std::mem::transmute(get(b"mpv_get_property\0")?),
             get_property_string: std::mem::transmute(get(b"mpv_get_property_string\0")?),
             set_property_string: std::mem::transmute(get(b"mpv_set_property_string\0")?),
@@ -561,6 +593,8 @@ mod surface {
             bottom: f64,
         );
         pub fn vizor_macos_set_visible(ns_view: *mut c_void, visible: i32);
+        pub fn vizor_macos_mpv_layer(ns_view: *mut c_void) -> *mut c_void;
+        pub fn vizor_macos_shown(layer: *mut c_void, out: *mut u8, w: *mut i32, h: *mut i32) -> i32;
         pub fn vizor_macos_grab_frame(ns_view: *mut c_void, out_path: *const c_char, w: i32, h: i32) -> i32;
         pub fn vizor_macos_destroy_mpv_view(ns_view: *mut c_void);
     }
@@ -623,6 +657,9 @@ struct Player {
     ns_window: *mut c_void,
     #[cfg(target_os = "macos")]
     ns_view: *mut c_void,
+    /// The view's layer, for reading the picture without going through the main thread.
+    #[cfg(target_os = "macos")]
+    ns_layer: *mut c_void,
     events: Mutex<Option<Channel<Value>>>,
     seeks: Mutex<SeekCount>,
     decoding: Mutex<Decoding>,
@@ -694,6 +731,8 @@ impl Player {
             ns_window,
             #[cfg(target_os = "macos")]
             ns_view: ptr::null_mut(),
+            #[cfg(target_os = "macos")]
+            ns_layer: ptr::null_mut(),
             events: Mutex::new(None),
             seeks: Mutex::new(SeekCount::default()),
             decoding: Mutex::new(Decoding::default()),
@@ -752,6 +791,7 @@ impl Player {
             // Set once here, before the event thread or any command can read it.
             let this = Arc::as_ptr(self) as *mut Self;
             unsafe { (*this).ns_view = view };
+            unsafe { (*this).ns_layer = surface::vizor_macos_mpv_layer(view) };
             unsafe { surface::vizor_macos_set_visible(view, 0) };
         }
         Ok(())
@@ -850,7 +890,9 @@ impl Player {
         #[cfg(target_os = "macos")]
         unsafe {
             let _ = scale;
-            surface::vizor_macos_set_bounds(self.ns_window, self.ns_view, x, y, width, height, top, bottom);
+            let points = |v: f64| v * page_units();
+            surface::vizor_macos_set_bounds(self.ns_window, self.ns_view, points(x), points(y), points(width), points(height),
+                points(top), points(bottom));
             surface::vizor_macos_set_visible(self.ns_view, visible as i32);
         }
         #[cfg(not(any(windows, target_os = "macos")))]
@@ -1093,17 +1135,7 @@ impl Player {
             return bytes;
         }
         #[cfg(target_os = "macos")]
-        {
-            let file = file.with_extension("jpg");
-            let c_path = CString::new(file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-            let (w, h) = (self.int("width").unwrap_or(0) as i32, self.int("height").unwrap_or(0) as i32);
-            if unsafe { surface::vizor_macos_grab_frame(self.ns_view, c_path.as_ptr(), w, h) } == 0 {
-                return Err("There is no picture to capture yet.".to_string());
-            }
-            let bytes = std::fs::read(&file).map_err(|e| e.to_string());
-            let _ = std::fs::remove_file(&file);
-            bytes
-        }
+        return self.view_jpeg(self.int("width").unwrap_or(0) as i32, self.int("height").unwrap_or(0) as i32);
         #[cfg(not(target_os = "macos"))]
         {
             let file = file.with_extension("png");
@@ -1112,6 +1144,53 @@ impl Player {
             let _ = std::fs::remove_file(&file);
             bytes
         }
+    }
+
+    /// The picture as it is on screen, with the cover boxes and texts the player draws, at the size it is shown:
+    /// its width and height (4 bytes each, little endian) and then its rows of RGBA pixels. macOS makes it
+    /// `width` by `height` pixels, or smaller (see grabRGBAWidth); on Windows it has the window's size.
+    /// Fast enough (a few milliseconds) for the page to stand it in for the picture while that moves.
+    fn shown(&self, width: i32, height: i32) -> Result<Vec<u8>, String> {
+        #[cfg(target_os = "macos")]
+        {
+            let (mut w, mut h): (c_int, c_int) = (width, height);
+            // Never more pixels than 1920 by 1080, whatever is asked for.
+            let mut out = vec![0u8; 8 + (w as usize * h as usize).min(1920 * 1080) * 4];
+            if unsafe { surface::vizor_macos_shown(self.ns_layer, out[8..].as_mut_ptr(), &mut w, &mut h) } == 0 {
+                return Err("There is no picture to show yet.".to_string());
+            }
+            out[..4].copy_from_slice(&(w as u32).to_le_bytes());
+            out[4..8].copy_from_slice(&(h as u32).to_le_bytes());
+            out.truncate(8 + w as usize * h as usize * 4);
+            Ok(out)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (width, height); // the window's own size
+            let owned: Vec<CString> = ["screenshot-raw", "window", "rgba"].iter().map(|a| CString::new(*a).unwrap()).collect();
+            let mut pointers: Vec<*const c_char> = owned.iter().map(|a| a.as_ptr()).collect();
+            pointers.push(ptr::null());
+            let mut node = MpvNode { data: 0, format: 0 };
+            let rc = unsafe { (self.api.command_ret)(self.ctx, pointers.as_ptr(), &mut node) };
+            if rc < 0 {
+                return Err(format!("There is no picture to show yet: {}", self.api.err_text(rc)));
+            }
+            let bytes = unsafe { shown_pixels(&node) };
+            unsafe { (self.api.free_node_contents)(&mut node) };
+            bytes.ok_or_else(|| "The picture could not be read.".to_string())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn view_jpeg(&self, width: i32, height: i32) -> Result<Vec<u8>, String> {
+        let file = std::env::temp_dir().join(format!("vizorplay-frame-{}-{:x}.jpg", std::process::id(), self.ctx as usize));
+        let c_path = CString::new(file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+        if unsafe { surface::vizor_macos_grab_frame(self.ns_view, c_path.as_ptr(), width, height) } == 0 {
+            return Err("There is no picture to capture yet.".to_string());
+        }
+        let bytes = std::fs::read(&file).map_err(|e| e.to_string());
+        let _ = std::fs::remove_file(&file);
+        bytes
     }
 
     /// Close the player. mpv must not be taken away while the event thread or a command still uses it, so
@@ -1216,6 +1295,44 @@ fn spawn_events(player: Arc<Player>) {
             }
         }
     });
+}
+
+/// `screenshot-raw`'s answer as width and height (4 bytes each, little endian) and then the rows of RGBA
+/// pixels, without the padding mpv leaves at the end of each row. None if it is not such a picture.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+unsafe fn shown_pixels(node: &MpvNode) -> Option<Vec<u8>> {
+    if node.format != MPV_FORMAT_NODE_MAP || node.data == 0 {
+        return None;
+    }
+    let list = &*(node.data as usize as *const MpvNodeList);
+    let (mut width, mut height, mut stride, mut pixels) = (0usize, 0usize, 0usize, None);
+    for index in 0..usize::try_from(list.num).ok()? {
+        let value = &*list.values.add(index);
+        let size = || usize::try_from(value.data as i64).ok();
+        match (CStr::from_ptr(*list.keys.add(index)).to_bytes(), value.format) {
+            (b"w", MPV_FORMAT_INT64) => width = size()?,
+            (b"h", MPV_FORMAT_INT64) => height = size()?,
+            (b"stride", MPV_FORMAT_INT64) => stride = size()?,
+            (b"data", MPV_FORMAT_BYTE_ARRAY) if value.data != 0 => {
+                let bytes = &*(value.data as usize as *const MpvByteArray);
+                if !bytes.data.is_null() {
+                    pixels = Some(std::slice::from_raw_parts(bytes.data as *const u8, bytes.size));
+                }
+            }
+            _ => {}
+        }
+    }
+    let (pixels, row) = (pixels?, width.checked_mul(4)?);
+    if row == 0 || height == 0 || stride < row || pixels.len() < stride.checked_mul(height - 1)?.checked_add(row)? {
+        return None;
+    }
+    let mut out = Vec::with_capacity(8 + row * height);
+    out.extend_from_slice(&u32::try_from(width).ok()?.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(height).ok()?.to_le_bytes());
+    for line in 0..height {
+        out.extend_from_slice(&pixels[line * stride..line * stride + row]);
+    }
+    Some(out)
 }
 
 unsafe fn property_value(format: c_int, data: *mut c_void) -> Value {
@@ -1410,6 +1527,25 @@ pub fn player_step(window: WebviewWindow, forward: bool, players: tauri::State<'
     }
 }
 
+/// How much larger than drawn the page is shown (see fit_page in lib.rs), as an f64's bits; 0 until it is set.
+static PAGE_ZOOM: AtomicU64 = AtomicU64::new(0);
+
+/// Returns what it was before.
+pub fn set_page_zoom(zoom: f64) -> f64 {
+    f64::from_bits(PAGE_ZOOM.swap(zoom.to_bits(), Ordering::SeqCst))
+}
+
+/// What the page's CSS pixels are to be multiplied by for the system's own units. On Windows the page's
+/// device pixel ratio has the zoom in it already; on macOS it does not, and views are placed in points.
+fn page_units() -> f64 {
+    let zoom = f64::from_bits(PAGE_ZOOM.load(Ordering::SeqCst));
+    if cfg!(target_os = "macos") && zoom >= 1.0 {
+        zoom
+    } else {
+        1.0
+    }
+}
+
 /// Where the video goes, in CSS pixels from the page's top left, and the page's device pixel
 /// ratio. `top` and `bottom` are how much of it is under the page's fixed bars, and so cut off.
 /// `visible: false` hides it (no video yet, or covered by a still picture).
@@ -1474,6 +1610,14 @@ pub fn player_frame(window: WebviewWindow, players: tauri::State<'_, Players>) -
     players.get(&window)?.frame().map(Response::new)
 }
 
+/// The picture as it is on screen, for the page to show in its place while it moves or a menu is over it.
+/// `width` and `height` are its size in the display's pixels.
+#[tauri::command(async)]
+pub fn player_shown(window: WebviewWindow, width: f64, height: f64, players: tauri::State<'_, Players>) -> Result<Response, String> {
+    let side = |v: f64| if v.is_finite() { v.round().clamp(1.0, 8192.0) as i32 } else { 1 };
+    players.get(&window)?.shown(side(width * page_units()), side(height * page_units())).map(Response::new)
+}
+
 /// A new page is loading in this window: stop and hide what the last page played, and send its
 /// events nowhere until the new page opens the player.
 pub fn page_changed(window: &WebviewWindow) {
@@ -1520,6 +1664,27 @@ mod tests {
         assert_eq!(files.new_page(), 1);
         assert_eq!((files.current, files.wanted, files.wanted_entry), (0, 0, 0));
         assert_eq!(files.new_page(), 2);
+    }
+
+    #[test]
+    fn the_shown_picture_is_its_size_and_its_rows_without_padding() {
+        // 2 by 2 pixels, each row followed by 4 bytes of padding (the last one's left out, as mpv may).
+        let pixels: Vec<u8> = (0..20).collect();
+        let bytes = MpvByteArray { data: pixels.as_ptr() as *const c_void, size: pixels.len() };
+        let names: Vec<CString> = ["w", "h", "stride", "format", "data"].iter().map(|n| CString::new(*n).unwrap()).collect();
+        let keys: Vec<*const c_char> = names.iter().map(|n| n.as_ptr()).collect();
+        let number = |v: u64| MpvNode { data: v, format: MPV_FORMAT_INT64 };
+        let picture = |stride: u64| {
+            let values = vec![number(2), number(2), number(stride), MpvNode { data: 0, format: 1 },
+                MpvNode { data: &bytes as *const MpvByteArray as usize as u64, format: MPV_FORMAT_BYTE_ARRAY }];
+            let list = MpvNodeList { num: 5, values: values.as_ptr(), keys: keys.as_ptr() };
+            let node = MpvNode { data: &list as *const MpvNodeList as usize as u64, format: MPV_FORMAT_NODE_MAP };
+            unsafe { shown_pixels(&node) }
+        };
+        assert_eq!(picture(12).unwrap(), [2, 0, 0, 0, 2, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18, 19]);
+        assert!(picture(4).is_none()); // rows shorter than the picture
+        assert!(picture(16).is_none()); // more rows than there are bytes
+        assert!(unsafe { shown_pixels(&MpvNode { data: 0, format: MPV_FORMAT_NODE_MAP }) }.is_none());
     }
 
     #[test]

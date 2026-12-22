@@ -26,8 +26,16 @@ This document is the plan for putting it in the app, and the checklist that has 
   - macOS: an NSView with mpv's OpenGL render API (`vo=libmpv`).
 - **HTML above the video.** Anything the page must draw over the picture goes in a transparent overlay window
   owned by the main window, as the PoC's Annotate overlay did. Screens that only need a menu, toast or dialog to
-  appear over the video now and then use the **still cover** instead: the player grabs the current frame, shows it
-  as an image in the page where the video was, and hides the native window until the overlap ends.
+  appear over the video now and then use the **stand-in** instead: a copy, in the page, of the picture as it is on
+  screen (`player_shown`: cover boxes and texts included, at the size shown), which shows while the native picture
+  is hidden.
+- **Scrolling.** The native picture is a layer of its own and cannot move in step with the page, so the same
+  stand-in shows while the page moves the video. Paused, a copy is kept ready under the picture, so the change is
+  at once. Playing, copies are made (about 30 a second) from a press or a turn of the wheel until 0.6 s after it;
+  the picture gives way when the first has been painted, so it can trail the page for the first few frames.
+- **Large windows.** `fit_page` (`src-tauri/src/lib.rs`) shows the page up to 2.5 times as large, in steps of a
+  tenth, once the window is larger than 1600 by 800. On Windows the page's `devicePixelRatio` has that in it; on
+  macOS it does not, so the player multiplies the page's places by it (`page_units`).
 - **Drawn by the player.** What sits on the picture while it plays is drawn by libmpv itself
   (`src-tauri/src/overlay.rs`):
   - cover boxes: a GPU shader made for the match's boxes, blurring a copy of the picture 90 pixels high at the
@@ -109,8 +117,8 @@ Mac, not just written.
 | Annotate | Magnifier and spotlight drawn from the frame | Not moved: Annotate plays with the web view's player, as before |
 | Annotate | Still frame and frame capture for export | Not moved: Annotate plays with the web view's player, as before |
 | Annotate | Mute carried over between clips | Not moved: Annotate plays with the web view's player, as before |
-| All | Menus, toasts and dialogs over the video stay visible | Built: the picture gives way to anything listed in `ui/player.js` (`OVER_PAGE`, `MENUS`, `NOTES`), over a still of the frame. Unit tested, checked in a browser against a stand-in player, and in the Windows launch test (the native window hides for a menu and comes back). A new menu has to be added to those lists. Not yet run on a Mac |
-| All | Video follows window resize, scroll, layout changes and full screen | Placement follows the element every frame; not yet tried by hand in the installed app. Under the fixed top bar or footer the picture is cut off at their edge (`BARS` in `ui/player.js`): unit tested, tried on this PC with the LGPL libmpv, and in the Windows launch test. Not yet run on a Mac |
+| All | Menus, toasts and dialogs over the video stay visible | Built: the picture gives way to anything listed in `ui/player.js` (`OVER_PAGE`, `MENUS`, `NOTES`), over a copy of what is on screen that is ready before the menu shows. Unit tested; the Windows launch test covers a menu over a paused video. A new menu has to be added to those lists. Not yet run on a Mac |
+| All | Video follows window resize, scroll, layout changes and full screen | Placement follows the element every frame; while the page scrolls, a copy in the page stands in (see Scrolling). The Windows launch test covers scrolling a paused video and a window of 2560 by 1400. Under the fixed top bar or footer the picture is cut off at their edge (`BARS` in `ui/player.js`): unit tested, tried on this PC with the LGPL libmpv, and in the Windows launch test. Not yet run on a Mac |
 | All | Keyboard shortcuts work while the video has the pointer | Built on Windows: the picture is a disabled window, so the page keeps the mouse and keyboard. On a Mac the view around the picture passes clicks to the page. Neither tried by hand in the installed app |
 | All | Clear message and `<video>` fallback when libmpv cannot load | Built and unit tested |
 | All | Linux unchanged | Built and unit tested; Rust check runs on Linux |
@@ -127,7 +135,7 @@ Mac, not just written.
 - The Windows installer and both Mac apps bundle libmpv with its notice (`NOTICE.txt`), the LGPL text and each
   library's own licence. The Homebrew formula downloads the same player from the release and bundles it in the
   app it builds. On an Intel Mac it does so only when the Intel disk image passed.
-- Menus, dialogs and notes that open over the video show over a still of the frame. The cover boxes, clip title
+- Menus, dialogs and notes that open over the video show over a copy of the picture. The cover boxes, clip title
   and freeze badge are drawn by the player.
 - The proof of concept was tested by hand on Windows, Apple Silicon and Intel. The integrated app has only been
   through the launch tests: rows that say "not yet run in the installed app" need a try by hand before release.

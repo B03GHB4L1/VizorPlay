@@ -9,6 +9,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 // Subset of mpv/render.h and mpv/render_gl.h ABI (stable across libmpv v2).
 #define MPV_RENDER_PARAM_INVALID 0
@@ -74,7 +75,7 @@ static void *gl_get_proc_address(void *ctx, const char *name) {
 @property (nonatomic, assign) CGLContextObj savedGlCtx;
 @property (nonatomic, assign) VizorMpvRenderFns fns;
 // The view is hidden (a menu is over the video), so no draw is coming for a grab to join.
-@property (nonatomic, assign) BOOL viewHidden;
+@property (atomic, assign) BOOL viewHidden;
 @end
 
 // mpv waits (up to about 200 ms) for each new frame to be drawn before it reports a seek as
@@ -293,20 +294,29 @@ enum { GRAB_IDLE = 0, GRAB_ASKED = 1, GRAB_TAKEN = 2, GRAB_DONE = 3 };
     return ok;
 }
 
-- (BOOL)grabFrameToJpegPath:(NSString *)path width:(int)reqW height:(int)reqH {
+/// The picture as RGBA pixels, `*width` by `*height` (0 for the layer's own size; made smaller to fit
+/// 1920 by 1080, and changed to what it came out as). The caller frees it; NULL if there is none.
+/// Any thread, one grab at a time.
+- (unsigned char *)grabRGBAWidth:(int *)width height:(int *)height {
+    @synchronized (self) {
+        return [self grabNowWidth:width height:height];
+    }
+}
+
+- (unsigned char *)grabNowWidth:(int *)width height:(int *)height {
+    int reqW = *width, reqH = *height;
     if (!self.renderCtx || !self.fns.render || !self.savedGlCtx) {
-        return NO;
+        return NULL;
     }
     int w = reqW > 0 ? reqW : (int)(self.bounds.size.width * self.contentsScale);
     int h = reqH > 0 ? reqH : (int)(self.bounds.size.height * self.contentsScale);
-    if (w <= 0 || h <= 0) return NO;
+    if (w <= 0 || h <= 0) return NULL;
     if (w > 1920) { h = (int)((double)h * 1920.0 / (double)w); w = 1920; }
     if (h > 1080) { w = (int)((double)w * 1080.0 / (double)h); h = 1080; }
 
     size_t rgbaCount = (size_t)w * (size_t)h * 4;
-    size_t rgbCount = (size_t)w * (size_t)h * 3;
     unsigned char *rgba = (unsigned char *)malloc(rgbaCount);
-    if (!rgba) return NO;
+    if (!rgba) return NULL;
 
     // Hand the grab to the display thread, which owns the context while it draws. With no draw
     // coming (a hidden window, or headless CI where Core Animation never draws), take it back
@@ -317,33 +327,49 @@ enum { GRAB_IDLE = 0, GRAB_ASKED = 1, GRAB_TAKEN = 2, GRAB_DONE = 3 };
     grabOK = NO;
     while (dispatch_semaphore_wait(grabDone, DISPATCH_TIME_NOW) == 0) {}
     atomic_store(&grabState, GRAB_ASKED);
-    [self setNeedsDisplay];
+    if ([NSThread isMainThread]) {
+        [self setNeedsDisplay];
+    } else {
+        atomic_store(&needsRender, 1); // the display thread looks at this at every screen refresh
+    }
     BOOL ok = NO;
-    // Hidden: only long enough for a draw already under way, as this wait holds up the app's main thread.
+    // Hidden: only long enough for a draw already under way, as this wait can hold up the app's main thread.
     int64_t patience = (self.viewHidden ? 30 : 300) * (int64_t)NSEC_PER_MSEC;
     if (dispatch_semaphore_wait(grabDone, dispatch_time(DISPATCH_TIME_NOW, patience)) == 0) {
         ok = grabOK;
     } else {
         int asked = GRAB_ASKED;
         if (atomic_compare_exchange_strong(&grabState, &asked, GRAB_IDLE)) {
+            CGLContextObj before = CGLGetCurrentContext();
             CGLLockContext(self.savedGlCtx);
             CGLSetCurrentContext(self.savedGlCtx);
+            atomic_store(&needsRender, 0);
             ok = [self renderOffscreenRGBA:rgba width:w height:h];
             CGLUnlockContext(self.savedGlCtx);
+            CGLSetCurrentContext(before);
         } else if (dispatch_semaphore_wait(grabDone, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0) {
             ok = grabOK; // a draw took it just as we gave up waiting
         } else {
             // The draw that took it is stuck; leave the buffer to it rather than free it under it.
             atomic_store(&grabState, GRAB_IDLE);
-            return NO;
+            return NULL;
         }
     }
     atomic_store(&grabState, GRAB_IDLE);
 
     if (!ok) {
         free(rgba);
-        return NO;
+        return NULL;
     }
+    *width = w;
+    *height = h;
+    return rgba;
+}
+
+- (BOOL)grabFrameToJpegPath:(NSString *)path width:(int)w height:(int)h {
+    unsigned char *rgba = [self grabRGBAWidth:&w height:&h];
+    if (!rgba) return NO;
+    size_t rgbCount = (size_t)w * (size_t)h * 3;
 
     // Strip alpha into packed 24-bit RGB so alpha=0 can never whiten the JPEG.
     unsigned char *rgb = (unsigned char *)malloc(rgbCount);
@@ -538,11 +564,37 @@ int vizor_macos_grab_frame(void *ns_view_ptr, const char *out_path, int w, int h
     run_on_main_sync(^{
         NSView *host = (__bridge NSView *)ns_view_ptr;
         if ([host.layer isKindOfClass:[VizorMpvLayer class]]) {
-            ((VizorMpvLayer *)host.layer).viewHidden = host.hidden;
             ok = [(VizorMpvLayer *)host.layer grabFrameToJpegPath:path width:w height:h] ? 1 : 0;
         }
     });
     return ok;
+}
+
+// The layer of a video view, to be used off the main thread (which has the page's scrolling to do).
+void *vizor_macos_mpv_layer(void *ns_view_ptr) {
+    if (!ns_view_ptr) return NULL;
+    __block void *layer = NULL;
+    run_on_main_sync(^{
+        CALayer *own = ((__bridge NSView *)ns_view_ptr).layer;
+        if ([own isKindOfClass:[VizorMpvLayer class]]) layer = (__bridge void *)own;
+    });
+    return layer; // the view keeps it alive
+}
+
+// The picture on show as RGBA pixels, into `out` (`*w` by `*h` pixels of room, and at most 1920 by 1080 used).
+// `*w` and `*h` become the size it came out as. Any thread; does not wait for the main one.
+int vizor_macos_shown(void *layer_ptr, unsigned char *out, int *w, int *h) {
+    if (!layer_ptr || !out || !w || !h || *w <= 0 || *h <= 0) return 0;
+    @autoreleasepool {
+        VizorMpvLayer *layer = (__bridge VizorMpvLayer *)layer_ptr;
+        unsigned char *rgba = [layer grabRGBAWidth:w height:h];
+        if (!rgba) return 0;
+        size_t count = (size_t)*w * (size_t)*h * 4;
+        for (size_t i = 3; i < count; i += 4) rgba[i] = 255; // the view is opaque; its alpha may not say so
+        memcpy(out, rgba, count);
+        free(rgba);
+    }
+    return 1;
 }
 
 void vizor_macos_destroy_mpv_view(void *ns_view_ptr) {
@@ -564,5 +616,8 @@ void vizor_macos_set_visible(void *ns_view_ptr, int visible) {
     NSView *host = (__bridge NSView *)ns_view_ptr; // kept alive by the block
     dispatch_async(dispatch_get_main_queue(), ^{
         host.hidden = visible ? NO : YES;
+        if ([host.layer isKindOfClass:[VizorMpvLayer class]]) {
+            ((VizorMpvLayer *)host.layer).viewHidden = host.hidden;
+        }
     });
 }

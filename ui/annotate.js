@@ -3,6 +3,7 @@
 // tracking (M3) will link their points to players.
 import { projectRequest, newProject, rememberProject } from "./projects.js";
 import { saveImage, sendToClip, showSaved, showSaveError } from "./save-clip.js";
+import { pixelRatio } from "./pixel-ratio.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
 import { angleFor, changedTiles, cropDrawn, CUTOUTS, drawItem, playerBox, drawItems, handlesFor, itemAt, lensSpecs, minimapBox, OVAL_KINDS, shapePolygon, styleOf, textBounds, textBox, textFont, visibleAt, DEFAULT_STYLE, PATTERNS, SHAPES, TEXT_FONTS } from "./annotate/shapes.js";
 import { createDocument, dragHandle, moveItem, newId, newItem, ringGeometry, roundGeometry, tallGeometry, simplify, clampPoint } from "./annotate/document.js";
@@ -264,7 +265,7 @@ const toFraction = (event) => {
   return [(event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height];
 };
 const toPixels = ([x, y]) => [x * canvas.width, y * canvas.height];
-const handleRadius = () => 7 * (window.devicePixelRatio || 1);
+const handleRadius = () => 7 * pixelRatio();
 
 const draftItem = () => (gesture?.draft ? gesture.draft : null);
 // Linked points follow their player: drawings are placed for the frame on screen.
@@ -327,7 +328,7 @@ const boxCorners = ([fx, fy, w, h]) => [[fx - w / 2, fy - h, "nw"], [fx + w / 2,
 const drawPlayerBox = (track, strong = true) => {
   const at = boxAt(track, frameNow());
   if (!at) return;
-  const ratio = window.devicePixelRatio || 1;
+  const ratio = pixelRatio();
   const resizing = gesture?.type === "resize" && gesture.trackId === track.id;
   let box = resizing ? gesture.box : at.box;
   const dragged = gesture?.type === "move" && gesture.moved && gesture.preview && doc.find(gesture.id)?.kind === "follow"
@@ -453,12 +454,12 @@ const render = () => {
     const [bx, by, bw, bh] = boxPixels(splitting.box);
     ctx.save();
     ctx.setLineDash([6, 4]);
-    ctx.lineWidth = 2 * (window.devicePixelRatio || 1);
+    ctx.lineWidth = 2 * pixelRatio();
     ctx.strokeStyle = "#c8f135";
     ctx.strokeRect(bx, by, bw, bh);
     ctx.setLineDash([]);
     ctx.lineCap = "round";
-    ctx.lineWidth = 3 * (window.devicePixelRatio || 1);
+    ctx.lineWidth = 3 * pixelRatio();
     ctx.strokeStyle = "#ff3b6b";
     const lines = gesture?.type === "divide" ? [...splitting.dividers, [gesture.start, gesture.end]] : splitting.dividers;
     lines.forEach(([a, b]) => { const [ax, ay] = toPixels(a); const [ex, ey] = toPixels(b); ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(ex, ey); ctx.stroke(); });
@@ -469,7 +470,7 @@ const render = () => {
     const [x1, y1] = toPixels(gesture.end);
     ctx.save();
     ctx.setLineDash([6, 4]);
-    ctx.lineWidth = 2 * (window.devicePixelRatio || 1);
+    ctx.lineWidth = 2 * pixelRatio();
     ctx.strokeStyle = "#c8f135";
     ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
     ctx.restore();
@@ -481,7 +482,7 @@ const render = () => {
     const points = pointer ? [...placed, pointer] : placed;
     ctx.save();
     ctx.strokeStyle = toolStyle.zone.stroke;
-    ctx.lineWidth = 2 * (window.devicePixelRatio || 1);
+    ctx.lineWidth = 2 * pixelRatio();
     ctx.setLineDash([6, 4]);
     ctx.beginPath();
     points.forEach((point, index) => { const [x, y] = toPixels(point); index ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
@@ -505,7 +506,7 @@ const render = () => {
     ctx.fillStyle = "rgba(200, 241, 53, 0.12)";
     ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
     ctx.strokeStyle = "#c8f135";
-    ctx.lineWidth = window.devicePixelRatio || 1;
+    ctx.lineWidth = pixelRatio();
     ctx.setLineDash([4, 3]);
     ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
     ctx.restore();
@@ -545,10 +546,10 @@ function itemBounds(item) {
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 function outlineBox([x0, y0, x1, y1]) {
-  const pad = 4 * (window.devicePixelRatio || 1);
+  const pad = 4 * pixelRatio();
   ctx.save();
   ctx.strokeStyle = "#c8f135";
-  ctx.lineWidth = window.devicePixelRatio || 1;
+  ctx.lineWidth = pixelRatio();
   ctx.setLineDash([4, 3]);
   ctx.strokeRect(x0 - pad, y0 - pad, x1 - x0 + pad * 2, y1 - y0 + pad * 2);
   ctx.restore();
@@ -557,7 +558,7 @@ function outlineBox([x0, y0, x1, y1]) {
 // Handles are drawn small and thin, like a design tool's, so they never hide the picture; the area that
 // catches the pointer (handleRadius) stays larger than what is drawn.
 function drawHandle(point, strong = false) {
-  const ratio = window.devicePixelRatio || 1;
+  const ratio = pixelRatio();
   const [x, y] = toPixels(point);
   ctx.save();
   ctx.beginPath();
@@ -572,7 +573,7 @@ function drawHandle(point, strong = false) {
 // A followed player's feet, where a drawing can be dropped to follow them: larger than a handle so it is easy to
 // see and hit.
 function drawLinkDot(point) {
-  const ratio = window.devicePixelRatio || 1;
+  const ratio = pixelRatio();
   const [x, y] = toPixels(point);
   ctx.save();
   ctx.beginPath();
@@ -591,7 +592,7 @@ function drawLinkDot(point) {
 // A square handle: a size or a corner (resize), as opposed to a round point handle.
 /** The handle that bends a line or arrow: a diamond, apart from the round ends it sits between. */
 function drawBendHandle(point) {
-  const ratio = window.devicePixelRatio || 1;
+  const ratio = pixelRatio();
   const [x, y] = toPixels(point);
   const half = 4.5 * ratio;
   ctx.save();
@@ -610,7 +611,7 @@ function drawBendHandle(point) {
 }
 
 function drawSquareHandle(point) {
-  const ratio = window.devicePixelRatio || 1;
+  const ratio = pixelRatio();
   const [x, y] = toPixels(point);
   const half = 3.5 * ratio;
   ctx.save();
@@ -630,7 +631,7 @@ const scheduleRender = () => {
 
 const fitCanvas = () => {
   const rect = stage.getBoundingClientRect();
-  const ratio = window.devicePixelRatio || 1;
+  const ratio = pixelRatio();
   canvas.width = Math.max(1, Math.round(rect.width * ratio));
   canvas.height = Math.max(1, Math.round(rect.height * ratio));
   scheduleRender();
@@ -2992,7 +2993,7 @@ function drawCalibration() {
 }
 
 function drawPitchLines(fit, doubtful = false) {
-  const ratio = window.devicePixelRatio || 1;
+  const ratio = pixelRatio();
   {
     ctx.save(); // the fitted pitch markings, in the calibration's green (amber where the camera was hard to follow)
     ctx.strokeStyle = doubtful ? "rgba(232, 163, 23, 0.95)" : "rgba(200, 241, 53, 0.9)";
@@ -3036,7 +3037,7 @@ function drawLoupe(point) {
   const source = frameSource();
   const [fw, fh] = frameSize();
   if (!fw) return;
-  const ratio = window.devicePixelRatio || 1;
+  const ratio = pixelRatio();
   const radius = 58 * ratio;
   const zoom = 3;
   const [x, y] = toPixels(point);
@@ -3533,7 +3534,7 @@ canvas.addEventListener("pointermove", (event) => {
   const item = gesture.base;
   if ((gesture.type === "move" || gesture.type === "handle" || gesture.type === "group") && !gesture.moved) {
     // A click is not an edit: only a real drag (a few pixels) moves a drawing.
-    gesture.moved = Math.hypot((at[0] - gesture.start[0]) * canvas.width, (at[1] - gesture.start[1]) * canvas.height) > 3 * (window.devicePixelRatio || 1);
+    gesture.moved = Math.hypot((at[0] - gesture.start[0]) * canvas.width, (at[1] - gesture.start[1]) * canvas.height) > 3 * pixelRatio();
     if (!gesture.moved) return;
   }
   if (gesture.type === "resize") {
@@ -3604,7 +3605,7 @@ const endGesture = () => {
     const tooSmall = !current.moved && ["arrow", "line", "freehand", "shape", "measure"].includes(draft.kind);
     if (!tooSmall) {
       if (draft.kind === "freehand") {
-        draft.points = simplify(draft.points.map(clampPoint), 3 * (window.devicePixelRatio || 1), canvas.width, canvas.height);
+        draft.points = simplify(draft.points.map(clampPoint), 3 * pixelRatio(), canvas.width, canvas.height);
         if (draft.points.length < 2) return scheduleRender();
       }
       // Ring, spotlight, arrow and line ends dropped on a followed player's feet follow that player.

@@ -183,7 +183,9 @@ def check_app_player(driver, wait, base, element, evidence, project_id):
     stage(evidence, f"libmpv played and stepped one frame from {before:.3f} s")
     check_player_drawing(driver, wait, evidence)
     check_menu_over_video(driver, wait, base, evidence)
+    check_scrolling(driver, wait, base, evidence)
     check_video_under_footer(driver, wait, base, evidence)
+    check_large_window(driver, wait, base, evidence)
 
 
 # Cover boxes and a text drawn by the app's player itself (src-tauri/src/overlay.rs), on this system's GPU.
@@ -209,7 +211,7 @@ document.querySelector('[data-match-video]').player.grabFrame()
 """
 
 
-# A menu over the video: is the app's picture hidden for it, with a still of the frame in its place?
+# A menu over the video, or scrolling: is the app's picture hidden for it, with a copy in the page in its place?
 OPEN_MENU = """
 const video = document.querySelector('[data-match-video]');
 const box = video.getBoundingClientRect();
@@ -225,7 +227,7 @@ const still = document.querySelector('.player-still');
 if (!still) return null;
 const [a, b] = [still, document.querySelector('[data-match-video]')].map((e) => e.getBoundingClientRect());
 const pixels = still.getContext('2d').getImageData(0, 0, still.width, still.height).data;
-return {width: still.width, height: still.height, painted: pixels.some((v, i) => i % 4 < 3 && v > 0),
+return {size: [still.width, still.height], shown: [a.width, a.height].map((v) => v * devicePixelRatio), painted: pixels.some((v, i) => i % 4 < 3 && v > 0),
   placed: Math.abs(a.left - b.left) < 2 && Math.abs(a.top - b.top) < 2 && Math.abs(a.width - b.width) < 2};
 """
 
@@ -297,12 +299,85 @@ def check_menu_over_video(driver, wait, base, evidence):
         wait.until(lambda _: not video_window_shown(app_pid))
         still = driver.execute_script(STILL)
         assert still and still["painted"] and still["placed"], f"No still of the frame under the menu: {still}"
-        assert [still["width"], still["height"]] == [320, 180], still
+        # As large as it is shown, so nothing changes when it takes the picture's place.
+        assert all(abs(a - b) <= 2 for a, b in zip(still["size"], still["shown"])), still
     finally:
         driver.execute_script("document.querySelector('[data-launch-test]').remove()")
     wait.until(lambda _: video_window_shown(app_pid))
-    wait.until(lambda current: current.execute_script("return !document.querySelector('.player-still')"))
-    stage(evidence, "the video gave way to the menu, over a still of its frame, and came back")
+    stage(evidence, "the video gave way to the menu, over a copy of its picture, and came back")
+
+
+def check_large_window(driver, wait, base, evidence):
+    """In a window the size of a 2K display the page is shown larger, and the video still fits its place."""
+    import ctypes
+    from ctypes import wintypes
+    stage(evidence, "make the window as large as a 2K display")
+    user = ctypes.windll.user32
+    app_pid = request(base, "/api/health")["desktop_owner_pid"]
+    tops = []
+
+    def top(hwnd, _):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == app_pid and user.IsWindowVisible(hwnd) and user.GetWindowTextLengthW(hwnd):
+            tops.append(hwnd)
+        return True
+
+    user.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(top), 0)
+    assert len(tops) == 1, f"Expected one app window: {tops}"
+    window = wintypes.HWND(tops[0])
+    page = "return [innerWidth, devicePixelRatio]"
+    width, ratio = driver.execute_script(page)
+    SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_NOSENDCHANGING = 0x2, 0x4, 0x10, 0x400
+    user.ShowWindow(window, 9)  # SW_RESTORE: a maximised window keeps its size
+    # Without asking the window first, which would hold it to the runner's small display.
+    user.SetWindowPos(window, None, 0, 0, int(2560 * ratio) + 16, int(1400 * ratio),
+                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING)
+    try:
+        wait.until(lambda current: abs(current.execute_script(page)[1] / ratio - 1.6) < 0.01)
+        assert abs(driver.execute_script(page)[0] - 1600) <= 12, driver.execute_script(page)
+        driver.execute_script("document.querySelector('[data-match-video]').scrollIntoView({block: 'center', behavior: 'instant'})")
+        size = "const b = document.querySelector('[data-match-video]').getBoundingClientRect(); return b.height * devicePixelRatio"
+
+        def fits(current):
+            windows = video_windows(app_pid)
+            return all(visible for visible, _ in windows) and abs(max(h for _, h in windows) - current.execute_script(size)) <= 2
+
+        try:
+            wait.until(fits)
+        except Exception as error:
+            raise AssertionError(f"The video is not the size of its place: {video_windows(app_pid)}, "
+                                 f"{driver.execute_script(size)}") from error
+    finally:
+        user.ShowWindow(window, 3)  # SW_MAXIMIZE, as it opened
+    wait.until(lambda current: abs(current.execute_script(page)[1] - ratio) < 0.01 and current.execute_script(page)[0] == width)
+    stage(evidence, "the page was shown 1.6 times as large, with the video in its place")
+
+
+def check_scrolling(driver, wait, base, evidence):
+    """The app's picture cannot move in step with the page, so a copy in the page shows while that scrolls."""
+    stage(evidence, "scroll the page with the app's own player on it")
+    app_pid = request(base, "/api/health")["desktop_owner_pid"]
+    wait.until(lambda _: video_window_shown(app_pid))
+    driver.execute_script("""
+const until = performance.now() + 4000;
+let way = 2;
+window.launchScrolling = true;
+const step = () => {
+  way = -way;
+  window.scrollBy({top: way, behavior: 'instant'});
+  if (performance.now() < until && window.launchScrolling) requestAnimationFrame(step);
+};
+step();
+""")
+    try:
+        wait.until(lambda _: not video_window_shown(app_pid))
+        still = driver.execute_script(STILL)
+        assert still and still["painted"] and still["placed"], f"No copy of the picture while scrolling: {still}"
+    finally:
+        driver.execute_script("window.launchScrolling = false")
+    wait.until(lambda _: video_window_shown(app_pid))
+    stage(evidence, "a copy of the picture moved with the page, and the picture came back after it")
 
 
 def check_player_drawing(driver, wait, evidence):

@@ -11,6 +11,7 @@ const COMMANDS: &[&str] = &[
     "player_bounds",
     "player_stop",
     "player_frame",
+    "player_shown",
     "player_drawn",
 ];
 

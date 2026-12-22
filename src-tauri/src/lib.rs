@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::path::BaseDirectory;
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 // The app's own video player (libmpv) on Windows and macOS.
 mod player;
@@ -607,6 +607,32 @@ fn reveal(window: &WebviewWindow) {
     let _ = window.set_focus();
 }
 
+/// The page size the screens are drawn for, in CSS pixels.
+const DESIGN_SIZE: (f64, f64) = (1600.0, 800.0);
+
+/// How much larger to show the page in a window of this size (logical pixels). On a large display, such as
+/// 2560 by 1440, everything would otherwise be a small column with small text in the middle of the window.
+/// In steps of a tenth, never smaller than drawn, and at most two and a half times as large.
+fn page_zoom(width: f64, height: f64) -> f64 {
+    let fits = (width / DESIGN_SIZE.0).min(height / DESIGN_SIZE.1);
+    if !fits.is_finite() {
+        return 1.0;
+    }
+    ((fits * 10.0 + 0.001).floor() / 10.0).clamp(1.0, 2.5)
+}
+
+/// Show the page at the size for its window. `anew`: also when that has not changed, for a page just opened.
+fn fit_page(window: &WebviewWindow, anew: bool) {
+    let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) else { return };
+    if size.width == 0 || size.height == 0 {
+        return; // minimised
+    }
+    let zoom = page_zoom(f64::from(size.width) / scale, f64::from(size.height) / scale);
+    if player::set_page_zoom(zoom) != zoom || anew {
+        let _ = window.set_zoom(zoom);
+    }
+}
+
 const PREPARING: &str = "document.body.innerHTML ='<main style=\"font:16px system-ui;padding:32px;max-width:640px\"><h1>Preparing VizorPlay</h1><p>The first launch after installing or upgrading sets up VizorPlay&#39;s engine. This can take a few minutes and needs internet access. VizorPlay opens here when it is ready.</p></main>';";
 
 /// Set when Homebrew builds the macOS app on the Mac: the formula's engine
@@ -629,6 +655,7 @@ pub fn run() {
             player::player_bounds,
             player::player_stop,
             player::player_frame,
+            player::player_shown,
             player::player_drawn
         ])
         .manage(BackendProcess(Mutex::new(None)))
@@ -732,6 +759,7 @@ pub fn run() {
                     if matches!(payload.event(), PageLoadEvent::Started) {
                         // The page that showed a video is going: hide and stop it.
                         player::page_changed(&window);
+                        fit_page(&window, true);
                     }
                     if matches!(payload.event(), PageLoadEvent::Finished) && payload.url().port() == Some(port) {
                         reveal(&window);
@@ -781,6 +809,12 @@ pub fn run() {
                     false
                 })
                 .build()?;
+            let resized = window.clone();
+            window.on_window_event(move |event| {
+                if matches!(event, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+                    fit_page(&resized, false);
+                }
+            });
             let handle = app.handle().clone();
             thread::spawn(move || {
                 let started = Instant::now();
@@ -893,7 +927,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_download_progress, is_allowed_navigation, is_cancel_request, sha256_hex};
+    use super::{format_download_progress, is_allowed_navigation, is_cancel_request, page_zoom, sha256_hex};
     use tauri::Url;
 
     #[test]
@@ -906,6 +940,19 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn large_windows_show_the_page_larger() {
+        assert_eq!(page_zoom(980.0, 680.0), 1.0); // never smaller than drawn
+        assert_eq!(page_zoom(1536.0, 790.0), 1.0); // a 1080p laptop at 125%
+        assert_eq!(page_zoom(1920.0, 1001.0), 1.2);
+        assert_eq!(page_zoom(2560.0, 1369.0), 1.6); // 2K, maximised
+        assert_eq!(page_zoom(2560.0, 1440.0), 1.6); // and full screen: nothing changes size
+        assert_eq!(page_zoom(3440.0, 1369.0), 1.7); // ultrawide: its height decides
+        assert_eq!(page_zoom(2560.0, 700.0), 1.0);
+        assert_eq!(page_zoom(7680.0, 4320.0), 2.5);
+        assert_eq!(page_zoom(f64::NAN, 800.0), 1.0);
     }
 
     #[test]
