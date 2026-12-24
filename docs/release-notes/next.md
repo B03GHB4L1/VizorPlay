@@ -21,6 +21,7 @@
 
 ## Fixes
 
+- Scrolling past the top or bottom of a screen no longer makes the page bounce behind the video.
 - Analyst and Tactical Lab charts no longer show as black boxes while they load.
 - Intake: the green SCRUB badge no longer stays behind, or sits in the corner of the window, when the page scrolls.
 - Windows: a screen could now and then open without its data ("Setup needs attention") because the system dropped one of its many connections to the engine. Screens now use a few connections and keep them open.

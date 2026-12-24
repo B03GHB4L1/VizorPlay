@@ -1278,6 +1278,10 @@ def exercise(page, base, root, evidence, errors):
     page.mouse.wheel(0, -400)  # the timeline leaves the pointer, which has not moved
     expect(badge).to_have_class("scrub-cursor")
     assert page.evaluate("getComputedStyle(document.querySelector('[data-set-marker]')).userSelect") == "none"
+    stage("no screen bounces past its top or bottom: the native video cannot follow a bounce")
+    for path in ("/", "/code.html", "/filters.html", "/analysis.html", "/annotate.html"):
+        page.goto(base + path + "?project=" + project_id)
+        assert page.evaluate("getComputedStyle(document.documentElement).overscrollBehaviorY") == "none", path
     stage("the clip editor keeps the video, trim bar and timeline together")
     # The old page stacked eight sections above a list of clips.
     for width, height in ((1440, 900), (1366, 768), (1024, 768)):

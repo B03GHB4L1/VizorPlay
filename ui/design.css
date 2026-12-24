@@ -17,6 +17,9 @@
 }
 
 html, body { background: var(--cm-paper); color: var(--cm-ink); }
+/* No rubber-band bounce past the top or bottom: the native video (ui/player.js) is a layer of its own, and nothing
+   tells the page how far it has bounced, so the page would slide about behind a still picture. */
+html { overscroll-behavior: none; }
 :is(body, h1, h2, h3, h4, p, a, button, input, select, textarea, label,
   summary, span, strong, small, time, output, table, legend, .eyebrow, .section-kicker,
   .status-tag, .availability, .ticket-meta, .ticket-foot, .file-ready,

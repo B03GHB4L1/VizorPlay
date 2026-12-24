@@ -59,6 +59,8 @@ This document is the plan for putting it in the app, and the checklist that has 
   On Linux, or if libmpv cannot be loaded, it returns the element itself, so each screen changes in one place.
 - The element stays in the page as the placeholder whose position and size the native window follows (resize,
   scroll, layout changes, full screen).
+- **No bounce.** Pages do not rubber-band past their ends (`overscroll-behavior: none` on `html` in `ui/design.css`):
+  the page cannot read how far it has bounced, so the native picture could not follow.
 - **Pixels.** `grabFrame()` returns the current frame as an `ImageBitmap` from mpv's `screenshot-raw`. Code that
   draws the video into a canvas calls it instead of `drawImage(video)`.
 - **If libmpv is missing or fails to load**, the screen says so and plays with `<video>`. It never falls back
