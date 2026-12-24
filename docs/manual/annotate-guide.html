@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>VizorPlay 1.0 Annotate Guide</title>
+<title>VizorPlay 1.1 Annotate Guide</title>
 <style>
 @page { size: A4; margin: 16mm 15mm 18mm; }
 :root { --ink:#141412; --mut:#5d5d56; --acc:#2f8a2f; --lime:#c6f03a; --line:#d9d9d2; --bg:#f6f6f3; }
@@ -125,10 +125,11 @@ th { background: var(--bg); }
 <ol class="steps">
   <li>In <b>Filter</b>, find the moments you want and tick one or more clips.</li>
   <li>Press <b>Annotate clip</b> (or <b>Annotate N clips</b> when several are ticked). VizorPlay cuts the clips and opens them in the Annotate tab.</li>
+  <li>If the project already has sessions, a menu asks where the clips go: a new session or one of those.</li>
   <li>With several clips, they are joined into one session in the order you ticked them. You can reorder them later on the timeline (section 18).</li>
 </ol>
 <h3>Start from a file on your computer</h3>
-<p>Open the <b>Annotate</b> tab without a clip and you see the sessions library. Press <b>Add a clip from this computer</b> and pick a video. VizorPlay copies it into the project, so the original file is never touched.</p>
+<p>Open the <b>Annotate</b> tab without a clip and you see the sessions library. Press <b>Add from this computer</b> and pick one or more videos and pictures (hold Ctrl, Cmd or Shift to pick several). They go into one new session. VizorPlay copies them into the project, so the original files are never touched. To add to a session you already have, press <b>Add from this computer</b> on that session in the list.</p>
 <figure><img src="img/annotate/01-sessions.png"><figcaption>The sessions library: every session in this project, with Open, Rename and Delete.</figcaption></figure>
 <h3>Annotate a picture</h3>
 <p>Annotate also works on still pictures: a screenshot from a scouting report, a photo of a whiteboard, or a frame you took earlier. In the sessions library press <b>Add a picture</b> and choose a PNG, JPEG or WebP file (GIF, BMP and AVIF are turned into PNG for you). The picture goes into a session of its own and opens straight away.</p>
@@ -136,12 +137,13 @@ th { background: var(--bg); }
   <li>A picture is treated as a clip with one frame. Arrows, lines, shapes, highlights, text, tokens, marking the pitch, offside lines and measuring all work as they do on video.</li>
   <li>Tools that need moving pictures are hidden: play controls, the timeline, following players, the minimap, freeze frames, tactics boards and timing.</li>
   <li><b>Export picture</b> saves the picture with your drawings at its full size, as PNG or JPEG, in your export folder.</li>
-  <li>A session holds either pictures or videos, never both, because a session of videos plays as one video.</li>
+  <li>A session can hold pictures, videos or both. When the session plays, a picture is held for 5 seconds; change that (0.5 to 30 seconds) from its block on the <b>Clips</b> row.</li>
+  <li>When the session also has a video, <b>Export session</b> beside <b>Export picture</b> saves all of it, videos and pictures in order, as one video.</li>
 </ul>
 <h3>Send a frame from any player</h3>
 <p>Wherever match footage plays (the footage preview in Intake, Code, the Filter preview, and the clip players in Analyst and Tactical) there is a <b>Frame to Annotate</b> button. It pauses the video, takes the frame on screen and opens it in Annotate as a picture, ready to draw on.</p>
 <ul>
-  <li>Frames go into one session per project called <b>Match frames</b>. It is created the first time you send a frame and is reused after that, even if you rename it. If you delete it, the next frame starts a new one.</li>
+  <li>If the project has sessions, a menu asks where the frame goes: a new session or one of those. The first frame in a project without any goes into a new session called <b>Match frames</b>.</li>
   <li>The heading above the picture says which session it is in and which picture it is ("picture 3 of 5"). <b>Previous</b> and <b>Next</b> move between the pictures in the session.</li>
   <li>Each frame is named after where it came from and the time in the video, for example <i>Home v Away 12m04s</i>.</li>
 </ul>
@@ -238,6 +240,8 @@ th { background: var(--bg); }
 </ul>
 <h3>Line <kbd>L</kbd></h3>
 <p>Drag a straight line. Default: white, thickness 4, dashed. Good for a defensive line, a passing lane or the line between two players. Turn on <b>Flat on the pitch</b> to make the line follow the perspective of the grass.</p>
+<h3>Bend a line or arrow</h3>
+<p>Select a line or arrow and drag the diamond handle in its middle. The line curves through that point and the arrow head follows. Drag it back onto the straight line to make it straight again.</p>
 <h3>Freehand <kbd>F</kbd></h3>
 <p>Draw any path with the mouse, like a pen. Default: red, thickness 5. Use it for curved runs or to circle an area loosely. Draw slowly for a smoother line.</p>
 <h3>Ring <kbd>R</kbd></h3>
@@ -605,7 +609,7 @@ th { background: var(--bg); }
 <p>The <b>Clips</b> row shows each clip and card in the session, numbered in play order.</p>
 <ul>
   <li>Drag a clip to reorder, or select it and press <kbd>Alt</kbd>+<kbd>&larr;</kbd> / <kbd>Alt</kbd>+<kbd>&rarr;</kbd>.</li>
-  <li><b>Add clip&hellip;</b> (the list beside Split) adds a clip from another session in this project.</li>
+  <li><b>Add clip&hellip;</b> (the list beside Split) adds a clip from another session in this project. <b>From this computer&hellip;</b> in the same list adds videos and pictures.</li>
   <li>Each clip keeps its own drawings, followed players and pitch marks.</li>
 </ul>
 <h3>Snapping</h3>
@@ -720,7 +724,7 @@ th { background: var(--bg); }
 <tr><td>Save failed</td><td>Check there is free disk space. Your work stays in the editor and is saved again with your next change.</td></tr>
 <tr><td>Export is slow or fails</td><td>Close other heavy programs, make sure there is free space in your Videos (or Movies) folder, and try again. You can cancel an export at any time.</td></tr>
 </table>
-<p class="small">VizorPlay 1.0 Annotate guide. See also the VizorPlay User Manual for Intake, Code, Filter, Analyst and Tactical. For help or to report a problem, use the Issues page of the project on GitHub.</p>
+<p class="small">VizorPlay 1.1 Annotate guide. See also the VizorPlay User Manual for Intake, Code, Filter, Analyst and Tactical. For help or to report a problem, use the Issues page of the project on GitHub.</p>
 </section>
 
 </body>

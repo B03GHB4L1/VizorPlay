@@ -16,13 +16,13 @@ class ReleaseCandidateTests(unittest.TestCase):
         self.commit = "a" * 40
 
     def fixture(self, platform):
-        names = {"Windows": "VizorPlay_1.0.6_x64-setup.exe", "Linux": "VizorPlay_1.0.6_amd64.deb",
-                 "macOS": "vizorplay-1.0.6-source.tar.gz", "macOS-AppleSilicon": "VizorPlay_1.0.6_aarch64.dmg",
-                 "macOS-Intel": "VizorPlay_1.0.6_x64.dmg"}
+        names = {"Windows": "VizorPlay_1.1.0_x64-setup.exe", "Linux": "VizorPlay_1.1.0_amd64.deb",
+                 "macOS": "vizorplay-1.1.0-source.tar.gz", "macOS-AppleSilicon": "VizorPlay_1.1.0_aarch64.dmg",
+                 "macOS-Intel": "VizorPlay_1.1.0_x64.dmg"}
         payload = self.root / names[platform]
         payload.write_bytes((platform + " tested payload").encode())
-        result = {"status": "passed", "installed_versions": ["0.9.0", "1.0.6"] if platform == "macOS"
-                  else ["0.9.0", "1.0.6", "1.0.6"], "shutdown_verified": True, "reinstall_and_uninstall": True}
+        result = {"status": "passed", "installed_versions": ["0.9.0", "1.1.0"] if platform == "macOS"
+                  else ["0.9.0", "1.1.0", "1.1.0"], "shutdown_verified": True, "reinstall_and_uninstall": True}
         if platform == "macOS":  # tests/macos_app_smoke.py: the Homebrew-built app ran its engine
             result["engine_stopped"] = {"pid": True, "parent_pid": True}
             result["player"] = {"native": True}
@@ -54,15 +54,15 @@ class ReleaseCandidateTests(unittest.TestCase):
         target = self.root / "without-intel"
         manifest = assemble(self.receipts, target, self.commit, "B03GHB4L1/VizorPlay")
         names = {item["payload"] for item in manifest["artifacts"]}
-        self.assertIn("VizorPlay_1.0.6_aarch64.dmg", names)
-        self.assertNotIn("VizorPlay_1.0.6_x64.dmg", names)
-        self.assertIn("VizorPlay_1.0.6_aarch64.dmg", (target / "SHA256SUMS").read_text())
+        self.assertIn("VizorPlay_1.1.0_aarch64.dmg", names)
+        self.assertNotIn("VizorPlay_1.1.0_x64.dmg", names)
+        self.assertIn("VizorPlay_1.1.0_aarch64.dmg", (target / "SHA256SUMS").read_text())
         (self.receipts / "receipt-macOS-AppleSilicon.json").unlink()
         with self.assertRaises(FileNotFoundError):  # the Apple Silicon image is required
             verify_receipts(self.receipts, self.commit)
         self.record_all(intel=True)
         with_intel = assemble(self.receipts, self.root / "with-intel", self.commit, "B03GHB4L1/VizorPlay")
-        self.assertIn("VizorPlay_1.0.6_x64.dmg", {item["payload"] for item in with_intel["artifacts"]})
+        self.assertIn("VizorPlay_1.1.0_x64.dmg", {item["payload"] for item in with_intel["artifacts"]})
 
     def test_macos_needs_the_homebrew_app_launch_evidence(self):
         payload, evidence = self.fixture("macOS")
@@ -99,7 +99,7 @@ class ReleaseCandidateTests(unittest.TestCase):
         assemble(self.receipts, self.root / "arm", self.commit, "B03GHB4L1/VizorPlay")
         formula = (self.root / "arm/vizorplay.rb").read_text()
         name = LIBMPV_ARCHIVES["macOS"][1]
-        self.assertIn(f'url "https://github.com/B03GHB4L1/VizorPlay/releases/download/v1.0.6/{name}"', formula)
+        self.assertIn(f'url "https://github.com/B03GHB4L1/VizorPlay/releases/download/v1.1.0/{name}"', formula)
         self.assertIn(digest(self.root / "arm" / name), formula)
         self.assertIn(name, (self.root / "arm/SHA256SUMS").read_text())
         self.assertNotIn("on_intel", formula)
@@ -112,7 +112,7 @@ class ReleaseCandidateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "libmpv archive has changed"):
             verify_receipts(self.receipts, self.commit)
 
-    def updater(self, passed=True, name="VizorPlay_1.0.6_x64-setup.exe.sig"):
+    def updater(self, passed=True, name="VizorPlay_1.1.0_x64-setup.exe.sig"):
         signature = self.root / name
         signature.write_text("dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkK\n")
         evidence = self.root / "update.json"
@@ -137,7 +137,7 @@ class ReleaseCandidateTests(unittest.TestCase):
                 signature, update = self.updater()
                 record_receipt(platform, payload, [evidence, update], self.receipts, self.commit, signature)
             elif platform == "Linux" and signed:
-                signature, _ = self.updater(name="VizorPlay_1.0.6_amd64.deb.sig")
+                signature, _ = self.updater(name="VizorPlay_1.1.0_amd64.deb.sig")
                 record_receipt(platform, payload, [evidence], self.receipts, self.commit, signature)
             else:
                 libmpv = self.libmpv(platform) if platform in LIBMPV_ARCHIVES else None
@@ -153,7 +153,7 @@ class ReleaseCandidateTests(unittest.TestCase):
         source = next(item for item in manifest["artifacts"] if item["platform"] == "macOS")
         formula = (target / "vizorplay.rb").read_text()
         self.assertIn(source["sha256"], formula)
-        self.assertIn("releases/download/v1.0.6/vizorplay-1.0.6-source.tar.gz", formula)
+        self.assertIn("releases/download/v1.1.0/vizorplay-1.1.0-source.tar.gz", formula)
         windows = next(item for item in manifest["artifacts"] if item["platform"] == "Windows")
         installer = (target / "B4L1.VizorPlay.installer.yaml").read_text()
         self.assertIn(windows["sha256"].upper(), installer)
@@ -162,21 +162,21 @@ class ReleaseCandidateTests(unittest.TestCase):
             self.assertEqual(Path(filename).name, filename, "Release assets are published with flat filenames")
             self.assertEqual(checksum, digest(target / filename))
         feed = json.loads((target / "latest.json").read_text())
-        self.assertEqual(feed["version"], "1.0.6")
+        self.assertEqual(feed["version"], "1.1.0")
         self.assertEqual(feed["platforms"]["windows-x86_64"], {
             "signature": windows["updater_signature"],
-            "url": "https://github.com/B03GHB4L1/VizorPlay/releases/download/v1.0.6/VizorPlay_1.0.6_x64-setup.exe"})
+            "url": "https://github.com/B03GHB4L1/VizorPlay/releases/download/v1.1.0/VizorPlay_1.1.0_x64-setup.exe"})
         self.assertEqual(set(feed["platforms"]), {"windows-x86_64", "linux-x86_64", "darwin-aarch64"},
                          "Windows, Linux and the Apple Silicon Mac app install in the app (Intel only when it passed)")
         self.assertEqual(feed["platforms"]["linux-x86_64"]["url"],
-                         "https://github.com/B03GHB4L1/VizorPlay/releases/download/v1.0.6/VizorPlay_1.0.6_amd64.deb")
+                         "https://github.com/B03GHB4L1/VizorPlay/releases/download/v1.1.0/VizorPlay_1.1.0_amd64.deb")
         # The Mac feed entry is the signed update archive, not the disk image, and it ships in the release.
         mac = next(item for item in manifest["artifacts"] if item["platform"] == "macOS-AppleSilicon")
         self.assertEqual(feed["platforms"]["darwin-aarch64"], {
             "signature": mac["updater_signature"],
-            "url": "https://github.com/B03GHB4L1/VizorPlay/releases/download/v1.0.6/VizorPlay_1.0.6_aarch64.app.tar.gz"})
-        self.assertEqual(digest(target / "VizorPlay_1.0.6_aarch64.app.tar.gz"), mac["updater_archive"]["sha256"])
-        self.assertIn("VizorPlay_1.0.6_aarch64.app.tar.gz", (target / "SHA256SUMS").read_text())
+            "url": "https://github.com/B03GHB4L1/VizorPlay/releases/download/v1.1.0/VizorPlay_1.1.0_aarch64.app.tar.gz"})
+        self.assertEqual(digest(target / "VizorPlay_1.1.0_aarch64.app.tar.gz"), mac["updater_archive"]["sha256"])
+        self.assertIn("VizorPlay_1.1.0_aarch64.app.tar.gz", (target / "SHA256SUMS").read_text())
         with self.assertRaises(ValueError):
             assemble(self.receipts, target, self.commit, "B03GHB4L1/VizorPlay")
 
@@ -219,7 +219,7 @@ class ReleaseCandidateTests(unittest.TestCase):
             record_receipt("macOS-AppleSilicon", payload, [evidence], self.receipts, self.commit, signature)
         with self.assertRaisesRegex(ValueError, "go together"):
             record_receipt("macOS-AppleSilicon", payload, [evidence], self.receipts, self.commit, None, archive)
-        wrong = self.root / "VizorPlay_1.0.6_x64.app.tar.gz"  # the Intel archive cannot go with the Apple Silicon image
+        wrong = self.root / "VizorPlay_1.1.0_x64.app.tar.gz"  # the Intel archive cannot go with the Apple Silicon image
         wrong.write_bytes(b"x")
         with self.assertRaisesRegex(ValueError, "archive name"):
             record_receipt("macOS-AppleSilicon", payload, [evidence], self.receipts, self.commit, signature, wrong)
@@ -255,7 +255,7 @@ class ReleaseCandidateTests(unittest.TestCase):
     def test_rejects_failed_or_missing_upgrade_evidence(self):
         payload, evidence = self.fixture("Windows")
         for result in ({"status": "failed"}, {"status": "passed"},
-                       {"status": "passed", "installed_versions": ["1.0.6", "1.0.6"]}):
+                       {"status": "passed", "installed_versions": ["1.1.0", "1.1.0"]}):
             evidence.write_text(json.dumps(result))
             with self.assertRaises(ValueError):
                 record_receipt("Windows", payload, [evidence], self.receipts, self.commit)

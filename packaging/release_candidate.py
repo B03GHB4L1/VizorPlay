@@ -24,8 +24,8 @@ DISK_IMAGES = {"macOS-AppleSilicon": ("aarch64", "arm64"), "macOS-Intel": ("x64"
 # The video player for the Homebrew app (packaging/libmpv/archive.py): the Homebrew job tests the
 # Apple Silicon one in the app the formula builds. The Intel one comes with the Intel disk image, whose
 # test ran the same build; without it an Intel Homebrew app plays with the web view's player and says so.
-LIBMPV_ARCHIVES = {"macOS": ("arm64", "vizorplay-1.0.6-libmpv-macos-arm64.tar.gz"),
-                   "macOS-Intel": ("x64", "vizorplay-1.0.6-libmpv-macos-x64.tar.gz")}
+LIBMPV_ARCHIVES = {"macOS": ("arm64", "vizorplay-1.1.0-libmpv-macos-arm64.tar.gz"),
+                   "macOS-Intel": ("x64", "vizorplay-1.1.0-libmpv-macos-x64.tar.gz")}
 # Feed keys the desktop updater looks up; Windows and Linux update from their own package.
 UPDATER_TARGETS = {"Windows": "windows-x86_64", "Linux": "linux-x86_64"}
 # The Mac disk-image app updates from a signed archive of the same VizorPlay.app that is inside
@@ -76,20 +76,20 @@ def record_receipt(platform, payload, evidence, output, commit, signature=None, 
     if not results or any(result.get("status") != "passed" for result in results):
         raise ValueError("Every acceptance result must be passed")
     if platform in {"Windows", "Linux"}:
-        if not any(result.get("installed_versions") == ["0.9.0", "1.0.6", "1.0.6"]
+        if not any(result.get("installed_versions") == ["0.9.0", "1.1.0", "1.1.0"]
                    and result.get("shutdown_verified") and result.get("reinstall_and_uninstall")
                    for result in results):
             raise ValueError("Native upgrade, reinstall, uninstall and shutdown evidence is required")
     elif platform in DISK_IMAGES:
         suffix, arch = DISK_IMAGES[platform]
-        if payload.name != f"VizorPlay_1.0.6_{suffix}.dmg":
+        if payload.name != f"VizorPlay_1.1.0_{suffix}.dmg":
             raise ValueError(f"Unexpected disk image name {payload.name}")
         if not any(result.get("dmg") == payload.name and result.get("expected_arch") == arch
                    and result.get("architectures") == arch and result.get("needs_newer_than_promised") == {}
                    for result in results):
             raise ValueError("Evidence that this disk image was mounted, opened and stopped on the right chip is required")
     else:
-        if not any(result.get("installed_versions") == ["0.9.0", "1.0.6"] for result in results):
+        if not any(result.get("installed_versions") == ["0.9.0", "1.1.0"] for result in results):
             raise ValueError("Homebrew upgrade evidence is required")
         if not any(result.get("engine_stopped") and all(result["engine_stopped"].values()) for result in results):
             raise ValueError("Evidence that the Homebrew-built VizorPlay.app starts and stops its engine is required")
@@ -101,7 +101,7 @@ def record_receipt(platform, payload, evidence, output, commit, signature=None, 
         shutil.copy2(updater_archive, output / updater_archive.name)
     if libmpv is not None:
         shutil.copy2(libmpv, output / libmpv.name)
-    receipt = {"schema": 1, "platform": platform, "version": "1.0.6", "commit": commit,
+    receipt = {"schema": 1, "platform": platform, "version": "1.1.0", "commit": commit,
                "payload": payload.name, "sha256": digest(payload), "size": payload.stat().st_size,
                "acceptance": results}
     if updater_archive is not None:
@@ -123,7 +123,7 @@ def verify_receipts(directory, commit):
         if platform in OPTIONAL_PLATFORMS and not path.exists():
             continue
         receipt = json.loads(path.read_text(encoding="utf-8"))
-        if (receipt.get("schema"), receipt.get("platform"), receipt.get("version"), receipt.get("commit")) != (1, platform, "1.0.6", commit):
+        if (receipt.get("schema"), receipt.get("platform"), receipt.get("version"), receipt.get("commit")) != (1, platform, "1.1.0", commit):
             raise ValueError(f"Wrong commit, platform or version in {platform} receipt")
         filename = receipt["payload"]
         if not isinstance(filename, str) or Path(filename).name != filename or "/" in filename or "\\" in filename or not filename.endswith(suffix):
@@ -169,7 +169,7 @@ def assemble(directory, output, commit, repository):
             shutil.copy2(directory / receipt["updater_archive"]["name"], output / receipt["updater_archive"]["name"])
         if "libmpv" in receipt:
             shutil.copy2(directory / receipt["libmpv"]["name"], output / receipt["libmpv"]["name"])
-    base = f"https://github.com/{repository}/releases/download/v1.0.6/"
+    base = f"https://github.com/{repository}/releases/download/v1.1.0/"
     source = next(receipt for receipt in receipts if receipt["platform"] == "macOS")
     windows = next(receipt for receipt in receipts if receipt["platform"] == "Windows")
     linux = next(receipt for receipt in receipts if receipt["platform"] == "Linux")
@@ -180,10 +180,10 @@ def assemble(directory, output, commit, repository):
               for option in (f"--libmpv-{arch}-sha256", receipt["libmpv"]["sha256"],
                              f"--libmpv-{arch}-url", base + quote(receipt["libmpv"]["name"]))]
     subprocess.run([sys.executable, str(ROOT / "packaging/render_homebrew_formula.py"), *libmpv,
-                    "--version", "1.0.6", "--sha256", source["sha256"],
+                    "--version", "1.1.0", "--sha256", source["sha256"],
                     "--source-url", base + quote(source["payload"]), "--output", str(output / "vizorplay.rb")], check=True)
     subprocess.run([sys.executable, str(ROOT / "packaging/render_winget_manifests.py"),
-                    "--version", "1.0.6", "--installer-sha256", windows["sha256"],
+                    "--version", "1.1.0", "--installer-sha256", windows["sha256"],
                     "--installer-url", base + quote(windows["payload"]), "--output", str(output)], check=True)
     if not linux.get("updater_signature"):
         raise ValueError("A Linux release needs a signed .deb for in-app updates")
@@ -198,11 +198,11 @@ def assemble(directory, output, commit, repository):
     if "darwin-aarch64" not in platforms:
         raise ValueError("A Mac release needs a signed update archive for Apple Silicon")
     # The feed every installed copy reads (releases/latest/download/latest.json).
-    feed = {"version": "1.0.6", "notes": "See the release page for what changed.",
+    feed = {"version": "1.1.0", "notes": "See the release page for what changed.",
             "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "platforms": platforms}
     (output / "latest.json").write_text(json.dumps(feed, indent=2) + "\n", encoding="utf-8")
-    manifest = {"schema": 1, "version": "1.0.6", "commit": commit, "published": False,
+    manifest = {"schema": 1, "version": "1.1.0", "commit": commit, "published": False,
                 "repository": repository, "artifacts": receipts,
                 "limits": ["Controlled predecessor uses the same source, not a historical binary",
                            "Unsigned Windows installer may show a security warning",
@@ -218,7 +218,7 @@ def assemble(directory, output, commit, repository):
         "# VizorPlay 1.0 candidate\n\n"
         f"Commit: `{commit}`. These are the exact acceptance-tested bytes.\n\n"
         "Verify SHA256SUMS before installing. Windows: run the setup EXE; reinstalling a newer "
-        "package preserves local projects. Ubuntu 22.04: `sudo apt install ./VizorPlay_1.0.6_amd64.deb` "
+        "package preserves local projects. Ubuntu 22.04: `sudo apt install ./VizorPlay_1.1.0_amd64.deb` "
         "(use the actual DEB filename). macOS: open the disk image for your chip (aarch64 for Apple Silicon, x64 for Intel, "
         "if present), drag VizorPlay onto Applications and use Open Anyway the first time (it is "
         "not notarized). The Homebrew formula requires publication of the "

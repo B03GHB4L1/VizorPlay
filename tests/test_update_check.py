@@ -5,7 +5,7 @@ import re
 import tempfile
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
 
 import yaml
@@ -28,9 +28,9 @@ class FeedCheckTests(unittest.TestCase):
                                   machine=machine, packaged=packaged), fetch
 
     def test_newer_release_is_offered_in_the_windows_desktop_app(self):
-        status, fetch = self.check(feed("1.1.0"))
+        status, fetch = self.check(feed("9.1.0"))
         fetch.assert_called_once_with(update_check.DEFAULT_FEED)
-        self.assertEqual((status["available"], status["latest"], status["install"]), (True, "1.1.0", "in-app"))
+        self.assertEqual((status["available"], status["latest"], status["install"]), (True, "9.1.0", "in-app"))
         self.assertEqual(status["notes"], "Faster exports")
         self.assertEqual(status["release_url"], update_check.RELEASES_URL)
 
@@ -39,27 +39,28 @@ class FeedCheckTests(unittest.TestCase):
             status, _ = self.check(feed(version))
             self.assertFalse(status["available"], version)
         # Versions compare as numbers, not text.
-        self.assertTrue(self.check(feed("1.0.10"))[0]["available"])
+        with patch.object(update_check, "CURRENT_VERSION", "1.0.9"):
+            self.assertTrue(self.check(feed("1.0.10"))[0]["available"])
 
     def test_each_install_kind_gets_its_own_way_to_update(self):
         # Linux (the .deb) installs in the app once the feed carries a signed package for it.
-        self.assertEqual(self.check(feed("1.1.0", platforms=("linux-x86_64",)), platform="linux")[0]["install"], "in-app")
-        self.assertEqual(self.check(feed("1.1.0"), platform="linux")[0]["install"], "download")
-        self.assertEqual(self.check(feed("1.1.0", platforms=("linux-x86_64",)), platform="linux", desktop=False)[0]["install"], "download")
+        self.assertEqual(self.check(feed("9.1.0", platforms=("linux-x86_64",)), platform="linux")[0]["install"], "in-app")
+        self.assertEqual(self.check(feed("9.1.0"), platform="linux")[0]["install"], "download")
+        self.assertEqual(self.check(feed("9.1.0", platforms=("linux-x86_64",)), platform="linux", desktop=False)[0]["install"], "download")
         # The Mac disk-image app (it carries its own engine) installs in the app once the feed
         # has the signed archive for its chip; the Homebrew build never does.
-        self.assertEqual(self.check(feed("1.1.0", platforms=("darwin-aarch64",)), platform="darwin", machine="arm64", packaged=True)[0]["install"], "in-app")
-        self.assertEqual(self.check(feed("1.1.0", platforms=("darwin-x86_64",)), platform="darwin", machine="x86_64", packaged=True)[0]["install"], "in-app")
-        self.assertEqual(self.check(feed("1.1.0", platforms=("darwin-x86_64",)), platform="darwin", machine="arm64", packaged=True)[0]["install"], "download")
-        self.assertEqual(self.check(feed("1.1.0", platforms=("darwin-aarch64",)), platform="darwin", machine="arm64", packaged=False)[0]["install"], "homebrew")
-        self.assertEqual(self.check(feed("1.1.0"), platform="darwin", machine="arm64", packaged=True)[0]["install"], "download")
-        self.assertEqual(self.check(feed("1.1.0", platforms=("darwin-aarch64",)), platform="darwin", machine="arm64", packaged=True, desktop=False)[0]["install"], "homebrew")
+        self.assertEqual(self.check(feed("9.1.0", platforms=("darwin-aarch64",)), platform="darwin", machine="arm64", packaged=True)[0]["install"], "in-app")
+        self.assertEqual(self.check(feed("9.1.0", platforms=("darwin-x86_64",)), platform="darwin", machine="x86_64", packaged=True)[0]["install"], "in-app")
+        self.assertEqual(self.check(feed("9.1.0", platforms=("darwin-x86_64",)), platform="darwin", machine="arm64", packaged=True)[0]["install"], "download")
+        self.assertEqual(self.check(feed("9.1.0", platforms=("darwin-aarch64",)), platform="darwin", machine="arm64", packaged=False)[0]["install"], "homebrew")
+        self.assertEqual(self.check(feed("9.1.0"), platform="darwin", machine="arm64", packaged=True)[0]["install"], "download")
+        self.assertEqual(self.check(feed("9.1.0", platforms=("darwin-aarch64",)), platform="darwin", machine="arm64", packaged=True, desktop=False)[0]["install"], "homebrew")
         # A Windows package in the feed never makes a Linux or Mac install update itself.
-        self.assertEqual(self.check(feed("1.1.0"), platform="darwin")[0]["install"], "homebrew")
-        self.assertEqual(self.check(feed("1.1.0"), platform="darwin", desktop=False)[0]["install"], "homebrew")
-        self.assertEqual(self.check(feed("1.1.0"), platform="win32", desktop=False)[0]["install"], "download")
+        self.assertEqual(self.check(feed("9.1.0"), platform="darwin")[0]["install"], "homebrew")
+        self.assertEqual(self.check(feed("9.1.0"), platform="darwin", desktop=False)[0]["install"], "homebrew")
+        self.assertEqual(self.check(feed("9.1.0"), platform="win32", desktop=False)[0]["install"], "download")
         # Without a signed Windows package in the feed, Windows falls back to downloading.
-        self.assertEqual(self.check(feed("1.1.0", platforms=()))[0]["install"], "download")
+        self.assertEqual(self.check(feed("9.1.0", platforms=()))[0]["install"], "download")
 
     def test_offline_missing_or_malformed_feed_is_quietly_not_an_update(self):
         for data, error in ((None, OSError("offline")), (b"<html>404</html>", None), (b"[]", None),
@@ -82,7 +83,7 @@ class FeedCheckTests(unittest.TestCase):
         fetch.assert_not_called()
 
     def test_notes_are_capped(self):
-        self.assertEqual(len(self.check(feed("1.1.0", notes="x" * 5000))[0]["notes"]), 500)
+        self.assertEqual(len(self.check(feed("9.1.0", notes="x" * 5000))[0]["notes"]), 500)
 
     def test_feed_size_is_limited(self):
         response = Mock()
@@ -128,7 +129,7 @@ class FeedCheckTests(unittest.TestCase):
         now = [100.0]
         responses = iter([
             {"available": False, "error": "Could not check for updates (timed out)."},
-            {"available": True, "latest": "1.1.0", "install": "in-app"},
+            {"available": True, "latest": "9.1.0", "install": "in-app"},
         ])
         checker = Mock(side_effect=lambda **_: next(responses))
         status = update_check.UpdateStatus(desktop=True, checker=checker, retry_after=60.0, clock=lambda: now[0])
@@ -185,11 +186,11 @@ class EngineRouteTests(unittest.TestCase):
         self.directory.cleanup()
 
     def test_update_status_route(self):
-        checker = Mock(return_value={"available": True, "latest": "1.1.0", "install": "in-app"})
+        checker = Mock(return_value={"available": True, "latest": "9.1.0", "install": "in-app"})
         self.server.update_status = update_check.UpdateStatus(desktop=True, checker=checker)
         for _ in range(2):
             with urlopen(self.base + "/api/update", timeout=5) as response:
-                self.assertEqual(json.load(response)["update"]["latest"], "1.1.0")
+                self.assertEqual(json.load(response)["update"]["latest"], "9.1.0")
         checker.assert_called_once()
 
     def test_install_path_is_a_no_op_outside_the_desktop_shell(self):
