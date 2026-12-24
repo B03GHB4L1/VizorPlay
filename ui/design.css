@@ -191,7 +191,7 @@ input[type=file]::file-selector-button { background: #e9ede4; font: inherit; fon
 .clip-preview > summary { font-size: 12px; font-weight: 500; }
 .clip-editor input, .clip-editor button { height: 36px; min-height: 36px; font-size: 11px; }
 .clip-range, .clip-range input { font-size: 11px; }
-.analysis-main { padding: 4px 24px 0; }
+.analysis-main { --page-gutter: 24px; padding: 4px var(--page-gutter) 0; }
 .analysis-main .project-bar strong { font-size: 11px; font-weight: 500; }
 .analysis-page [data-analysis-status] { font-size: 10px; }
 
@@ -244,7 +244,7 @@ input[type=file]::file-selector-button { background: #e9ede4; font: inherit; fon
   .filter-brand .cm-logo { font-size: 13px; }
   .filter-summary h2 { font-size: 16px; }
   .summary-lines p { grid-template-columns: 58px minmax(0,1fr); font-size: 10px; }
-  .analysis-main { padding: 4px 12px 0; }
+  .analysis-main { --page-gutter: 12px; }
   .control-grid.three-up { grid-template-columns: minmax(0,1fr); }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -16,12 +16,14 @@
 - **Several timelines per project.** Save the timeline under a name, then open it again or add it to another. Timelines can also be saved and opened as CSV clip lists to share or edit in a spreadsheet.
 - **Export clips as GIFs.** Choose **GIF** as the format to make a reel or each clip a GIF, at Small, Standard or High quality or your own size, frame rate and colours, looping or playing once. VizorPlay shows how big each GIF will be and how long it will take, warns about long or large GIFs, and asks before making a very heavy one. GIFs have no sound.
 - **Cover part of the picture.** **Cover** under the Intake and Filter players adds boxes that blur or black out part of the picture. Drag to move them, drag a corner to resize, and remove them with one click. They are kept with the match and applied to every clip, reel, GIF and preview cut from it.
+- **Any shape can be a magnifier.** In Annotate, give the magnifier any shape (a rectangle, triangle, star and more), or tick **Magnify what is under it** on any shape or zone. A magnifier now enlarges the drawings under it as well as the picture, and **Bring to front** and **Send to back** choose which drawings those are.
 - **Watch full screen.** Every player (Intake, Code, Filter, Analyst and Tactical) has a full-screen button, with its own controls along the bottom. `Esc` leaves; in Filter and Intake `F` toggles it.
 - **Made for large screens.** On 2K, 4K and ultrawide monitors every screen now fills the window, with larger text, controls and video, instead of a small column in the middle.
 
 ## Fixes
 
 - Filter: the video no longer grows or shrinks, and the timeline no longer jumps, as you go from clip to clip.
+- Analyst and Tactical Lab: the scroll bar is back at the edge of the window.
 - Scrolling past the top or bottom of a screen no longer makes the page bounce behind the video.
 - Analyst and Tactical Lab charts no longer show as black boxes while they load.
 - Intake: the green SCRUB badge no longer stays behind, or sits in the corner of the window, when the page scrolls.

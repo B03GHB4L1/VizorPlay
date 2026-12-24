@@ -574,6 +574,8 @@ body.annotate-page { overflow-y: auto; height: auto; min-height: 100vh; }
 .annotate-length-edit input { width: 100%; min-width: 0; }
 .annotate-length-edit button { min-width: 0; white-space: normal; }
 .annotate-length-edit p { grid-column: 1 / -1; margin: 0; }
+.annotate-order button { padding: 6px 4px; border: 1px solid var(--cm-rule); border-radius: 6px; background: none; color: inherit; font: 500 11px var(--cm-font); cursor: pointer; }
+.annotate-order button:disabled { opacity: .45; cursor: default; }
 
 /* A picture (a clip of one frame): shown in an image; the video, the timeline and the tools that work through time
    are not there (annotate.js, showPicture). */

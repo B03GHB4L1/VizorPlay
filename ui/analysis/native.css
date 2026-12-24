@@ -1,5 +1,7 @@
 /* Native analysis workspace (Phase 1 shell). Uses the shared design tokens. */
-.native-workspace { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; align-content: start; gap: 8px; padding-bottom: 12px; height: calc(100vh - 119px); overflow: auto; font-family: var(--cm-font); }
+/* The workspace is what scrolls: it reaches through the page's side margin, so its scroll bar is at the window's edge. The bar's
+   space is kept from the start: a chart drawn before it appears would be too wide and scroll sideways. */
+.native-workspace { margin-right: calc(-1 * var(--page-gutter)); padding-right: var(--page-gutter); scrollbar-gutter: stable; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; align-content: start; gap: 8px; padding-bottom: 12px; height: calc(100vh - 119px); overflow: auto; font-family: var(--cm-font); }
 .native-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; font-size: 12px; color: var(--cm-muted); }
 .native-summary strong { color: var(--cm-ink); font-size: 14px; }
 .native-tabs { display: flex; gap: 2px; overflow-x: auto; border-bottom: 1px solid var(--cm-rule); scrollbar-width: thin; }

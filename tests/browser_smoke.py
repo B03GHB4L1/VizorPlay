@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packaging"))
+sys.path.insert(0, str(ROOT))
 from smoke_test import backend, fixture_csv, request
 from playwright.sync_api import sync_playwright, expect
 
@@ -588,6 +589,60 @@ def exercise_timeline_tools(page, evidence):
     expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
 
 
+def exercise_magnifier(page):
+    """What the editor shows under a magnifier is what the export makes: the engine enlarges the video in the outline,
+    the page the drawings over it."""
+    import base64
+    import numpy as np
+    from app.telestration.export import apply_lenses, clean_lenses
+    stage("Annotate: any shape magnifies the picture and the drawings under it, and the export matches")
+    made = page.evaluate("""async () => {
+      const { drawItem, lensSpecs } = await import('/annotate/shapes.js');
+      const [w, h] = [640, 360];
+      const sheet = (read) => Object.assign(document.createElement('canvas'), {width: w, height: h}).getContext('2d', {willReadFrequently: read});
+      const video = sheet(true);
+      const wash = video.createLinearGradient(0, 0, w, h);
+      wash.addColorStop(0, '#204010'); wash.addColorStop(1, '#a0e060');
+      video.fillStyle = wash; video.fillRect(0, 0, w, h);
+      const state = (alpha = 1, scale = 1) => ({alpha, draw: 1, scale, offsetY: 0, pulse: null});
+      const ring = {id: 'r', kind: 'ring', points: [[0.5, 0.5]], geometry: {rx: 0.05, ry: 0.05}, style: {stroke: '#0000ff', width: 12}};
+      const line = {id: 'l', kind: 'line', points: [[0.1, 0.5], [0.9, 0.5]], style: {stroke: '#ff0000', width: 10, dashed: false}};
+      const over = {id: 'o', kind: 'line', points: [[0.5, 0.1], [0.5, 0.9]], style: {stroke: '#ffffff', width: 6, dashed: false}};
+      const box = {id: 'b', kind: 'shape', points: [[0.3, 0.2], [0.7, 0.8]], geometry: {shape: 'rect'}, style: {magnify: true, zoom: 2, width: 6, stroke: '#000000'}};
+      const glass = (shape) => ({id: 'g', kind: 'magnifier', points: [[0.5, 0.5]], geometry: {rx: 0.2, ry: 0.3, ...(shape ? {shape} : {})}, style: {zoom: 2, width: 6, stroke: '#000000'}});
+      const zone = {id: 'z', kind: 'zone', points: [[0.3, 0.2], [0.7, 0.25], [0.6, 0.8]], style: {magnify: true, zoom: 2, width: 6}};
+      const pixels = (ctx) => { let text = ''; const data = ctx.getImageData(0, 0, w, h).data; for (let i = 0; i < data.length; i += 8192) text += String.fromCharCode(...data.subarray(i, i + 8192)); return btoa(text); };
+      const cases = {box: [[ring, line, box, over]], turned: [[ring, line, {...box, geometry: {shape: 'triangle', angle: 20}}]], oval: [[ring, line, glass()]],
+        star: [[ring, line, glass('star')]], zone: [[ring, line, zone]], two: [[ring, line, box, {...glass(), geometry: {rx: 0.08, ry: 0.12}}]],
+        growing: [[line, box], state(1, 0.6)]};
+      const results = {};
+      for (const [name, [items, last]] of Object.entries(cases)) {
+        const states = items.map((item, index) => (last && index === items.length - 1 ? last : state()));
+        const editor = sheet(false), overlay = sheet(true);
+        items.forEach((item, index) => { drawItem(editor, item, w, h, states[index], video.canvas); drawItem(overlay, item, w, h, states[index]); });
+        const screen = sheet(true); screen.drawImage(video.canvas, 0, 0); screen.drawImage(editor.canvas, 0, 0);
+        results[name] = {screen: pixels(screen), overlay: pixels(overlay), lenses: lensSpecs(items.flatMap((item, index) => [item, states[index]]), w, h)};
+      }
+      return {video: pixels(video), results};
+    }""")
+    read = lambda text: np.frombuffer(base64.b64decode(text), np.uint8).reshape(360, 640, 4)
+    video = read(made["video"])[:, :, :3]
+    for name, result in made["results"].items():
+        overlay = read(result["overlay"]).astype(np.float32)
+        solid = overlay[:, :, 3:] / 255
+        exported = apply_lenses(video, clean_lenses(result["lenses"])) * (1 - solid) + overlay[:, :, :3] * solid
+        apart = np.abs(exported - read(result["screen"])[:, :, :3]).max(axis=2)
+        # Edges are smoothed by two different programs; everywhere else the two are the same.
+        assert (apart > 24).mean() < 0.004 and np.median(apart) <= 2, (name, float((apart > 24).mean()), float(np.median(apart)))
+    box = read(made["results"]["box"]["screen"])[:, :, :3].astype(int)
+    red = lambda x, y: box[y, x][0] > 200 and box[y, x][1] < 60
+    # The 3 px line is 6 px tall inside the box and as it was outside; the ring is twice as wide.
+    tall = lambda x: sum(red(x, y) for y in range(160, 200))
+    assert tall(100) in (2, 3, 4) and tall(210) in (5, 6, 7, 8), (tall(100), tall(210))
+    assert box[180 - 36, 320 - 40 + 2][2] > 0 and any(box[y, 340][2] > 200 and box[y, 340][0] < 60 for y in range(135, 155)), "the ring is enlarged"
+    assert tuple(box[90, 320]) == (255, 255, 255) and box[90, 325][0] < 250, "a drawing over the magnifier keeps its size"
+
+
 def exercise_native_workspace(page, base, project_id, evidence, errors):
     stage("open native analysis workspace shell (now the Analyst Room default)")
     console_errors = []
@@ -858,6 +913,20 @@ def exercise_native_workspace(page, base, project_id, evidence, errors):
     radar.save_as(str(evidence / "native-radar.png"))
     assert (evidence / "native-radar.png").read_bytes().startswith(b"\x89PNG"), radar.suggested_filename
 
+    stage("the Analyst and Tactical scroll bar is at the window's edge")
+    for view in ("analyst", "tactical"):
+        page.goto(base + f"/analysis.html?view={view}&project={project_id}")
+        page.locator(".native-workspace [role=tab]").first.wait_for()
+        edges = page.evaluate("""() => {
+          const area = document.querySelector('.native-workspace'), bar = document.querySelector('.project-bar');
+          return {area: area.getBoundingClientRect().right, window: innerWidth, scrolls: area.scrollHeight > area.clientHeight,
+                  left: area.getBoundingClientRect().left, bar: bar.getBoundingClientRect().left,
+                  gutter: parseFloat(getComputedStyle(area).paddingRight), sideways: document.documentElement.scrollWidth,
+                  stable: getComputedStyle(area).scrollbarGutter};
+        }""")
+        assert abs(edges["area"] - edges["window"]) < 1 and edges["gutter"] > 0 and edges["stable"] == "stable", (view, edges)
+        assert edges["left"] == edges["bar"] and edges["sideways"] <= edges["window"], (view, edges)
+    exercise_magnifier(page)
     stage("native workspace at narrow width")
     page.set_viewport_size({"width": 390, "height": 700})
     page.goto(base + f"/analysis.html?view=analyst&project={project_id}")

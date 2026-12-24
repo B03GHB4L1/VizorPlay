@@ -5,8 +5,8 @@ import { projectRequest, newProject, rememberProject } from "./projects.js";
 import { saveImage, sendToClip, showSaved, showSaveError } from "./save-clip.js";
 import { pixelRatio } from "./pixel-ratio.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
-import { angleFor, changedTiles, cropDrawn, CUTOUTS, drawItem, playerBox, drawItems, handlesFor, itemAt, lensSpecs, minimapBox, OVAL_KINDS, shapePolygon, styleOf, textBounds, textBox, textFont, visibleAt, DEFAULT_STYLE, PATTERNS, SHAPES, TEXT_FONTS } from "./annotate/shapes.js";
-import { createDocument, dragHandle, moveItem, newId, newItem, ringGeometry, roundGeometry, tallGeometry, simplify, clampPoint } from "./annotate/document.js";
+import { angleFor, changedTiles, cropDrawn, CUTOUTS, drawItem, playerBox, drawItems, handlesFor, itemAt, lensSpecs, magnifies, minimapBox, OVAL_KINDS, shapePolygon, styleOf, textBounds, textBox, textFont, visibleAt, DEFAULT_STYLE, PATTERNS, SHAPES, TEXT_FONTS } from "./annotate/shapes.js";
+import { createDocument, dragHandle, moveItem, newId, newItem, ringGeometry, roundGeometry, boxGeometry, tallGeometry, simplify, clampPoint } from "./annotate/document.js";
 import { animation, freezeStart, outputToSource, playStart, setFreeze, stops, totalSeconds } from "./annotate/timeline.js";
 import { MAX_PARTS, cutClip, cutToSource, deletePart, duplicatePart, movePart, partAt, partSpans, sourceToCut, spansOf, splitAt, trimPart } from "./annotate/parts.js";
 import { DEFAULT_TEAM_COLOURS, TEAMS, THEMES, BOARD_SECONDS, PICTURE_COLOURS, PICTURE_FITS, pictureInsert, addBoard, boardAt, boardFrame, changeBoard, changeBoardView, drawBoard,
@@ -432,6 +432,9 @@ const render = () => {
   const here = board ? null : pitchHere();
   const pitch = here?.calibration || null;
   drawItems(ctx, projectItems(items, pitch), w, h, time, board ? null : frameSource());
+  const draft = draftItem();
+  const drawDraft = () => drawItem(ctx, projectItems([draft], pitch)[0], w, h, undefined, board ? null : frameSource());
+  if (draft && magnifies(draft)) drawDraft(); // before the editor's own marks, which it must not enlarge
   if (calib) return drawCalibration();
   if (pitchLines && pitch) drawPitchLines(pitch, here.state === "check");
   const original = doc.find(selectedId);
@@ -475,8 +478,7 @@ const render = () => {
     ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
     ctx.restore();
   }
-  const draft = draftItem();
-  if (draft) drawItem(ctx, projectItems([draft], pitch)[0], w, h, undefined, board ? null : frameSource());
+  if (draft && !magnifies(draft)) drawDraft();
   if (zoneDraft) {
     const placed = zoneDraft.map((point) => resolvePoint(point, tracks(), frameNow()));
     const points = pointer ? [...placed, pointer] : placed;
@@ -695,7 +697,7 @@ const HINTS = {
   ring: "Drag from a player's feet outwards to size the ring.",
   spotlight: "Drag from a player's feet outwards; drag the top handle to change the beam.",
   vignette: "Drag from the middle of a player outwards: everything outside the oval darkens. Started on a followed player, it stays on them and grows with them. Drag its side or top handle to change its shape.",
-  magnifier: "Drag from the middle of a player outwards to size the lens. Started on a followed player, it stays on them and grows with them. The zoom is in the settings.",
+  magnifier: "Drag from the middle of a player outwards. On a followed player, it follows them. It enlarges the drawings under it too.",
   arrow: "Drag from where the arrow starts to where it points. To bend it, select it and drag the diamond in its middle. An end on a followed player follows them.",
   line: "Drag to draw a line. To bend it, select it and drag the diamond in its middle. An end on a followed player follows them.",
   freehand: "Hold and draw.",
@@ -775,6 +777,7 @@ const FIELDS = {
   softness: { label: "Soft edge", type: "range", min: 0, max: 1, step: 0.05, show: (v) => `${Math.round(v * 100)}%` },
   outline: { label: "Shape", type: "select", options: { oval: "Oval", box: "Box" } },
   zoom: { label: "Zoom", type: "range", min: 1.2, max: 6, step: 0.1, show: (v) => `${Number(v).toFixed(1)}×` },
+  magnify: { label: "Magnify what is under it", type: "checkbox" },
   dashed: { label: "Dashed", type: "checkbox" },
   flat: { label: "Flat on the pitch", type: "checkbox" },
   bold: { label: "Bold", type: "checkbox" },
@@ -797,6 +800,7 @@ const updateStyle = (key, value) => {
   } else {
     const kind = DEFAULT_STYLE[tool] ? tool : null;
     if (kind) toolStyle[kind][key] = value;
+    if (kind && key === "magnify") renderInspector(); // the zoom takes the fill's place
   }
 };
 
@@ -897,9 +901,11 @@ const renderInspector = () => {
     else if (kind === "player" && item) fields.append(playerNameField(item), movesRow(item));
     else if (item && item.on === undefined && canMove(item) && !isPicture()) fields.append(movesRow(item)); // a picture has no time to glide in
     if (kind === "shape") fields.append(shapeField(item), ...(item ? [turnField(item)] : []));
+    if (kind === "magnifier") fields.append(lensField(item));
     let flatNote = null;
     Object.keys(DEFAULT_STYLE[kind]).forEach((key) => {
       if (key === "flat" && PITCH_KINDS.has(kind)) return; // always on the pitch
+      if ("magnify" in style && (style.magnify ? ["fill", "pattern", "fillOpacity"] : ["zoom"]).includes(key)) return; // enlarged or filled, not both
       if (kind === "follow" && key !== "tag" && !style.tag) return; // the tag's colour and size, once it is on
       if (key === "flat" && !pitchKeys(doc.value).length) {
         // Flat drawings need the clip's pitch first (P1).
@@ -972,6 +978,7 @@ const renderInspector = () => {
     if (kind === "follow" && item) fields.append(followNote(item));
     if (PITCH_KINDS.has(kind)) fields.append(pitchToolNote(item, kind));
     if (kind === "minimap") fields.append(minimapNote(item));
+    if (item && kind !== "follow" && doc.items.length > 1) fields.append(orderField(item));
   }
   renderFollowPanel(many ? null : item);
   const timing = $("[data-timing]");
@@ -1008,6 +1015,39 @@ function shapeField(item) {
   };
   label.append("Shape ", choose);
   return label;
+}
+
+// Which shape a magnifier is (or the next one drawn): the round lens, or any of the Shape tool's shapes.
+let lensShape = "ellipse";
+function lensField(item) {
+  const label = document.createElement("label");
+  const choose = document.createElement("select");
+  const current = item ? item.geometry.shape || "ellipse" : lensShape;
+  const names = { ellipse: "Oval", ...Object.fromEntries(Object.entries(SHAPES).filter(([name]) => name !== "ellipse")) };
+  choose.append(...Object.entries(names).map(([value, text]) => new Option(text, value, false, value === current)));
+  choose.onchange = () => {
+    if (!item) { lensShape = choose.value; return; }
+    const latest = doc.find(item.id);
+    if (!latest) return;
+    const { shape, ...geometry } = latest.geometry;
+    doc.replace({ ...latest, geometry: choose.value === "ellipse" ? geometry : { ...geometry, shape: choose.value } });
+  };
+  label.append("Shape ", choose);
+  return label;
+}
+
+// Which drawings are over which: later ones go on top, and a magnifier enlarges only what is under it.
+function orderField(item) {
+  const row = Object.assign(document.createElement("div"), { className: "annotate-length-edit annotate-order" });
+  const others = doc.items.filter((each) => each.kind !== "follow");
+  for (const [text, front] of [["Bring to front", true], ["Send to back", false]]) {
+    const button = Object.assign(document.createElement("button"), { type: "button", textContent: text,
+      disabled: others[front ? others.length - 1 : 0]?.id === item.id });
+    button.onclick = () => { doc.restack(item.id, front); };
+    row.append(button);
+  }
+  if (magnifies(item)) row.append(Object.assign(document.createElement("p"), { className: "annotate-muted", textContent: "It enlarges the drawings under it. Bring it to the front to enlarge them all." }));
+  return row;
 }
 
 // How far a drawn shape is turned, in degrees clockwise (also dragged with the handle above it).
@@ -3513,7 +3553,7 @@ canvas.addEventListener("pointerdown", (event) => {
     const style = toolStyle[tool];
     const geometry = tool === "shape" ? { shape: shapeKind }
       : tool === "spotlight" ? { ...ringGeometry(0.03, aspect()), h: 0.3 }
-        : tool === "magnifier" ? roundGeometry(0.06, aspect()) : tool === "vignette" ? tallGeometry(0.1, aspect()) : ringGeometry(0.03, aspect());
+        : tool === "magnifier" ? { ...roundGeometry(0.06, aspect()), ...(lensShape === "ellipse" ? {} : { shape: lensShape }) } : tool === "vignette" ? tallGeometry(0.1, aspect()) : ringGeometry(0.03, aspect());
     const points = OVAL_KINDS.has(tool) ? [at] : tool === "freehand" ? [at] : [at, at];
     gesture = { type: "draw", start: at, draft: newItem(tool, points, { from, to: total(), style, geometry }), moved: false };
   }
@@ -3575,7 +3615,12 @@ canvas.addEventListener("pointermove", (event) => {
     const dx = (at[0] - gesture.start[0]) * canvas.width;
     const dy = (at[1] - gesture.start[1]) * canvas.height;
     if (Math.hypot(dx, dy) > 4) gesture.moved = true;
-    if (OVAL_KINDS.has(draft.kind)) {
+    if (draft.kind === "magnifier" && draft.geometry.shape) {
+      // Not the round lens: as wide and tall as the drag; Shift for equal sides.
+      const side = Math.max(Math.abs(dx), Math.abs(dy));
+      const [reachX, reachY] = event.shiftKey ? [side, side] : [dx, dy];
+      draft.geometry = { ...draft.geometry, ...boxGeometry(reachX / canvas.width, reachY / canvas.height) };
+    } else if (OVAL_KINDS.has(draft.kind)) {
       const radius = Math.hypot(dx, dy) / canvas.width;
       const make = draft.kind === "magnifier" ? roundGeometry : draft.kind === "vignette" ? tallGeometry : ringGeometry;
       draft.geometry = { ...draft.geometry, ...make(Math.max(radius, draft.kind === "ring" || draft.kind === "spotlight" ? 0.01 : 0.03), aspect()) };
@@ -3998,7 +4043,9 @@ const drawOverlays = async (record, value, session, run, report) => {
     for (let n = 0; n < frames; n += 1) {
       if (run.cancelled) return false;
       const { board, shown, key, frame } = overlayKey(value, n, exportPitch, record);
-      const lenses = board ? [] : lensSpecs(shown, width, height);
+      const calibration = board ? null : exportPitch?.at(frame)?.calibration;
+      const drawn = shown.map((entry, index) => (index % 2 ? entry : projectItems([entry], calibration)[0])); // [drawing, its state, ...]
+      const lenses = board ? [] : lensSpecs(drawn, width, height); // a board covers the video: there is none to enlarge
       const lensKey = JSON.stringify(lenses);
       if (key !== previous) {
         previous = key;
@@ -4006,7 +4053,7 @@ const drawOverlays = async (record, value, session, run, report) => {
         if (shown.length || board) {
           context.clearRect(0, 0, width, height);
           if (board) drawBoard(context, width, height, board.background, pictureOf); // covers the frozen frame
-          for (let index = 0; index < shown.length; index += 2) drawItem(context, projectItems([shown[index]], board ? null : exportPitch?.at(frame)?.calibration)[0], width, height, shown[index + 1]);
+          for (let index = 0; index < drawn.length; index += 2) drawItem(context, drawn[index], width, height, drawn[index + 1]);
           const pixels = context.getImageData(0, 0, width, height).data;
           // Moving tokens change a few places: send those tiles over the overlay already held (M8).
           const tiles = held ? changedTiles(held, pixels, width, height) : null;

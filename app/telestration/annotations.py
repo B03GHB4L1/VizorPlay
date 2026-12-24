@@ -53,12 +53,13 @@ STYLE_RULES: dict[str, tuple[str, float, float]] = {
     "fillOpacity": ("number", 0, 1),
     "size": ("number", 8, 160),
     "softness": ("number", 0, 1),  # a vignette: how gradually the dark comes in
-    "zoom": ("number", 1.2, 6),  # a magnifier: how many times larger it shows what is under it
+    "zoom": ("number", 1.2, 6),  # a magnifier, or an area with "magnify" on: how many times larger it shows what is under it
     "angle": ("number", -180, 180),  # text: degrees clockwise about its top-left corner
     "curve": ("number", -100, 100),  # text: -100 sags like a smile, 100 arches over the top, 0 is straight
 }
 COLOUR_KEYS = {"stroke", "fill", "color", "background", "home", "away"}  # home and away: a minimap's two teams' dots
-FLAG_KEYS = {"dashed", "bold", "flat", "tag"}  # tag: a followed player's name tag in the video
+MAGNIFY_KINDS = {"zone", "shape"}  # an area that shows what is under it larger, in place of its fill
+FLAG_KEYS = {"dashed", "bold", "flat", "tag", "magnify"}  # tag: a followed player's name tag in the video
 FLAT_KINDS = {"ring", "arrow", "line", "freehand", "zone", "shape", "text", "offside", "measure"}  # drawn flat on the pitch through the clip's calibration (P1, P3)
 BENT_KINDS = {"arrow", "line"}  # a line or arrow may bend through one point (geometry.bend)
 BEND_MAX = 2.0  # how far off the line a bend may go, in lengths of the line
@@ -224,6 +225,10 @@ def _geometry(kind: str, value: Any) -> dict[str, Any]:
     }
     if kind == "spotlight":
         clean["h"] = _number(value.get("h", 0.3), 0.02, 1.0, "Spotlight height")
+    if kind == "magnifier" and "shape" in value:  # without one it is the round lens
+        if value["shape"] not in SHAPES:
+            raise ValueError(f"A magnifier's shape must be one of: {', '.join(sorted(SHAPES))}.")
+        clean["shape"] = value["shape"]
     extra = set(value) - set(clean)
     if extra:
         raise ValueError(f"Unknown {kind} setting: {sorted(extra)[0]}.")
@@ -434,6 +439,8 @@ def _item(value: Any, limit: float, tracks: set[str], boards: set[int], frames: 
     }
     if clean["style"].get("flat") and kind not in FLAT_KINDS:
         raise ValueError(f"A {kind} cannot lie flat on the pitch.")
+    if "magnify" in clean["style"] and kind not in MAGNIFY_KINDS:
+        raise ValueError(f"A {kind} has no Magnify setting.")
     if kind in PITCH_KINDS:
         name = "An offside line" if kind == "offside" else "A measure"
         if clean["style"].get("flat") is not True:

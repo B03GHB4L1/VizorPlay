@@ -51,8 +51,8 @@ export const dragHandle = (item, index, point, aspect = 16 / 9, flatAngle = null
   } else if (index === "r") {
     const rx = clamp(Math.abs(x - item.points[0][0]), 0.004, 0.5);
     next.geometry.rx = round(rx);
-    // Keep the ring's shape as it grows; a vignette's width and height are set apart.
-    if (item.kind !== "vignette") next.geometry.ry = round(clamp((rx * item.geometry.ry) / item.geometry.rx, 0.002, 0.5));
+    // Keep the ring's shape as it grows; a vignette's width and height are set apart, and a magnifier's when it is not the round lens.
+    if (item.kind !== "vignette" && !(item.kind === "magnifier" && item.geometry.shape)) next.geometry.ry = round(clamp((rx * item.geometry.ry) / item.geometry.rx, 0.002, 0.5));
   } else if (index === "ry") {
     next.geometry.ry = round(clamp(Math.abs(y - item.points[0][1]), 0.002, 0.5));
   } else if (index === "bend") {
@@ -83,6 +83,9 @@ export const roundGeometry = (rxFraction, aspect) => {
   const rx = clamp(rxFraction, 0.004, 0.5);
   return { rx: round(rx), ry: round(clamp(rx * aspect, 0.002, 0.5)) };
 };
+
+/** A lens of another shape: its box reaches `dx` and `dy` (fractions of the frame) from its middle. */
+export const boxGeometry = (dx, dy) => ({ rx: round(clamp(Math.abs(dx), 0.02, 0.5)), ry: round(clamp(Math.abs(dy), 0.02, 0.5)) });
 
 /** A vignette's oval: taller than wide, as a standing player is. */
 export const tallGeometry = (rxFraction, aspect) => {
@@ -131,6 +134,14 @@ export const createDocument = (saved) => {
     commit(change) { return this.commitDocument((value) => ({ ...value, items: change(value.items) })); },
     add(item) { return this.commit((items) => [...items, item]); },
     replace(item) { return this.commit((items) => items.map((each) => (each.id === item.id ? item : each))); },
+    /** Put a drawing over (`front`) or under every other one; a magnifier enlarges the drawings under it. */
+    restack(id, front) {
+      return this.commit((items) => {
+        const moved = items.filter((item) => item.id === id);
+        const rest = items.filter((item) => item.id !== id);
+        return front ? [...rest, ...moved] : [...moved, ...rest];
+      });
+    },
     remove(id) { return this.commit((items) => items.filter((item) => item.id !== id)); },
     undo() {
       if (!past.length) return false;
