@@ -29,6 +29,7 @@ html, body { background: var(--cm-paper); color: var(--cm-ink); }
 body { font-size: 13px; line-height: 1.5; }
 button, input, select, textarea { font-size: 13px; }
 button, a, summary { touch-action: manipulation; }
+button, summary, [role=tab] { user-select: none; -webkit-user-select: none; } /* a quick second click is not a text selection */
 button, a { transition: background-color 180ms var(--cm-settle), color 180ms var(--cm-settle), border-color 180ms var(--cm-settle); }
 input, select, textarea { border-color: var(--cm-rule); border-radius: 4px; }
 input:focus, select:focus, textarea:focus { border-color: #81877c; }

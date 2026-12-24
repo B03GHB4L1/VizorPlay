@@ -204,6 +204,18 @@ DRAWN = """
 const done = arguments[arguments.length - 1];
 window.__TAURI__.core.invoke('player_drawn').then(done, (error) => done({error: String(error)}));
 """
+# The copy of the picture that stands in for it while the page scrolls: how bright it is in the black cover box.
+COPY_COVERED = """
+const done = arguments[arguments.length - 1];
+const ratio = devicePixelRatio;
+const box = document.querySelector('[data-match-video]').getBoundingClientRect();
+window.__TAURI__.core.invoke('player_shown', {width: box.width * ratio, height: box.height * ratio}).then((reply) => {
+  const bytes = reply instanceof ArrayBuffer ? new Uint8Array(reply) : Uint8Array.from(reply);
+  const [w, h] = new Uint32Array(bytes.slice(0, 8).buffer);
+  const at = 8 + 4 * (Math.floor(h * 0.2) * w + Math.floor(w * 0.75));
+  done(Math.max(...bytes.slice(at, at + 3)));
+}).catch((error) => done(String(error)));
+"""
 GRAB = """
 const done = arguments[arguments.length - 1];
 document.querySelector('[data-match-video]').player.grabFrame()
@@ -400,6 +412,10 @@ def check_player_drawing(driver, wait, evidence):
     names = {re.sub(r"^user shader: | \([^)]*\)$", "", str(name)) for name in drawn["passes"]}
     assert {"VizorPlay cover boxes, small copy", "VizorPlay cover boxes, across",
             "VizorPlay cover boxes, down", "VizorPlay cover boxes"} <= names, drawn["passes"]
+    # The copy shown while scrolling or under a menu is what is on screen, so the black box is black in it too.
+    # (mpv's software screenshot left the boxes out, and changed the colours in a small window.)
+    covered = driver.execute_async_script(COPY_COVERED)
+    assert isinstance(covered, int) and covered <= 8, f"The copy of the picture does not have the cover box: {covered}"
     # A captured frame is the decoded picture (without the drawing), still at the video's size.
     assert driver.execute_async_script(GRAB) == [320, 180]
     assert driver.execute_async_script(DRAW, False) == "ok"

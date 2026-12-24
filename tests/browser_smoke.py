@@ -751,6 +751,8 @@ def exercise_native_workspace(page, base, project_id, evidence, errors):
     plot = component.locator("#plot")
     expect(plot.locator("canvas")).not_to_have_count(0, timeout=60000)
     page.wait_for_function("parseInt(document.querySelector('.native-map-box iframe').style.height) > 200")
+    # Its page starts out black, so it stays hidden until the chart is there.
+    expect(page.locator(".native-map-box iframe").first).to_be_visible()
     expect(page.locator(".native-stats")).to_contain_text("xG")
     race = page.frame_locator(".native-map-box .native-component:nth-child(2) iframe").locator("#plot")
     expect(race.locator("canvas")).not_to_have_count(0, timeout=60000)
@@ -1266,6 +1268,16 @@ def exercise(page, base, root, evidence, errors):
             assert sizes["setKickoff"] <= sizes["footer"], ("Set kick-off runs under the footer", sizes)
         else:
             assert sizes["shell"]["width"] >= sizes["section"]["width"] - 1, ("stacked player is not full width", sizes)
+    stage("the timeline's SCRUB badge goes away when the page scrolls, and its buttons are not selected as text")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto(base + "/?project=" + project_id)
+    page.evaluate("document.querySelector('.sync-section').scrollIntoView({block: 'start', behavior: 'instant'})")
+    page.locator("[data-timeline]").hover()
+    badge = page.locator(".scrub-cursor")
+    expect(badge).to_have_class("scrub-cursor is-visible")
+    page.mouse.wheel(0, -400)  # the timeline leaves the pointer, which has not moved
+    expect(badge).to_have_class("scrub-cursor")
+    assert page.evaluate("getComputedStyle(document.querySelector('[data-set-marker]')).userSelect") == "none"
     stage("the clip editor keeps the video, trim bar and timeline together")
     # The old page stacked eight sections above a list of clips.
     for width, height in ((1440, 900), (1366, 768), (1024, 768)):

@@ -216,7 +216,7 @@ const PLAYER_OPTIONS: [(&str, &str); 18] = [
     ("screenshot-format", "png"),
     ("screenshot-png-compression", "1"),
     // A captured frame is the decoded picture, without the cover boxes or texts the player draws on it
-    // (Frame to Annotate paints the covers itself, as the export does).
+    // (Frame to Annotate paints the covers itself, as the export does). `shown` turns it off for its copy.
     ("screenshot-sw", "yes"),
     // The caption and badge the player draws (src/overlay.rs) sit in a filled box, as the page drew them.
     ("osd-border-style", "opaque-box"),
@@ -671,6 +671,8 @@ struct Player {
     pause_at: Mutex<Option<f64>>,
     /// What the player draws on the picture (src/overlay.rs).
     drawn: Mutex<Drawn>,
+    /// Held for a capture: `shown` and `frame` need `screenshot-sw` set differently.
+    capture: Mutex<()>,
 }
 
 /// The cover shader's file and the texts on show, kept so they can be drawn again at a new size and
@@ -740,6 +742,7 @@ impl Player {
             closing: AtomicBool::new(false),
             pause_at: Mutex::new(None),
             drawn: Mutex::new(Drawn { size: (1280.0, 720.0), ..Drawn::default() }),
+            capture: Mutex::new(()),
         });
         if let Err(error) = player.configure() {
             player.destroy();
@@ -1124,6 +1127,7 @@ impl Player {
     /// The picture on show as an encoded image, without the cover boxes or texts the player draws on it:
     /// the decoded frame as PNG (screenshot-sw), or on macOS with nothing drawn the view's picture as JPEG.
     fn frame(&self) -> Result<Vec<u8>, String> {
+        let _capture = self.capture.lock().map_err(|_| "The video player stopped working.".to_string())?;
         let file = std::env::temp_dir().join(format!("vizorplay-frame-{}-{:x}", std::process::id(), self.ctx as usize));
         #[cfg(target_os = "macos")]
         if self.drawn.lock().map(|d| !d.boxes.is_empty() || !d.texts.is_empty()).unwrap_or(false) {
@@ -1171,7 +1175,15 @@ impl Player {
             let mut pointers: Vec<*const c_char> = owned.iter().map(|a| a.as_ptr()).collect();
             pointers.push(ptr::null());
             let mut node = MpvNode { data: 0, format: 0 };
-            let rc = unsafe { (self.api.command_ret)(self.ctx, pointers.as_ptr(), &mut node) };
+            // From the renderer, so the copy is the screen's pixels. mpv's software path leaves the cover boxes
+            // out, and in a small window takes HD video for SD, which changes its colours.
+            let rc = {
+                let _capture = self.capture.lock().map_err(|_| "The video player stopped working.".to_string())?;
+                self.set("screenshot-sw", "no")?;
+                let rc = unsafe { (self.api.command_ret)(self.ctx, pointers.as_ptr(), &mut node) };
+                self.set("screenshot-sw", "yes")?;
+                rc
+            };
             if rc < 0 {
                 return Err(format!("There is no picture to show yet: {}", self.api.err_text(rc)));
             }

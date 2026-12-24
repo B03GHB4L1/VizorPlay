@@ -1189,18 +1189,21 @@ timeline.addEventListener("pointerdown", (event) => {
   timeline.setPointerCapture(event.pointerId);
   updateTimeline(event.clientX);
 });
+// The badge shows where the pointer moves over the timeline. Scrolling can bring the timeline under a still
+// pointer or take it away, with no move to say where the badge belongs, so it waits for the next one.
 timeline.addEventListener("pointermove", (event) => {
   scrubCursor.style.left = `${event.clientX}px`;
   scrubCursor.style.top = `${event.clientY}px`;
+  scrubCursor.classList.add("is-visible");
   if (scrubbing) updateTimeline(event.clientX);
 });
 timeline.addEventListener("pointerup", () => {
   scrubbing = false;
   persistIntake();
 });
-timeline.addEventListener("pointerenter", () =>
-  scrubCursor.classList.add("is-visible"),
-);
+window.addEventListener("scroll", () => {
+  if (!scrubbing) scrubCursor.classList.remove("is-visible");
+}, { capture: true, passive: true });
 timeline.addEventListener("pointerleave", () => {
   scrubbing = false;
   scrubCursor.classList.remove("is-visible");

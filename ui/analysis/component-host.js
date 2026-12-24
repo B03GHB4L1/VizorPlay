@@ -17,6 +17,7 @@ export class ComponentHost {
     this.frame.title = title;
     this.frame.setAttribute("scrolling", "no");
     this.frame.style.height = "120px";
+    this.frame.style.visibility = "hidden"; // until its first chart: the page in it starts out black
     this.listener = (event) => this.receive(event);
     window.addEventListener("message", this.listener);
     this.readyPromise = new Promise((resolve) => { this.resolveReady = resolve; });
@@ -40,7 +41,10 @@ export class ComponentHost {
       if (this.pendingArgs) this.post(this.pendingArgs);
     } else if (message.type === "streamlit:setFrameHeight") {
       const height = Number(message.height);
-      if (Number.isFinite(height) && height > 0) this.frame.style.height = `${Math.ceil(height)}px`;
+      if (Number.isFinite(height) && height > 0) {
+        this.frame.style.height = `${Math.ceil(height)}px`;
+        this.frame.style.visibility = "";
+      }
     } else if (message.type === "streamlit:setComponentValue") {
       this.onValue(message.value);
     }
