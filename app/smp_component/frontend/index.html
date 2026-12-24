@@ -2362,7 +2362,30 @@
     });
   }
 
-  function installPassNetworkControls(plotEl, storageKey, controls, onChange) {
+  // Which part of the match a team's network covers, by that team's own substitutions.
+  const NETWORK_PHASES = [["before", "Before first sub"], ["after", "After first sub"], ["last", "After last sub"], ["all", "Full match"]];
+  const NETWORK_PERIODS = { FirstHalf: 1, SecondHalf: 2, FirstPeriodOfExtraTime: 3, SecondPeriodOfExtraTime: 4, PenaltyShootout: 5 };
+  // Period first: 45+2 of the first half comes before minute 46 of the second.
+  function networkMoment(event) {
+    const minute = Number(event && event.minute) || 0;
+    const second = Number(event && event.second) || 0;
+    return (NETWORK_PERIODS[event && event.period] || 1) * 100000 + minute * 60 + second;
+  }
+  /** {from, to, label}: passes of the team from `from` up to, not including, `to`. */
+  function networkWindow(substitutions, isHome, phase) {
+    const subs = (substitutions || []).filter((s) => s.is_home === isHome).sort((a, b) => networkMoment(a) - networkMoment(b));
+    if (phase === "all") return { from: -Infinity, to: Infinity, label: "Full match" };
+    if (!subs.length) {
+      return phase === "before" ? { from: -Infinity, to: Infinity, label: "Full match (no subs)" }
+        : { from: Infinity, to: Infinity, label: "No substitutions" };
+    }
+    const at = phase === "last" ? subs[subs.length - 1] : subs[0];
+    const minute = `${Number(at.minute) || 0}'`;
+    return phase === "before" ? { from: -Infinity, to: networkMoment(at), label: `Until ${minute}` }
+      : { from: networkMoment(at), to: Infinity, label: `From ${minute}` };
+  }
+
+  function installPassNetworkControls(plotEl, storageKey, controls, teams, onChange) {
     let wrap = plotEl.parentElement;
     if (!wrap || !wrap.classList.contains("cm-chart-wrap")) return;
     let panel = wrap.querySelector(".cm-network-controls");
@@ -2373,9 +2396,12 @@
     }
     const selected = (name, value) => controls[name] === value ? " selected" : "";
     panel.innerHTML = [
-      '<select data-net-control="segment" title="Time segment">',
-      `<option value="before"${selected("segment","before")}>Before subs</option>`,
-      `<option value="after"${selected("segment","after")}>After subs</option>`,
+      '<select data-net-control="team" title="Which team to show and export" aria-label="Team">',
+      ...[["both", "Both teams"], ["home", teams.home], ["away", teams.away]].filter(([, name]) => name)
+        .map(([value, name]) => `<option value="${value}"${selected("team", value)}>${escapeHtml(name)}</option>`),
+      '</select>',
+      '<select data-net-control="segment" title="Part of the match, by each team\'s own substitutions" aria-label="Part of the match">',
+      ...NETWORK_PHASES.map(([value, name]) => `<option value="${value}"${selected("segment", value)}>${name}</option>`),
       '</select>',
       '<select data-net-control="min" title="Minimum passes per link">',
       `<option value="1"${selected("min","1")}>1+ links</option>`,
@@ -2403,34 +2429,19 @@
     const _starterColor = isLight ? LIGHT_PASS_LABEL : "#ffffff";
     const _subColor = isLight ? LIGHT_ANNO_COLOR : "#adaaaa";
     const controlKey = `clipmaker:pass-network:${homeTeam || "home"}:${awayTeam || "away"}`;
-    const defaultControls = { segment: "before", min: "2" };
+    const defaultControls = { segment: "before", min: "2", team: "both" };
     const controls = Object.assign({}, defaultControls, JSON.parse(localStorage.getItem(controlKey) || "{}"));
-    const passSecond = (p) => {
-      const minute = Number(p && p.minute || 0);
-      const second = Number(p && p.second || 0);
-      return (Number.isFinite(minute) ? minute : 0) * 60 + (Number.isFinite(second) ? second : 0);
+    const when = (e) => networkMoment(e);
+    const sortedPasses = (passes || []).slice().sort((a, b) => when(a) - when(b));
+    const sides = {
+      home: networkWindow(args.substitutions, true, controls.segment),
+      away: networkWindow(args.substitutions, false, controls.segment),
     };
-    const sortedPasses = (passes || []).slice().sort((a, b) => {
-      const pa = String(a.period || "");
-      const pb = String(b.period || "");
-      if (pa !== pb) return pa.localeCompare(pb);
-      return passSecond(a) - passSecond(b);
-    });
-    const subFirstTimes = {};
-    sortedPasses.forEach((p) => {
-      if (p && p.playerName && p.is_starter === false) {
-        const t = passSecond(p);
-        if (subFirstTimes[p.playerName] == null || t < subFirstTimes[p.playerName]) subFirstTimes[p.playerName] = t;
-      }
-    });
-    const subTimes = Object.values(subFirstTimes);
-    const firstSubSecond = subTimes.length ? Math.min(...subTimes) : null;
-    const allSubsSecond = subTimes.length ? Math.max(...subTimes) : null;
-    let networkPasses = sortedPasses.filter((p) => {
-      if (controls.segment === "before") return firstSubSecond == null ? true : passSecond(p) < firstSubSecond;
-      if (controls.segment === "after") return allSubsSecond == null ? true : passSecond(p) >= allSubsSecond;
-      return true;
-    });
+    const inWindow = (p) => {
+      const side = p.is_home ? sides.home : sides.away;
+      return when(p) >= side.from && when(p) < side.to;
+    };
+    const networkPasses = sortedPasses.filter(inWindow);
 
     // Build player data with starter info
     const players = {};
@@ -2454,8 +2465,10 @@
     });
 
     const conns = {};
-    for (let i=0; i<networkPasses.length-1; i++) {
-      const a=networkPasses[i], b=networkPasses[i+1];
+    // Read from every pass of the match: the teams' windows differ, and the other side's passes break a chain.
+    for (let i=0; i<sortedPasses.length-1; i++) {
+      const a=sortedPasses[i], b=sortedPasses[i+1];
+      if (!inWindow(a) || !inWindow(b) || a.period!==b.period) continue;
       if (!a.playerName||!b.playerName) continue;
       if (a.team!==b.team||a.playerName===b.playerName) continue;
       const key=[a.playerName,b.playerName].sort().join("|||");
@@ -2539,10 +2552,22 @@
       return traces;
     }
 
-    const traces=[
-      ...buildTeamTraces(homeNodes,homeConns,homeMaxConn,homeMaxCount,HOME_HEX,"x","y"),
-      ...buildTeamTraces(awayNodes,awayConns,awayMaxConn,awayMaxCount,AWAY_HEX,"x2","y2"),
+    // One team fills the chart on its own, so what is exported is that team's network.
+    const alone = controls.team === "home" || controls.team === "away" ? controls.team : null;
+    const traces = [
+      ...(alone === "away" ? [] : buildTeamTraces(homeNodes,homeConns,homeMaxConn,homeMaxCount,HOME_HEX,"x","y")),
+      ...(alone === "home" ? [] : buildTeamTraces(awayNodes,awayConns,awayMaxConn,awayMaxCount,AWAY_HEX,alone ? "x" : "x2",alone ? "y" : "y2")),
     ];
+    const passesOf = (isHome) => networkPasses.filter((p) => Boolean(p.is_home) === isHome).length;
+    const counted = (count) => `${count} pass${count === 1 ? "" : "es"}`;
+    // Inside the axis range: anything outside it is not drawn.
+    const heading = (isHome, ref) => {
+      const hex = isHome ? HOME_HEX : AWAY_HEX;
+      const side = isHome ? sides.home : sides.away;
+      return { x: 50, y: -8.5, xref: `x${ref}`, yref: `y${ref}`, showarrow: false,
+        text: `<b>${isHome ? homeTeam : awayTeam}</b> · ${side.label} · ${counted(passesOf(isHome))}`,
+        font: { size: 12, color: isLight ? lightModeAccent(hex) : hex } };
+    };
 
     // Pitch shapes for both subplots
     const shapes1=fullPitchVertShapes(_pl, _pt, _pb, _gf);
@@ -2555,20 +2580,27 @@
 
     const layout = {
       paper_bgcolor:"rgba(0,0,0,0)", plot_bgcolor:"rgba(0,0,0,0)",
-      margin:{l:0,r:0,t:25,b:10}, height:height, dragmode:false, showlegend:false,
-      xaxis: {range:[-5,105],showgrid:false,zeroline:false,showticklabels:false,fixedrange:true,domain:[0,0.48]},
-      yaxis: {range:[105,-5],showgrid:false,zeroline:false,showticklabels:false,fixedrange:true,scaleanchor:"x",scaleratio:1.5},
-      xaxis2:{range:[-5,105],showgrid:false,zeroline:false,showticklabels:false,fixedrange:true,domain:[0.52,1],anchor:"y2"},
-      yaxis2:{range:[105,-5],showgrid:false,zeroline:false,showticklabels:false,fixedrange:true,scaleanchor:"x2",scaleratio:1.5,anchor:"x2"},
-      shapes:[...shapes1,...shapes2],
-      annotations:[
-        {x:50,y:107,xref:"x",yref:"y",text:`<b>${homeTeam}</b>`,showarrow:false,font:{size:13,color:HOME_HEX}},
-        {x:50,y:107,xref:"x2",yref:"y2",text:`<b>${awayTeam}</b>`,showarrow:false,font:{size:13,color:AWAY_HEX}},
-      ],
+      margin:{l:0,r:0,t:64,b:10}, height:height, dragmode:false, showlegend:false,
+      xaxis: {range:[-5,105],showgrid:false,zeroline:false,showticklabels:false,fixedrange:true,domain:alone ? [0,1] : [0,0.48]},
+      yaxis: {range:[105,-12],showgrid:false,zeroline:false,showticklabels:false,fixedrange:true,scaleanchor:"x",scaleratio:1.5},
+      ...(alone ? {} : {
+        xaxis2:{range:[-5,105],showgrid:false,zeroline:false,showticklabels:false,fixedrange:true,domain:[0.52,1],anchor:"y2"},
+        yaxis2:{range:[105,-12],showgrid:false,zeroline:false,showticklabels:false,fixedrange:true,scaleanchor:"x2",scaleratio:1.5,anchor:"x2"},
+      }),
+      shapes: alone ? shapes1 : [...shapes1,...shapes2],
+      annotations: alone ? [heading(alone === "home", "")] : [heading(true, ""), heading(false, "2")],
     };
 
-    cmNewPlot(plotEl, traces, layout, args).then(() => {
-      installPassNetworkControls(plotEl, controlKey, controls, () => renderPassNetwork(passes, homeTeam, awayTeam, height, _pitchBG, _pitchLine, _pitchThick, isLight, args));
+    // The title and the file name say what is shown: the team, the part of the match and how many passes.
+    const team = alone && (alone === "home" ? homeTeam : awayTeam);
+    const phase = NETWORK_PHASES.find(([value]) => value === controls.segment) || NETWORK_PHASES[0];
+    const shownArgs = Object.assign({}, args, {
+      context_title: team ? `Pass Network - ${team}` : "Pass Network",
+      context_subtitle: [args.match_label || [homeTeam, awayTeam].filter(Boolean).join(" vs "), phase[1],
+        `${minFreq}+ passes per link`, counted(alone ? passesOf(alone === "home") : networkPasses.length)].filter(Boolean).join(" | "),
+    });
+    cmNewPlot(plotEl, traces, layout, shownArgs).then(() => {
+      installPassNetworkControls(plotEl, controlKey, controls, { home: homeTeam, away: awayTeam }, () => renderPassNetwork(passes, homeTeam, awayTeam, height, _pitchBG, _pitchLine, _pitchThick, isLight, args));
       Streamlit.setHeight(plotEl.offsetHeight + 4);
     });
   }

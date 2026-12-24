@@ -893,6 +893,25 @@ def exercise_native_workspace(page, base, project_id, evidence, errors):
     page.get_by_role("button", name="Clear selection").click()
     expect(detail).to_be_hidden()
 
+    stage("Pass Network: either team can be shown and exported on its own")
+    page.goto(base + f"/analysis.html?view=analyst&project={project_id}&tab=pass-map")
+    expect(page.locator("[data-analysis-status]")).to_have_text("Workspace ready")
+    network = page.frame_locator(".native-panel iframe").first
+    team = network.locator('[data-net-control="team"]')
+    expect(team.locator("option")).to_have_text(["Both teams", "Home", "Away"], timeout=60000)
+    expect(network.locator('[data-net-control="segment"] option')).to_have_text(
+        ["Before first sub", "After first sub", "After last sub", "Full match"])
+    pitches = "element => window.echarts.getInstanceByDom(element).getOption().grid.length"
+    assert network.locator("#plot").evaluate(pitches) == 2
+    for value, name in (("home", "Home"), ("away", "Away")):
+        team.select_option(value)
+        page.wait_for_timeout(300)
+        assert network.locator("#plot").evaluate(pitches) == 1
+        network.locator('[data-export="png"]').click()
+        picture = validate_chart_download(saved_picture(page), evidence / f"pass-network-{value}.png", "PNG")
+        assert f"pass_network_-_{name.lower()}" in picture["filename"], picture
+    team.select_option("both")
+
     stage("native Comparison draws its Plotly charts and Top 5 tables")
     page.goto(base + f"/analysis.html?view=analyst&project={project_id}&tab=comparison")
     page.wait_for_function("document.querySelectorAll('.native-figure .main-svg').length >= 3", timeout=60000)

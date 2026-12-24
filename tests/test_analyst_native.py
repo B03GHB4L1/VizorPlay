@@ -38,7 +38,10 @@ def classic_args(args):
 
 def native_args(args):
     """The native component's args without VizorPlay's deliberate additions: entry maps
-    carry each entry's outcome so they can colour it blue (successful) or red."""
+    carry each entry's outcome so they can colour it blue (successful) or red, and the
+    pass network carries the substitutions each team's network is cut at."""
+    if args.get("mode") == "network":
+        return {k: v for k, v in args.items() if k not in {"substitutions", "match_label"}}
     if args.get("component_type") != "build_up_map":
         return args
     outcomes = {action["outcome"] for action in args["actions"] if "outcome" in action}
@@ -310,6 +313,12 @@ class AnalystNativeParityTests(unittest.TestCase):
             row = pd.Series({"type": "Pass", "outcomeType": outcome_type, "playerName": "A", "minute": 3})
             with self.subTest(outcome_type=outcome_type):
                 self.assertEqual(build_up._entry_dict(4, row, 1, "Box Entry")["outcome"], expected)
+
+    def test_the_pass_network_carries_each_teams_own_substitutions(self):
+        args = event_maps.build_pass_view(self.frames, {})["components"][0]["args"]
+        self.assertEqual([(sub["is_home"], sub["minute"], sub["period"]) for sub in args["substitutions"]],
+                         [(True, 61, "SecondHalf"), (False, 67, "SecondHalf")])
+        self.assertIn(self.frames.home_team, args["match_label"])
 
     def test_invalid_controls_fall_back_safely(self):
         for tab, spec in SPECS.items():
