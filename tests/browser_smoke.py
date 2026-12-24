@@ -1304,6 +1304,23 @@ def exercise(page, base, root, evidence, errors):
             assert sizes["track"]["bottom"] <= sizes["footer"] + 1, ("timeline runs under the footer", sizes)
             assert sizes["export"]["bottom"] <= sizes["footer"] + 1, ("export runs under the footer", sizes)
             assert sizes["inspector"]["left"] >= sizes["video"]["right"], ("clip controls not beside the video", sizes)
+        # Going from clip to clip, or removing one (Undo appears), never resizes the video or moves the timeline.
+        heights = page.evaluate("""() => {
+          const find = (name) => document.querySelector(`[data-${name}]`);
+          const label = find('trim-label'), undo = find('undo-remove'), count = find('preview-count'), total = find('total-duration');
+          const before = [label.textContent, undo.hidden, count.textContent, total.textContent];
+          const seen = [];
+          for (const name of ['One - Pass @ 1:00', 'Somebody Longname - Carry @ 14:24 (P1) + Somebody Longname - Pass @ 14:26 (P1)'])
+            for (const [clips, time] of [['22', '· 4:52'], ['322', '· 1:14:52']])
+              for (const hidden of [true, false]) {
+                [label.textContent, undo.hidden, count.textContent, total.textContent] = [name, hidden, clips, time];
+                seen.push([document.querySelector('.viewer-frame').getBoundingClientRect().height,
+                           document.querySelector('.timeline-track').getBoundingClientRect().top].join(' '));
+              }
+          [label.textContent, undo.hidden, count.textContent, total.textContent] = before;
+          return [...new Set(seen)];
+        }""")
+        assert len(heights) == 1, ("the video changes size with the clip's name or Undo", width, heights)
         # Every toggle in the narrow rail keeps room for its words (Match any / Match all was squeezed to 30px).
         for summary in page.locator('.filter-rail details > summary').all():
             summary.click()

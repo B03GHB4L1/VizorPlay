@@ -21,6 +21,7 @@
 
 ## Fixes
 
+- Filter: the video no longer grows or shrinks, and the timeline no longer jumps, as you go from clip to clip.
 - Scrolling past the top or bottom of a screen no longer makes the page bounce behind the video.
 - Analyst and Tactical Lab charts no longer show as black boxes while they load.
 - Intake: the green SCRUB badge no longer stays behind, or sits in the corner of the window, when the page scrolls.

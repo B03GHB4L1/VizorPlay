@@ -209,6 +209,16 @@
   .editor-head { flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--cm-rule); }
   .editor-body > .editor-head { margin-bottom: -10px; padding-top: 2px; }
   .inspector { padding-top: 10px; }
+  /* The video takes its height from this column, so nothing here may change height from clip to clip: a clip's name
+     always has room for its two lines, and the head stays on one line when Undo appears. */
+  .trim-title { min-height: 2.9em; }
+  /* Closer spacing pays for that second line, so the export bar stays above the footer. */
+  .editor-body > .inspector { gap: 8px; }
+  .inspector > .trim-panel { gap: 6px; }
+  .inspector .editor-keys { gap: 6px; padding-top: 8px; }
+  .editor-body > .editor-head { gap: 10px; }
+  .editor-head h2 { white-space: nowrap; }
+  .editor-head .editor-total { font-size: 12px; }
 }
 .editor-head { display: flex; align-items: baseline; gap: 16px; }
 .editor-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 16px; font-weight: 550; }
