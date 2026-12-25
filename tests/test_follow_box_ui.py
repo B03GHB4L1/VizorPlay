@@ -36,7 +36,7 @@ class FollowBoxUiTests(unittest.TestCase):
         # A click used to count as "moved by 0": on a followed ring it made this frame a keyframe, which
         # locked in whatever box the tracker had there (even a swollen one) and tracked the clip again.
         self.assertIn("moved: false", self.script)
-        self.assertIn("> 3 * (window.devicePixelRatio || 1)", self.script)
+        self.assertIn("> 3 * pixelRatio()", self.script)
         self.assertIn('(current.moved || (current.type !== "move" && current.type !== "handle"))', self.script)
 
     def test_boxes_are_fitted_automatically_on_new_follows_and_on_a_button(self):

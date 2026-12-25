@@ -43,6 +43,19 @@ class LensSchemaTests(unittest.TestCase):
         kept = clean(document({**VIGNETTE, "points": linked}, {**MAGNIFIER, "id": "m2", "points": linked}, tracks=[PLAYER]))
         self.assertEqual([item["points"] for item in kept["items"]], [linked, linked])
 
+    def test_a_magnifier_has_a_shape_and_an_area_can_magnify(self):
+        square_glass = {**MAGNIFIER, "geometry": {"rx": 0.08, "ry": 0.14, "shape": "rect"}}
+        area = {"id": "s1", "kind": "shape", "points": [[0.1, 0.1], [0.4, 0.5]], "geometry": {"shape": "star"},
+                "style": {"magnify": True, "zoom": 3}, "show": {"from": 0, "to": 1}}
+        kept = clean(document(square_glass, area))["items"]
+        self.assertEqual(kept[0]["geometry"], square_glass["geometry"])
+        self.assertEqual(kept[1]["style"], {"magnify": True, "zoom": 3})
+        for bad in ({**MAGNIFIER, "geometry": {"rx": 0.08, "ry": 0.14, "shape": "blob"}},
+                    {**VIGNETTE, "geometry": {"rx": 0.1, "ry": 0.25, "shape": "rect"}},
+                    {**MAGNIFIER, "style": {"magnify": True}}, {**area, "style": {"magnify": 1}}):
+            with self.subTest(bad=str(bad)[:60]), self.assertRaises(ValueError):
+                clean(document(bad))
+
     def test_bad_ones_are_refused(self):
         cases = {
             "zoom too small": {**MAGNIFIER, "style": {**MAGNIFIER["style"], "zoom": 1}},
@@ -82,6 +95,23 @@ class ApplyLensTests(unittest.TestCase):
         self.assertTrue(np.allclose(inside, expected, atol=3), (inside, expected))
         self.assertFalse(np.array_equal(out[60, 100], frame[60, 100]))
 
+    def test_an_outline_enlarges_inside_it_only(self):
+        frame = detailed()
+        square_lens = [80.0, 60.0, 30.0, 20.0, 2.0, 1.0, [[50, 40], [110, 40], [110, 80], [50, 80]]]
+        out = export.apply_lenses(frame, [square_lens])
+        oval = export.apply_lenses(frame, [square_lens[:6]])
+        self.assertTrue(np.array_equal(out[60, 100], oval[60, 100]), "enlarged as the oval does")
+        self.assertTrue(np.array_equal(oval[42, 53], frame[42, 53]))
+        self.assertFalse(np.array_equal(out[42, 53], frame[42, 53]), "its corners are part of it")
+        self.assertTrue(np.array_equal(out[:39], frame[:39]) and np.array_equal(out[:, 112:], frame[:, 112:]))
+
+    def test_a_lens_over_another_enlarges_what_that_one_shows(self):
+        frame = detailed()
+        below = [80.0, 60.0, 30.0, 20.0, 2.0, 1.0]
+        both = export.apply_lenses(frame, [below, [80.0, 60.0, 10.0, 10.0, 2.0, 1.0]])
+        expected = frame[60, 81].astype(int)  # four pixels right of the middle, at 2 x 2: one pixel right of it
+        self.assertTrue(np.allclose(both[60, 84].astype(int), expected, atol=3), (both[60, 84], expected))
+
     def test_strength_blends_and_a_lens_off_the_picture_is_skipped(self):
         frame = detailed()
         faded = export.apply_lenses(frame, [[80.0, 60.0, 30.0, 20.0, 2.0, 0.5]])
@@ -93,7 +123,7 @@ class ApplyLensTests(unittest.TestCase):
     def test_lens_specs_are_checked(self):
         self.assertEqual(export.clean_lenses([[10, 20, 30, 40, 2, 1]]), [[10.0, 20.0, 30.0, 40.0, 2.0, 1.0]])
         for bad in ("x", [[1, 2, 3]], [[1, 2, 0, 5, 2, 1]], [[1, 2, 3, 4, 9, 1]], [[1, 2, 3, 4, 2, 2]],
-                    [[True, 2, 3, 4, 2, 1]], [[1, 2, 3, 4, 2, 1]] * 9):
+                    [[True, 2, 3, 4, 2, 1]], [[1, 2, 3, 4, 2, 1, [[0, 0], [1, 1]]]], [[1, 2, 3, 4, 2, 1, [[0, 0], [1, 1], [2, "x"]]]], [[1, 2, 3, 4, 2, 1, None]], [[1, 2, 3, 4, 2, 1]] * 9):
             with self.subTest(bad=str(bad)[:40]), self.assertRaises(ValueError):
                 export.clean_lenses(bad)
 

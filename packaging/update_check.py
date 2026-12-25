@@ -20,7 +20,7 @@ from typing import Callable, Mapping
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-CURRENT_VERSION = "1.0.6"
+CURRENT_VERSION = "1.1.0"
 RELEASES_URL = "https://github.com/B03GHB4L1/VizorPlay/releases/latest"
 DEFAULT_FEED = RELEASES_URL + "/download/latest.json"
 MAX_FEED_BYTES = 64 * 1024
@@ -87,10 +87,17 @@ def fetch_feed(url: str, timeout: float = 15.0) -> bytes:
     return data
 
 
+def _default_machine(platform: str, env: Mapping[str, str]) -> str:
+    """Architecture name without calling Windows WMI (platform.machine() on Python 3.12 can crash in _wmi.pyd)."""
+    if platform.startswith("win"):
+        return str(env.get("PROCESSOR_ARCHITEW6432") or env.get("PROCESSOR_ARCHITECTURE") or "")
+    return platform_module.machine()
+
+
 def check(env: Mapping[str, str] = os.environ, platform: str = sys.platform, desktop: bool = False,
           fetch: Callable[[str], bytes] = fetch_feed, machine: str | None = None,
           packaged: bool | None = None) -> dict:
-    machine = platform_module.machine() if machine is None else machine
+    machine = _default_machine(platform, env) if machine is None else machine
     packaged = bool(getattr(sys, "frozen", False)) if packaged is None else packaged
     status = {"available": False, "current": CURRENT_VERSION,
               "install": install_method(platform, desktop, machine, packaged), "release_url": RELEASES_URL}

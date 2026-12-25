@@ -117,3 +117,12 @@
 :root[data-theme="dark"] .preview-actions { border-top-color: #2c3029; }
 :root[data-theme="dark"] .preview-actions .text-button { color: #aeb2aa; }
 :root[data-theme="dark"] .preview-actions .text-button:hover { color: #fff; }
+/* Cover boxes sit on the video and show what the export will look like: the same in both themes. */
+:root[data-theme="dark"] .cover-box[data-style="black"] { background: #000; }
+:root[data-theme="dark"] .cover-layer.is-editing .cover-box { outline-color: #fff; }
+:root[data-theme="dark"] .cover-layer.is-editing .cover-box.is-chosen,
+:root[data-theme="dark"] .cover-box:focus-visible { outline-color: var(--cm-accent); }
+:root[data-theme="dark"] .cover-handle { border-color: #171817; }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-theme="dark"] .cover-box[data-style="blur"] { background: rgb(128 128 128 / 0.85); }
+}

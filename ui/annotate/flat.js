@@ -11,7 +11,7 @@
 // the depth of a clicked spot) and the measure (the distance in metres between two spots).
 
 import { LENGTH, WIDTH } from "./pitch.js";
-import { UNIT_OUTLINES } from "./shapes.js";
+import { UNIT_OUTLINES, curvePoints } from "./shapes.js";
 
 // Lines, freehand strokes and zones are straight or curved on the grass as they are on the picture (a
 // perspective view keeps straight lines straight), so lying flat only means they keep their place on the
@@ -54,13 +54,17 @@ export const ringOnPitch = (centre, rx, calibration) => {
 };
 
 /** An arrow's head on the pitch: [tip, left, right] in frame fractions, its length in metres, or null. */
-export const arrowOnPitch = (from, to, calibration) => {
+export const arrowOnPitch = (from, to, calibration, towards = from) => {
   const a = calibration.toPitch(from);
   const b = calibration.toPitch(to);
-  if (!finite(a) || !finite(b)) return null;
+  const c = towards === from ? a : calibration.toPitch(towards);
+  if (!finite(a) || !finite(b) || !finite(c)) return null;
   const metres = Math.hypot(b[0] - a[0], b[1] - a[1]);
   if (!(metres > 0.2)) return null;
-  const [ux, uy] = [(b[0] - a[0]) / metres, (b[1] - a[1]) / metres];
+  // The head points along the arrow at its tip: from `towards`, a point just short of it on a bent arrow.
+  const run = Math.hypot(b[0] - c[0], b[1] - c[1]);
+  if (!(run > 0)) return null;
+  const [ux, uy] = [(b[0] - c[0]) / run, (b[1] - c[1]) / run];
   const length = Math.min(4, Math.max(1.2, metres * 0.12)); // metres of grass under the head
   const half = length * 0.45;
   const base = [b[0] - ux * length, b[1] - uy * length];
@@ -191,9 +195,19 @@ export const projectItems = (items, calibration) => (calibration ? items.map((it
   else if (item.kind === "shape") projected = shapeOnPitch(item, calibration);
   else if (item.kind === "text") { const text = textOnPitch(item, calibration); projected = text && { text, note: text.note }; }
   else if (item.kind !== "arrow") return item; // a line, stroke or zone is as drawn: it only keeps its place as the camera moves
-  else projected = arrowOnPitch(item.points[0], item.points[item.points.length - 1], calibration);
+  else projected = arrowOnPitch(item.points[0], item.points[item.points.length - 1], calibration, nearTip(item));
   return projected ? { ...item, projected } : item;
 }) : items);
+
+/** A point just short of a bent arrow's tip, on its curve (frame fractions; the curve is worked out at 16:9). */
+const nearTip = (item) => {
+  const bend = item.geometry?.bend;
+  if (!Array.isArray(bend) || item.points.length !== 2) return item.points[0];
+  const [a, b] = item.points.map(([x, y]) => [x * 16 / 9, y]);
+  const curve = curvePoints(a, b, bend);
+  const [x, y] = curve[Math.max(0, curve.length - 4)];
+  return [x * 9 / 16, y];
+};
 
 /** Metres on the pitch per fraction of the frame width, sideways at `point` (null off the pitch). */
 /**

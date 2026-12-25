@@ -60,20 +60,20 @@ Data: StatsBomb.
 ## Install
 
 > The files below are on the [Releases](../../releases) page. Everything on this
-> page is about version 1.0.
+> page is about version 1.1.
 
 Pick your computer below. A [user manual (PDF)](https://b03ghb4l1.github.io/VizorPlay/VizorPlay-User-Manual.pdf) covers every screen. The [Annotate guide (PDF)](https://b03ghb4l1.github.io/VizorPlay/VizorPlay-Annotate-Guide.pdf) explains every drawing and tracking tool in depth.
 
 | Your computer | Download this file | Needs |
 |---|---|---|
-| Windows 10 or 11 (64-bit) | `VizorPlay_1.0.6_x64-setup.exe` | - |
-| Mac with an Apple chip (M1, M2, M3, M4) | `VizorPlay_1.0.6_aarch64.dmg` | macOS 14 (Sonoma) or newer |
-| Mac with an Intel chip | `VizorPlay_1.0.6_x64.dmg` | macOS 12 (Monterey) or newer |
-| Ubuntu 22.04 or newer, Debian, Linux Mint (64-bit) | `VizorPlay_1.0.6_amd64.deb` | - |
+| Windows 10 or 11 (64-bit) | `VizorPlay_1.1.0_x64-setup.exe` | - |
+| Mac with an Apple chip (M1, M2, M3, M4) | `VizorPlay_1.1.0_aarch64.dmg` | macOS 14 (Sonoma) or newer |
+| Mac with an Intel chip | `VizorPlay_1.1.0_x64.dmg` | macOS 12 (Monterey) or newer |
+| Ubuntu 22.04 or newer, Debian, Linux Mint (64-bit) | `VizorPlay_1.1.0_amd64.deb` | - |
 
 ### Windows 10 and 11
 
-1. Download `VizorPlay_1.0.6_x64-setup.exe` from the [Releases](../../releases) page.
+1. Download `VizorPlay_1.1.0_x64-setup.exe` from the [Releases](../../releases) page.
 2. Close VizorPlay if it is open, then open the file you downloaded. It
    installs for your own account, so you don't need an administrator password.
 3. If Windows says "Windows protected your PC", click **More info**, then
@@ -157,12 +157,12 @@ installer you can verify.) When it finishes, follow the Homebrew steps above
 
 ### Linux (Ubuntu 22.04 or newer, Debian, Linux Mint)
 
-1. Download `VizorPlay_1.0.6_amd64.deb` from the [Releases](../../releases) page.
+1. Download `VizorPlay_1.1.0_amd64.deb` from the [Releases](../../releases) page.
 2. Close VizorPlay if it is open. Then double-click the file to install it, or
    open a terminal in your Downloads folder and type:
 
    ```sh
-   sudo apt install ./VizorPlay_1.0.6_amd64.deb
+   sudo apt install ./VizorPlay_1.1.0_amd64.deb
    ```
 
 3. Open **VizorPlay** from your apps menu.
@@ -203,6 +203,14 @@ When a new version comes out, a message appears at the bottom of the app.
 ---
 
 ## Version history
+
+### VizorPlay 1.1.0
+
+- New: VizorPlay's own video player on Windows and Mac in Intake, Code and Filter: MKV, TS and HEVC files play without converting, with exact frame steps
+- New: Filter is a clip editor: split, duplicate, reorder, name, slow down and freeze clips, build reels from several searches, add title cards and fades, save several timelines, and export GIFs
+- New: Annotate sessions hold videos, pictures or both; Frame to Annotate in every player; bent lines and arrows; any shape can be a magnifier
+- New: blur or black boxes over the picture, full screen in every player, a layout for large screens, and pass networks for one team at a time
+- Fixed: see the [release notes](docs/release-notes/v1.1.0.md)
 
 ### VizorPlay 1.0.6
 

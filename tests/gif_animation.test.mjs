@@ -43,6 +43,32 @@ test("GIF animations: Pulse, Still and Build are gone; shot maps lead with Shot 
   assert.doesNotMatch(page, /\["(pulse|still|build)",/);
 });
 
+test("a pass network is cut at the team's own substitutions, in match order", () => {
+  const net = vm.createContext({});
+  vm.runInContext(`${["NETWORK_PERIODS", "networkMoment", "networkWindow"].map(lift).join("\n")}\nthis.api = { networkMoment, networkWindow };`, net);
+  const { networkMoment, networkWindow } = net.api;
+  const at = (is_home, minute, period = "SecondHalf") => ({ is_home, minute, second: 0, period });
+  const subs = [at(true, 85), at(true, 60), at(false, 70)];
+  const covers = (isHome, phase, pass) => {
+    const { from, to } = networkWindow(subs, isHome, phase);
+    return networkMoment(pass) >= from && networkMoment(pass) < to;
+  };
+  const labels = (isHome) => ["before", "after", "last", "all"].map((phase) => networkWindow(subs, isHome, phase).label);
+  assert.deepEqual(labels(true), ["Until 60'", "From 60'", "From 85'", "Full match"]);
+  assert.deepEqual(labels(false), ["Until 70'", "From 70'", "From 70'", "Full match"]);
+  // The other team's changes do not matter.
+  assert.equal(covers(false, "before", at(false, 65)), true);
+  assert.equal(covers(true, "before", at(true, 65)), false);
+  assert.equal(covers(true, "after", at(true, 65)), true);
+  assert.equal(covers(true, "last", at(true, 65)), false);
+  // Added time of the first half comes before a change at 46'.
+  const half = networkWindow([at(true, 46)], true, "before");
+  assert.ok(networkMoment(at(true, 48, "FirstHalf")) < half.to);
+  // Without substitutions, "before" is the whole match and "after" is empty.
+  assert.equal(networkWindow([], true, "before").label, "Full match (no subs)");
+  assert.equal(networkWindow([], true, "after").from, Infinity);
+});
+
 test("match time is read from cmTime or from hover text such as 63'07\"", () => {
   assert.equal(api.secondsFromText("<b>Player</b><br>63'07\"<br>Goal"), 63 * 60 + 7);
   assert.equal(api.secondsFromText("Tackle 5'"), 300);

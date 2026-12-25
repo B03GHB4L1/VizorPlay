@@ -148,7 +148,7 @@ def choose_tier(info: dict, suffix: str) -> str:
 # What ui/codecs.js asks the player (canPlayType) and reports to the engine. Codecs FFmpeg names one way and the
 # report another are mapped here.
 SUPPORT_KEYS = ("h264", "hevc", "vp9", "av1", "vp8", "mpeg2", "mpeg4", "wmv",
-                "aac", "mp3", "ac3", "eac3", "opus", "flac", "hls")
+                "aac", "mp3", "ac3", "eac3", "opus", "flac", "hls", "native")
 _REPORTED_PICTURE = {"h264": "h264", "hevc": "hevc", "vp9": "vp9", "av1": "av1", "vp8": "vp8",
                      "mpeg2video": "mpeg2", "mpeg1video": "mpeg2", "mpeg4": "mpeg4", "msmpeg4v3": "wmv",
                      "wmv1": "wmv", "wmv2": "wmv", "wmv3": "wmv", "vc1": "wmv"}
@@ -195,7 +195,7 @@ def missing_codecs_message(info: dict, support: dict, platform: str = sys.platfo
     names = {"mpeg2": "MPEG-2", "mpeg4": "MPEG-4 Part 2", "wmv": "Windows Media", "hevc": "HEVC (H.265)", "h264": "H.264"}
     lacks_picture = bool(picture) and not support.get(picture)
     what = (f"{names.get(picture, picture.upper())} video" if lacks_picture
-            else f"{(audio.get('codec') or 'its').upper().replace('AC3', 'AC-3').replace('EAC3', 'E-AC-3')} sound")
+            else f"{(audio.get('codec') or 'its').upper().replace('EAC3', 'E-AC-3').replace('AC3', 'AC-3')} sound")
     windows = platform.startswith("win")
     if lacks_picture and picture == "h264":  # the base codec itself: nothing would play
         if windows:
@@ -212,10 +212,11 @@ def missing_codecs_message(info: dict, support: dict, platform: str = sys.platfo
     if windows:
         return (f"This computer cannot play {what}, and its player is too old to play the converted form. Update "
                 "Microsoft Edge WebView2 Runtime (it updates with Microsoft Edge), restart VizorPlay, then open the video again.")
-    return (f"This computer cannot play {what}, and its player cannot play the converted form (HLS). Install "
-            "GStreamer's \"bad\" plugins, then restart VizorPlay: Debian or Ubuntu: sudo apt install gstreamer1.0-plugins-bad "
-            "gstreamer1.0-libav. Fedora: sudo dnf install gstreamer1-plugins-bad-free gstreamer1-plugin-libav. "
-            "Arch: sudo pacman -S gst-plugins-bad gst-libav.")
+    # Linux: WebKitGTK 2.40 and later do not play HLS (only with WEBKIT_GST_ENABLE_HLS_SUPPORT=1), so nothing is
+    # converted there; GStreamer's own decoders play the file directly once installed.
+    return (f"This computer cannot play {what}. Install GStreamer's decoders, then restart VizorPlay: Debian or Ubuntu: "
+            "sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad. Fedora: sudo dnf install "
+            "gstreamer1-plugin-libav gstreamer1-plugins-bad-free. Arch: sudo pacman -S gst-libav gst-plugins-bad.")
 
 
 def probe(ffmpeg: str, path: Path) -> dict:
@@ -879,13 +880,33 @@ class Playback:
         self.readrate: list[str] | None = None
         self.support: dict | None = None  # what the player reported it decodes (ui/codecs.js)
         # Videos the player froze or stalled on although they looked playable: always converted, remembered across runs.
-        self.unsafe: dict[str, list] = self._load_unsafe()
+        # Only macOS WebKit needs this safety net; Windows (WebView2) and Linux (WebKitGTK/GStreamer) play files
+        # directly and a temporary seek hiccup must never blacklist a file for permanent conversion. Remove any stale
+        # list left behind by earlier versions.
+        self._reloads: dict[str, float] = {}
+        if self.platform != "darwin":
+            self.unsafe: dict[str, list] = {}
+            try:
+                (folder / "unsafe_videos.json").unlink(missing_ok=True)
+            except OSError:
+                pass
+        else:
+            self.unsafe = self._load_unsafe()
         shutil.rmtree(folder / "sessions", ignore_errors=True)  # left over from a crash
+
+    @property
+    def native(self) -> bool:
+        """The page plays with the app's own player (libmpv), which opens every video as it is."""
+        return bool(self.support and self.support.get("native"))
 
     @property
     def enabled(self) -> bool:
         """The Mac always converts what WebKit cannot open. Windows and Linux do once their player has said which
-        codecs it lacks, and only when it plays HLS (Chromium in WebView2 and WebKitGTK with GStreamer do)."""
+        codecs it lacks, and only when it plays HLS: Chromium in WebView2 does; WebKitGTK 2.40 and later do not
+        (WebKit turned its HLS off, ui/codecs.js asks), so Linux plays every file directly and says what to install
+        when it cannot. Nothing is converted for the app's own player."""
+        if self.native:
+            return False
         return self.platform == "darwin" or bool(self.support and self.support.get("hls"))
 
     def set_support(self, value: object) -> dict:
@@ -898,7 +919,7 @@ class Playback:
 
     def problem(self, path: Path) -> str:
         """Why this video cannot play on this computer, when the player lacks a codec and HLS too ("" otherwise)."""
-        if self.platform == "darwin" or not self.support or self.support.get("hls"):
+        if self.platform == "darwin" or not self.support or self.support.get("hls") or self.native:
             return ""
         try:
             info = probe(self.find_ffmpeg(), path)
@@ -923,7 +944,10 @@ class Playback:
     def mark_unsafe(self, path: Path) -> None:
         """The player showed this video wrongly (frozen picture, a seek that never finished): convert it from now on.
 
-        The container and codecs said it would play, so no rule on them can catch it; the player's own behaviour did."""
+        The container and codecs said it would play, so no rule on them can catch it; the player's own behaviour did.
+        Windows and Linux never blacklist files for conversion (they reload the original instead)."""
+        if self.platform != "darwin":
+            return
         key, signature = self._key(path)
         with self.lock:
             self.unsafe[key] = list(signature)
@@ -940,7 +964,9 @@ class Playback:
 
     def escalate(self, path: Path) -> bool:
         """The player stalled on this video: switch it to the safest form. False when it already is in that form
-        (converted picture in classic HLS pieces), so asking again changes nothing and cannot loop."""
+        (converted picture in classic HLS pieces), or on Windows/Linux where direct files are reloaded instead."""
+        if self.platform != "darwin":
+            return False
         try:
             _, tier = self.plan(path)
         except (OSError, subprocess.SubprocessError, ValueError):
@@ -950,7 +976,23 @@ class Playback:
         self.mark_unsafe(path)
         return True
 
+    def should_reload(self, path: Path, cooldown: float = 30.0) -> bool:
+        """Windows and Linux stall recovery: allow reloading the original file at the same spot, with a cooldown so a
+        truly unreadable file cannot loop."""
+        if self.platform == "darwin":
+            return False
+        key, _ = self._key(path)
+        now = time.monotonic()
+        with self.lock:
+            last = self._reloads.get(key)
+            if last is not None and now - last < cooldown:
+                return False
+            self._reloads[key] = now
+            return True
+
     def is_unsafe(self, path: Path) -> bool:
+        if self.platform != "darwin":
+            return False
         key, signature = self._key(path)
         with self.lock:
             return self.unsafe.get(key) == list(signature)

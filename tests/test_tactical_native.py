@@ -331,7 +331,7 @@ class TacticalNativeParityTests(unittest.TestCase):
             reel = Path(name) / "reel.mp4"
             reel.write_bytes(b"reel")
 
-            def fake_cut(moment, before=0, after=0):
+            def fake_cut(moment, before=0, after=0, span=None):
                 cut.append(moment)
                 return str(reel)
 
@@ -348,6 +348,20 @@ class TacticalNativeParityTests(unittest.TestCase):
             self.assertEqual(sorted(f"{m.get('match_id', 0)}-{m['event_id']}" for m in cut), sorted(chosen))
             clock = [(m.get("period"), m.get("event_seconds", m.get("minute", 0) * 60 + m.get("second", 0))) for m in cut]
             self.assertEqual(clock, sorted(clock), "the reel plays in match order")
+
+    def test_moment_rows_say_where_each_moment_sits(self):
+        """The page joins reel picks that share footage, so each row carries its match part and clock."""
+        with analysis_golden.fixture_inputs() as (csvs, data):
+            data.mkdir()
+            analysis_golden._make_projects(data, csvs[:1])
+            projects = MatchStore(data).list()
+            view, _ = tactical.render("video-lab", {"vl_playlist": "xT Passes And Carries"}, projects[0], projects)
+            rows = next(e for e in view["elements"] if e["kind"] == "MomentList")["rows"]
+            for row in rows:
+                self.assertIsInstance(row["at"], int)
+                self.assertRegex(row["part"], r"^\S+-\S+$")
+                minutes = int(row["time"].split("'")[0])
+                self.assertLessEqual(abs(row["at"] // 60 - minutes), 1, row)
 
     def test_reel_picks_only_take_short_text_lists(self):
         with analysis_golden.fixture_inputs() as (csvs, data):

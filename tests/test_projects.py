@@ -94,9 +94,10 @@ class ProjectStoreTests(unittest.TestCase):
         self.assertTrue((self.root / "matches.json.before-library").exists())  # the old file is kept
 
     def test_snapshots_survive_ports_restarts_and_delete_is_recoverable(self):
-        self.store.update_snapshot("Goals", {"filter_types": ["Goal"]})
+        self.store.update_snapshot("Goals", {"filter_types": ["Goal"], "player_filters": ["Player A"]})
         restarted = MatchStore(self.root)
         self.assertEqual(restarted.snapshots()["Goals"]["filter_types"], ["Goal"])
+        self.assertNotIn("player_filters", restarted.snapshots()["Goals"])
         restarted.update_snapshot("Goals", None)
         self.assertEqual(restarted.snapshots(), {})
         trash = list((self.root / "snapshot-trash").glob("*.json"))
@@ -368,6 +369,35 @@ class ProjectApiTests(unittest.TestCase):
             self.request("/api/events", {"csv_path": str(path)})
         self.assertEqual(error.exception.code, 400)
         error.exception.close()
+
+    def test_native_player_gets_a_file_path_only_with_the_app_secret(self):
+        path = self.root / "match.mkv"
+        path.write_bytes(b"0123456789")
+        self.server.media_files["a" * 32] = path
+
+        def ask(token, secret):
+            headers = {} if secret is None else {"X-VizorPlay-App": secret}
+            return urlopen(Request(self.url + f"/api/native/media/{token}", headers=headers), timeout=5)
+
+        with patch.dict("os.environ", {"VIZORPLAY_APP_SECRET": "s3cret"}):
+            with ask("a" * 32, "s3cret") as response:
+                self.assertEqual(json.loads(response.read()), {"path": str(path)})
+            for token, secret, code in (("a" * 32, None, 403), ("a" * 32, "wrong", 403), ("b" * 32, "s3cret", 404)):
+                with self.subTest(token=token[:1], secret=secret), self.assertRaises(HTTPError) as error:
+                    ask(token, secret)
+                self.assertEqual(error.exception.code, code)
+                error.exception.close()
+        with patch.dict("os.environ", {"VIZORPLAY_APP_SECRET": ""}), self.assertRaises(HTTPError) as error:
+            ask("a" * 32, "")  # an engine started without a secret answers no one
+        self.assertEqual(error.exception.code, 403)
+        error.exception.close()
+
+    def test_the_pages_player_report_can_be_read_back(self):
+        self.assertEqual(self.request("/api/playback/support"), {"support": {}})
+        self.request("/api/playback/support", {"h264": True, "native": True, "path": "C:/secret"})
+        support = self.request("/api/playback/support")["support"]
+        self.assertIs(support["native"], True)
+        self.assertNotIn("path", support)  # only the known yes/no answers are kept
 
     def test_media_suffix_and_unsatisfiable_range(self):
         path = self.root / "video.mp4"

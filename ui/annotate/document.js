@@ -1,7 +1,7 @@
 // The drawings for one clip, with undo and redo. Every change goes through
 // commit(), which keeps a snapshot; the server validates the same shape
 // (app/telestration/annotations.py).
-import { angleFor, DEFAULT_STYLE, textAngleFor } from "./shapes.js";
+import { angleFor, bendFor, DEFAULT_STYLE, textAngleFor } from "./shapes.js";
 
 export const COORD_MIN = -0.5;
 export const COORD_MAX = 1.5;
@@ -11,6 +11,8 @@ const copy = (value) => JSON.parse(JSON.stringify(value));
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 export const clampPoint = ([x, y]) => [clamp(x, COORD_MIN, COORD_MAX), clamp(y, COORD_MIN, COORD_MAX)];
 const round = (value) => Math.round(value * 1e5) / 1e5;
+const STRAIGHT = 0.03; // a bend this close to the line (in lengths of the line) is straight
+const BEND_MAX = 2; // how far off the line a bend may go, in lengths of the line (the engine's limit too)
 
 let counter = 0;
 export const newId = () => `d${Date.now().toString(36)}${(counter++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -49,10 +51,19 @@ export const dragHandle = (item, index, point, aspect = 16 / 9, flatAngle = null
   } else if (index === "r") {
     const rx = clamp(Math.abs(x - item.points[0][0]), 0.004, 0.5);
     next.geometry.rx = round(rx);
-    // Keep the ring's shape as it grows; a vignette's width and height are set apart.
-    if (item.kind !== "vignette") next.geometry.ry = round(clamp((rx * item.geometry.ry) / item.geometry.rx, 0.002, 0.5));
+    // Keep the ring's shape as it grows; a vignette's width and height are set apart, and a magnifier's when it is not the round lens.
+    if (item.kind !== "vignette" && !(item.kind === "magnifier" && item.geometry.shape)) next.geometry.ry = round(clamp((rx * item.geometry.ry) / item.geometry.rx, 0.002, 0.5));
   } else if (index === "ry") {
     next.geometry.ry = round(clamp(Math.abs(y - item.points[0][1]), 0.002, 0.5));
+  } else if (index === "bend") {
+    // Bend a line or arrow through the dragged point; back near the straight line, it snaps straight again.
+    const [a, b] = item.points.map(([px, py]) => [px * aspect, py]);
+    const [along, across] = bendFor(a, b, [x * aspect, y]);
+    const geometry = { ...(next.geometry || {}) };
+    if (Math.abs(across) < STRAIGHT) delete geometry.bend;
+    else geometry.bend = [round(clamp(along, 0.05, 0.95)), round(clamp(across, -BEND_MAX, BEND_MAX))];
+    if (Object.keys(geometry).length) next.geometry = geometry;
+    else delete next.geometry;
   } else if (index === "h") {
     next.geometry.h = round(clamp(item.points[0][1] - y, 0.02, 1));
   } else {
@@ -72,6 +83,9 @@ export const roundGeometry = (rxFraction, aspect) => {
   const rx = clamp(rxFraction, 0.004, 0.5);
   return { rx: round(rx), ry: round(clamp(rx * aspect, 0.002, 0.5)) };
 };
+
+/** A lens of another shape: its box reaches `dx` and `dy` (fractions of the frame) from its middle. */
+export const boxGeometry = (dx, dy) => ({ rx: round(clamp(Math.abs(dx), 0.02, 0.5)), ry: round(clamp(Math.abs(dy), 0.02, 0.5)) });
 
 /** A vignette's oval: taller than wide, as a standing player is. */
 export const tallGeometry = (rxFraction, aspect) => {
@@ -120,6 +134,14 @@ export const createDocument = (saved) => {
     commit(change) { return this.commitDocument((value) => ({ ...value, items: change(value.items) })); },
     add(item) { return this.commit((items) => [...items, item]); },
     replace(item) { return this.commit((items) => items.map((each) => (each.id === item.id ? item : each))); },
+    /** Put a drawing over (`front`) or under every other one; a magnifier enlarges the drawings under it. */
+    restack(id, front) {
+      return this.commit((items) => {
+        const moved = items.filter((item) => item.id === id);
+        const rest = items.filter((item) => item.id !== id);
+        return front ? [...rest, ...moved] : [...moved, ...rest];
+      });
+    },
     remove(id) { return this.commit((items) => items.filter((item) => item.id !== id)); },
     undo() {
       if (!past.length) return false;

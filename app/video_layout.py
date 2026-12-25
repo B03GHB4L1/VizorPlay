@@ -188,17 +188,17 @@ def repackage_target(path: Path) -> Path:
     if candidate != path and not candidate.exists():
         return candidate
     stem = path.stem
-    candidate = path.with_name(f"{stem} (Mac).mp4")
+    candidate = path.with_name(f"{stem} (copy).mp4")
     number = 2
     while candidate == path or candidate.exists():
-        candidate = path.with_name(f"{stem} (Mac {number}).mp4")
+        candidate = path.with_name(f"{stem} (copy {number}).mp4")
         number += 1
     return candidate
 
 
 def repackage(path: str | os.PathLike, ffmpeg: str, progress: Callable[[float], None] | None = None,
               cancel: threading.Event | None = None) -> dict:
-    """Losslessly wrap a remuxable video (MKV, TS, AVI, AC-3 MP4...) into a Mac-ready MP4 beside it.
+    """Losslessly wrap a remuxable video (MKV, TS, AVI, AC-3 MP4...) into an MP4 copy beside it, which every player opens directly.
 
     The picture stream is copied untouched (-c:v copy) and the original file is never modified or deleted."""
     import playback
@@ -212,7 +212,7 @@ def repackage(path: str | os.PathLike, ffmpeg: str, progress: Callable[[float], 
     free = _free_space(path.parent)
     if free is not None and free < path.stat().st_size + 256 * 1024 * 1024:
         needed = path.stat().st_size / 1073741824
-        raise ValueError(f"Not enough free space next to {path.name}: saving a Mac-ready MP4 needs about {needed:.1f} GB.")
+        raise ValueError(f"Not enough free space next to {path.name}: saving an MP4 copy needs about {needed:.1f} GB.")
 
     destination = repackage_target(path)
     target = part_path(destination)
@@ -254,14 +254,14 @@ def repackage(path: str | os.PathLike, ffmpeg: str, progress: Callable[[float], 
         process.wait()
         reader.join(timeout=5)
         if cancel is not None and cancel.is_set():
-            raise PrepareCancelled("Saving Mac-ready MP4 was stopped. Your original video is unchanged.")
+            raise PrepareCancelled("Saving the MP4 copy was stopped. Your original video is unchanged.")
         if process.returncode != 0:
             detail = "".join(errors).strip().splitlines()[-1:] or [f"exit code {process.returncode}"]
             raise ValueError(f"FFmpeg could not repackage {path.name}: {detail[0]}")
         after = summary(target)
         expected_tracks = 1 + (1 if audio else 0)
         if after["tracks"] < 1 or after["tracks"] != expected_tracks or abs((after["duration"] or 0) - duration) > 2.0:
-            raise ValueError(f"The Mac-ready MP4 copy of {path.name} did not match the original, so it was discarded.")
+            raise ValueError(f"The MP4 copy of {path.name} did not match the original, so it was discarded.")
         os.replace(target, destination)
         if progress is not None:
             progress(1.0)

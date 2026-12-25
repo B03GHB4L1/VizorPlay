@@ -21,6 +21,25 @@ the three.js graphics library (MIT License), the Geist Mono font (SIL Open Font
 License) and OpenCV's ViT player-tracking model (Apache License 2.0). Their
 licence notices are included with VizorPlay.
 
+On Windows and macOS, VizorPlay plays video with libmpv, a separate library
+that includes FFmpeg. These libraries are licensed under the GNU Lesser General
+Public License, version 2.1 or later (LGPL), and stay under it. Their notice,
+licence texts and an offer of their source code are installed with VizorPlay
+in its libmpv folder.
+
+As an exception to the PolyForm Strict License below, and to any other licence
+for VizorPlay, B4L1 permits each user, for their own use, to:
+
+- replace libmpv, or the libraries installed with it, with their own version,
+  modified or not, and use it with VizorPlay;
+- change VizorPlay only as far as needed for VizorPlay to use that version
+  (for example, signing the app again on macOS after replacing the library);
+- reverse engineer VizorPlay only to debug such a change.
+
+This exception gives no other rights. In particular, it does not allow changing
+VizorPlay for any other purpose, or sharing or selling VizorPlay or a changed
+copy.
+
 ---
 
 # PolyForm Strict License 1.0.0

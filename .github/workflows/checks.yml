@@ -32,6 +32,13 @@ jobs:
         with:
           node-version: 22
       - run: python -m compileall -q app packaging tests
+      - uses: ./.github/actions/ubuntu-mirror
+      - name: System FFmpeg (Linux), as the .deb depends on it for captions and title cards
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends ffmpeg
+          ffmpeg -hide_banner -filters | grep -w drawtext
       - run: python -m pytest tests -n auto --dist loadfile -v
         env:
           VIZORPLAY_REQUIRE_BROWSER_TEST: '1'  # the scraper fallback must be tested with the runner's browser
@@ -110,11 +117,18 @@ jobs:
 
   tauri:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
-    runs-on: ubuntu-22.04
+    # The video player (src-tauri/src/player.rs) has code for each system: check and test all three.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/ubuntu-mirror
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/ubuntu-mirror
       - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf

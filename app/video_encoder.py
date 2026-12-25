@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import re
@@ -25,10 +26,17 @@ from typing import Optional
 
 SOFTWARE = "libx264"
 NVENC = "h264_nvenc"
+QSV = "h264_qsv"
+AMF = "h264_amf"
+VIDEOTOOLBOX = "h264_videotoolbox"
+VAAPI = "h264_vaapi"
+VAAPI_DEVICE = "/dev/dri/renderD128"
 SETTINGS = ("auto", "software")
 CQ_OFFSET = 7  # NVENC CQ = x264 CRF + 7 (measured; see the plan)
 RETRY_AFTER = 300  # seconds before a failed probe is tried again (the card may have been busy)
 _cache: dict[str, dict] = {}
+_live_cache: dict[tuple[str, str], dict] = {}
+_ddagrab_cache: dict[str, dict] = {}
 _lock = threading.Lock()
 
 
@@ -143,6 +151,28 @@ def frame_rate_varies(ffmpeg: str, source: str | os.PathLike, timeout: float = 6
     return uneven > len(gaps) * 0.02
 
 
+_fps_mode_cache: dict[str, bool] = {}
+
+
+def constant_rate_args(ffmpeg: str, rate: str) -> list[str]:
+    """Output options for a constant frame rate. FFmpeg 5.1 renamed -vsync to -fps_mode; the system FFmpeg of
+    Ubuntu 22.04 (4.4), used on Linux for captions and title cards, knows only -vsync."""
+    key = os.path.abspath(ffmpeg)
+    with _lock:
+        known = _fps_mode_cache.get(key)
+    if known is None:
+        try:
+            text = subprocess.run([ffmpeg, "-hide_banner", "-h", "long"], capture_output=True, text=True, timeout=30,
+                                  errors="replace", creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0).stdout
+        except (OSError, subprocess.SubprocessError):
+            text = ""
+        # An FFmpeg whose help cannot be read is assumed current, as the bundled builds are.
+        known = "-fps_mode" in text or not text
+        with _lock:
+            _fps_mode_cache[key] = known
+    return ["-fps_mode" if known else "-vsync", "cfr", "-r", rate]
+
+
 def has_filter(ffmpeg: str, name: str) -> bool:
     key = os.path.abspath(ffmpeg)
     with _lock:
@@ -159,9 +189,11 @@ def has_filter(ffmpeg: str, name: str) -> bool:
     return name in found
 
 
-def picture_filters(ffmpeg: str, info: dict, target: Optional[dict] = None) -> list[str]:
+def picture_filters(ffmpeg: str, info: dict, target: Optional[dict] = None,
+                    cover: Optional[list] = None) -> list[str]:
     """Filters that turn this picture into one every player shows: progressive, SDR, 8-bit 4:2:0, and (for the parts
-    of one reel) the reel's size. Empty for an ordinary 8-bit SDR progressive picture that already fits."""
+    of one reel) the reel's size. Empty for an ordinary 8-bit SDR progressive picture that already fits.
+    `cover`: the match's cover boxes (cover_boxes), drawn on the source picture before it is scaled."""
     chain = []
     if info.get("interlaced"):
         chain.append("bwdif=mode=send_frame:deint=interlaced")
@@ -171,6 +203,11 @@ def picture_filters(ffmpeg: str, info: dict, target: Optional[dict] = None) -> l
                          "zscale=t=bt709:m=bt709:r=tv")
         else:  # this FFmpeg cannot tone-map: the picture plays, but looks flat
             chain.append("colorspace=all=bt709:iall=bt2020:fast=1")
+    if cover:
+        import cover_boxes
+        boxes = cover_boxes.cover_filter(cover_boxes.clean_boxes(cover, strict=False), int(info.get("height") or 1080))
+        if boxes:
+            chain.append(boxes)
     if target and target.get("width") and (info.get("width"), info.get("height")) != (target["width"], target["height"]):
         width, height = target["width"], target["height"]
         chain.append(f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
@@ -181,15 +218,16 @@ def picture_filters(ffmpeg: str, info: dict, target: Optional[dict] = None) -> l
 
 
 def cut_args(encoder: str, ffmpeg: str, crf: int, preset: str, source: str | os.PathLike,
-             target: Optional[dict] = None) -> tuple[list[str], list[str]]:
+             target: Optional[dict] = None, cover: Optional[list] = None) -> tuple[list[str], list[str]]:
     """(arguments before -i, picture and sound output arguments) for one cut of `source`.
 
     Every cut comes out 8-bit 4:2:0 H.264 at a constant frame rate, with 48 kHz stereo sound, so any player opens
     it and the parts of a reel (perhaps from different files) join without a change of format part-way. `target`
-    is the reel's picture (`describe` of its main video); without one a cut keeps its own size and rate."""
+    is the reel's picture (`describe` of its main video); without one a cut keeps its own size and rate.
+    `cover`: the cover boxes of the match the footage belongs to (cover_boxes)."""
     info = describe(ffmpeg, source)
     before, video = video_args(encoder, ffmpeg, crf, preset)
-    chain = picture_filters(ffmpeg, info, target)
+    chain = picture_filters(ffmpeg, info, target, cover)
     if (chain or info.get("rotation")) and "-hwaccel_output_format" in before:
         before = ["-hwaccel", "cuda"]  # frames come back to the processor for the filters (and rotation)
     rate = (target or {}).get("play_rate") or info.get("play_rate") or "0"
@@ -199,7 +237,7 @@ def cut_args(encoder: str, ffmpeg: str, crf: int, preset: str, source: str | os.
     elif encoder == SOFTWARE:
         output += ["-pix_fmt", "yuv420p"]
     if rate != "0":
-        output += ["-fps_mode", "cfr", "-r", rate]
+        output += constant_rate_args(ffmpeg, rate)
     return before, output + ["-ac", "2", "-ar", "48000"]
 
 
@@ -219,6 +257,26 @@ def find_ffmpeg() -> str:
     if found:
         return found
     raise ValueError("FFmpeg not found. Reinstall VizorPlay, or install FFmpeg.")
+
+
+def find_text_ffmpeg(preferred: str) -> Optional[str]:
+    """An FFmpeg that can draw captions and title cards (the drawtext filter), or None.
+
+    The bundled build is kept when it can. The Linux build imageio-ffmpeg ships has no drawtext, so there the
+    system FFmpeg (a dependency of the .deb) is used for jobs with text."""
+    if has_filter(preferred, "drawtext"):
+        return preferred
+    found = shutil.which("ffmpeg")
+    if found and os.path.abspath(found) != os.path.abspath(preferred) and has_filter(found, "drawtext"):
+        return found
+    return None
+
+
+def no_text_ffmpeg_message() -> str:
+    if sys.platform.startswith("linux"):
+        return ("This FFmpeg cannot draw text, so captions and title cards cannot be made. Turn them off, or install "
+                "your system's FFmpeg (on Ubuntu: sudo apt install ffmpeg).")
+    return "This FFmpeg cannot draw text, so captions and title cards cannot be made. Turn them off, or reinstall VizorPlay."
 
 
 def _quiet(command: list[str], timeout: float = 30) -> bool:
@@ -275,7 +333,100 @@ def video_args(encoder: str, ffmpeg: str, crf: int, preset: str) -> tuple[list[s
 
 
 def label(encoder: str) -> str:
-    return "graphics card (NVIDIA NVENC)" if encoder == NVENC else "software (x264)"
+    return {
+        NVENC: "graphics card (NVIDIA NVENC)",
+        QSV: "graphics card (Intel Quick Sync)",
+        AMF: "graphics card (AMD AMF)",
+        VIDEOTOOLBOX: "graphics card (Apple VideoToolbox)",
+        VAAPI: "graphics card (VA-API)",
+    }.get(encoder, "software (x264)")
+
+
+def live_label(encoder: str) -> str:
+    """Short phrase for the live recording bar: graphics card or processor."""
+    return "processor" if encoder == SOFTWARE else "graphics card"
+
+
+def live_candidates(platform: str | None = None) -> list[str]:
+    """Hardware H.264 encoders to try for live recording, in preference order for this OS."""
+    target = sys.platform if platform is None else platform
+    if target.startswith("win"):
+        return [NVENC, QSV, AMF]
+    if target == "darwin":
+        return [VIDEOTOOLBOX]
+    return [VAAPI, NVENC]
+
+
+def live_video_args(encoder: str, segment_seconds: int = 2, capture: bool = True) -> list[str]:
+    """Video encoder flags for live 2-second fMP4 HLS recording (docs/LIVE_HARDWARE_ENCODING.md)."""
+    keyframes = ["-force_key_frames", f"expr:gte(t,n_forced*{segment_seconds})"]
+    if encoder == NVENC:
+        return ["-c:v", NVENC, "-preset", "p4", "-tune", "ll", "-rc", "vbr", "-cq", "30", "-b:v", "0",
+                "-forced-idr", "1", *keyframes]
+    if encoder == QSV:
+        return ["-c:v", QSV, "-preset", "veryfast", "-global_quality", "26", "-forced-idr", "1", *keyframes]
+    if encoder == AMF:
+        return ["-c:v", AMF, "-quality", "speed", "-rc", "cqp", "-qp_i", "24", "-qp_p", "24", *keyframes]
+    if encoder == VIDEOTOOLBOX:
+        return ["-c:v", VIDEOTOOLBOX, "-realtime", "1", "-q:v", "65", *keyframes]
+    if encoder == VAAPI:
+        return ["-c:v", VAAPI, "-qp", "25", *keyframes]
+    if capture:
+        return ["-c:v", SOFTWARE, "-preset", "veryfast", "-tune", "zerolatency", "-crf", "23", *keyframes]
+    return ["-c:v", SOFTWARE, "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", *keyframes]
+
+
+def _probe_live_encoder(ffmpeg: str, encoder: str) -> bool:
+    base = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin"]
+    source = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=0.4"]
+    if encoder == VAAPI:
+        if not os.path.exists(VAAPI_DEVICE):
+            return False
+        cmd = base + ["-vaapi_device", VAAPI_DEVICE, *source, "-vf", "format=nv12,hwupload",
+                      *live_video_args(encoder), "-f", "null", "-"]
+    else:
+        cmd = base + [*source, "-pix_fmt", "nv12" if encoder in (NVENC, QSV, AMF) else "yuv420p",
+                      *live_video_args(encoder), "-f", "null", "-"]
+    return _quiet(cmd, timeout=20)
+
+
+def probe_live(ffmpeg: str, setting: str = "auto", platform: str | None = None) -> str:
+    """First working hardware H.264 encoder for live recording, or libx264 (cached per binary)."""
+    forced = (os.environ.get("VIZORPLAY_VIDEO_ENCODER") or "").strip().lower()
+    if forced == "software" or setting == "software":
+        return SOFTWARE
+    target = sys.platform if platform is None else platform
+    key = (os.path.abspath(ffmpeg), target)
+    with _lock:
+        cached = _live_cache.get(key)
+        if cached and (cached["encoder"] != SOFTWARE or time.monotonic() - cached["checked"] < RETRY_AFTER):
+            return cached["encoder"]
+    chosen = SOFTWARE
+    for candidate in live_candidates(target):
+        if _probe_live_encoder(ffmpeg, candidate):
+            chosen = candidate
+            break
+    with _lock:
+        _live_cache[key] = {"encoder": chosen, "checked": time.monotonic()}
+    return chosen
+
+
+def probe_ddagrab(ffmpeg: str, platform: str | None = None) -> bool:
+    """True on Windows when GPU desktop duplication (ddagrab) actually captures a frame."""
+    target = sys.platform if platform is None else platform
+    if not target.startswith("win") or not has_filter(ffmpeg, "ddagrab"):
+        return False
+    key = os.path.abspath(ffmpeg)
+    with _lock:
+        cached = _ddagrab_cache.get(key)
+        if cached and (cached["ok"] or time.monotonic() - cached["checked"] < RETRY_AFTER):
+            return cached["ok"]
+    ok = _quiet([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi",
+                 "-i", "ddagrab=framerate=30:draw_mouse=1", "-frames:v", "1",
+                 "-vf", "hwdownload,format=bgra", "-f", "null", "-"], timeout=10)
+    with _lock:
+        _ddagrab_cache[key] = {"ok": ok, "checked": time.monotonic()}
+    return ok
 
 
 def workers(encoder: str) -> int:

@@ -3,6 +3,8 @@
 // dialog over the page. Esc or the close button returns. The copy redraws to the
 // window's size, so press F11 first for the whole screen.
 
+import { keepPlaces } from "./analysis/pitch-places.js";
+
 /** Plotly toolbar icon: four corner brackets. */
 export const FULLSCREEN_ICON = {
   width: 1000,
@@ -49,7 +51,9 @@ export const openChartFullscreen = (chart, config = {}, Plotly = window.Plotly) 
   dialog.addEventListener("close", () => { Plotly.purge(plot); dialog.remove(); });
   dialog.showModal();
   // A fixed width and height in the layout would keep the chart small: let it fill the dialog.
-  const layout = { ...chart.layout, width: undefined, height: undefined, autosize: true };
+  const drawn = chart.layout || {};
+  const layout = { ...drawn, ...keepPlaces(drawn, plot.clientHeight || drawn.height, drawn.margin || {}),
+    width: undefined, height: undefined, autosize: true };
   const buttons = (config.modeBarButtonsToAdd || []).filter((button) => button?.name !== "fullscreen");
   Plotly.newPlot(plot, chart.data, layout, { ...config, modeBarButtonsToAdd: buttons, responsive: true });
   close.focus();

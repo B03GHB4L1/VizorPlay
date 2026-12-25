@@ -4,6 +4,8 @@
 import { projectRequest } from "../../projects.js";
 import { saveClipButton, plotlyConfig } from "../../save-clip.js";
 import { el, loadPlotly } from "../dom.js";
+import { keepPlaces } from "../pitch-places.js";
+import { reelClips, reelSeconds } from "../reel-spans.js";
 
 // Tabs whose single pitch map sits beside its controls and stats, not under them.
 const SIDE_BY_SIDE_TABS = new Set(["defensive-transitions", "attacking-transitions"]);
@@ -47,7 +49,7 @@ const pitchLayout = (target, figure) => {
   const natural = plotWidth * ratio + (used.t ?? 100) + (used.b ?? 80);
   // Capped so the whole pitch fits the window.
   adjusted.height = Math.round(Math.min(Math.max(natural, (narrow ? 240 : 360) + labelRoom), Math.max(420, window.innerHeight - 120) + labelRoom));
-  return adjusted;
+  return Object.assign(adjusted, keepPlaces(adjusted, adjusted.height, used, layout.height));
 };
 
 // Classic panels use inline-styled HTML built from match data; keep only
@@ -230,13 +232,23 @@ export async function renderTactical(panel, context) {
       setReelPicks(on ? [...picks, pick] : picks);
     };
 
+    // Picked moments whose clips overlap play once, as one clip.
+    const clipsFor = (picks) => {
+      const chosenRows = rows.filter((row) => picks.includes(row.pick));
+      const before = Number(controls.vl_before ?? reel.before ?? 8);
+      return reelClips(chosenRows, before, clipSeconds() - before);
+    };
+
     const reelBar = () => {
       const picks = reelPicks();
       const count = picks.length;
+      const clips = clipsFor(picks);
+      const joined = clips.length < count ? ` · ${clips.length} clip${clips.length === 1 ? "" : "s"}` : "";
+      const seconds = clips.length ? reelSeconds(clips) : count * clipSeconds();
       const summary = el("p", { class: "native-reel-summary", role: "status", "aria-live": "polite" },
         el("strong", { text: "Reel" }),
         count
-          ? el("span", { text: `${count} moment${count === 1 ? "" : "s"} · about ${formatLength(count * clipSeconds())} · plays in match order` })
+          ? el("span", { text: `${count} moment${count === 1 ? "" : "s"}${joined} · about ${formatLength(seconds)} · plays in match order` })
           : el("span", { class: "native-muted", text: "Tick moments to add them to the reel" }));
       const top = Math.min(5, rows.length);
       const actions = el("div", { class: "native-reel-actions" },
@@ -249,6 +261,12 @@ export async function renderTactical(panel, context) {
 
     const draw = () => {
       const picks = new Set(reelPicks());
+      // A picked moment that shares its clip with an earlier pick: which moment it joins.
+      const joins = new Map();
+      for (const clip of clipsFor([...picks])) {
+        const lead = rows.findIndex((row) => row.pick === clip.picks[0]);
+        clip.picks.slice(1).forEach((pick) => joins.set(pick, lead + 1));
+      }
       const first = momentPages[key] * MOMENTS_PER_PAGE;
       const head = el("div", { class: `native-moment-line native-moment-head${canPick ? " has-reel" : ""}`, "aria-hidden": "true" },
         ...(canPick ? [el("span", { class: "native-reel-head", text: "Reel" })] : []),
@@ -257,15 +275,20 @@ export async function renderTactical(panel, context) {
       const list = el("ol", { class: "native-moment-rows", start: String(first + 1) });
       rows.slice(first, first + MOMENTS_PER_PAGE).forEach((row, offset) => {
         const index = first + offset;
-        const described = `Moment ${index + 1}: ${row.time}, ${row.player}, ${row.moment}, score ${row.score.toFixed(2)}`;
+        const joinedTo = joins.get(row.pick);
+        const joinNote = joinedTo ? `Plays in one clip with moment ${joinedTo}` : "";
+        const described = `Moment ${index + 1}: ${row.time}, ${row.player}, ${row.moment}, score ${row.score.toFixed(2)}${joinNote ? `. ${joinNote}` : ""}`;
         const button = el("button", { type: "button", class: "native-moment-row", "aria-pressed": String(index === chosen),
           "aria-label": described, title: "Preview this moment",
           onclick: () => { if (select && index !== chosen) update({ [select.key]: select.values[index] }); } },
-          el("span", { class: "native-moment-rank", text: String(index + 1) }), el("span", { text: row.time }),
-          el("span", { class: "native-moment-player", text: row.player }), el("span", { class: "native-moment-what", text: row.moment }),
+          el("span", { class: "native-moment-rank", text: String(index + 1) }),
+el("span", { text: row.time }),
+          el("span", { class: "native-moment-player", text: row.player }),
+          el("span", { class: "native-moment-what" },
+            ...(joinedTo ? [el("span", { class: "native-reel-joined", title: joinNote, text: `With ${joinedTo}` })] : []), row.moment),
           el("span", { class: "native-moment-score", text: row.score.toFixed(2) }));
         const picked = picks.has(row.pick);
-        const line = el("li", { class: `native-moment-line${canPick ? " has-reel" : ""}${picked ? " is-in-reel" : ""}` });
+        const line = el("li", { class: `native-moment-line${canPick ? " has-reel" : ""}${picked ? " is-in-reel" : ""}${joinedTo ? " is-joined" : ""}` });
         if (canPick) {
           const box = el("input", { type: "checkbox", checked: picked, "aria-label": `Add moment ${index + 1} to the reel` });
           box.addEventListener("change", () => toggle(row.pick, box.checked));

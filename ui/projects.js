@@ -3,7 +3,7 @@ const unsaved = [];
 const operations = new Set();
 let failure;
 
-export const projectRequest = async (path, body) => {
+export const projectRequest = async (path, body, signal) => {
   // A video opened before the engine knows what the player decodes could be served in a form it cannot play.
   if (path.startsWith("/api/files/") || path.startsWith("/api/editor/clips/local")) await window.vizorCodecsReady;
   // Analysis charts are drawn for the app's light or dark theme (ui/theme.js).
@@ -13,6 +13,7 @@ export const projectRequest = async (path, body) => {
   const response = await fetch(path, body === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "Could not save the project.");
@@ -77,9 +78,9 @@ export const beginProjectOperation = () => {
   return () => { operations.delete(operation); finish(); };
 };
 
-export const newProject = async () => {
+export const newProject = async (signal) => {
   await flushProject();
-  const result = await projectRequest("/api/projects", {});
+  const result = await projectRequest("/api/projects", {}, signal);
   rememberProject(result.project);
   return result.project;
 };

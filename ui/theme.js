@@ -109,7 +109,7 @@
   };
   applyEffects();
   window.addEventListener("storage", (event) => { if (event.key === PERF_KEY) { perf = readPerf(); applyEffects(); } });
-  const openReport = () => import("./perf.js?v=4").then((module) => module.openReport()).catch(() => {});
+  const openReport = () => import("./perf.js?v=8").then((module) => module.openReport()).catch(() => {});
   document.addEventListener("keydown", (event) => {
     if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "p") {
       event.preventDefault();
@@ -117,9 +117,9 @@
     }
   });
   // What the video player decodes, told to the engine before any page opens a video (ui/codecs.js).
-  window.vizorCodecsReady = import("./codecs.js?v=2").then((module) => module.report()).catch(() => null);
+  window.vizorCodecsReady = import("./codecs.js?v=10").then((module) => module.report()).catch(() => null);
   window.addEventListener("load", () => {
-    setTimeout(() => import("./perf.js?v=4").then((module) => module.start()).catch(() => {}), 300);
+    setTimeout(() => import("./perf.js?v=8").then((module) => module.start()).catch(() => {}), 300);
   });
 
   // Full screen for the whole window, next to the theme switch on every page. In the
@@ -142,7 +142,10 @@
     }
     if (!invoke()) fullscreen = Boolean(document.fullscreenElement);
     showFullscreen();
+    return fullscreen;
   };
+  // For a player watched full screen (ui/fullscreen-player.js): it fills the window, and this fills the screen.
+  window.vizorFullscreen = { set: setFullscreen, get: () => fullscreen };
   document.addEventListener("fullscreenchange", () => { if (!invoke()) { fullscreen = Boolean(document.fullscreenElement); showFullscreen(); } });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "F11" || event.repeat || !invoke()) return; // a browser has its own F11

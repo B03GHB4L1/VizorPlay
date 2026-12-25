@@ -25,6 +25,19 @@ class LicenceTests(unittest.TestCase):
         for part in ("three.js", "Geist Mono", "ViT"):
             self.assertIn(part, summary)
 
+    def test_users_may_do_what_the_lgpl_requires_for_the_video_library(self):
+        # VizorPlay ships libmpv and FFmpeg (LGPL 2.1): its terms must let each user replace them with
+        # their own version and reverse engineer VizorPlay to debug that, and must say so for every
+        # VizorPlay licence, while the PolyForm text itself stays unchanged.
+        summary, polyform = (ROOT / "LICENSE").read_text(encoding="utf-8").split("# PolyForm Strict License 1.0.0")
+        flat = " ".join(summary.split())
+        self.assertIn("GNU Lesser General Public License, version 2.1 or later", flat)
+        self.assertIn("As an exception to the PolyForm Strict License below, and to any other licence for VizorPlay", flat)
+        self.assertIn("replace libmpv, or the libraries installed with it, with their own version", flat)
+        self.assertIn("reverse engineer VizorPlay only to debug such a change", flat)
+        self.assertIn("This exception gives no other rights", flat)
+        self.assertNotIn("libmpv", polyform)
+
     def test_the_earlier_mit_notice_is_kept(self):
         text = (ROOT / "LICENSE-MIT-EARLIER.md").read_text(encoding="utf-8")
         self.assertIn("Permission is hereby granted, free of charge", text)

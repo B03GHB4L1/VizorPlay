@@ -1,4 +1,5 @@
 """CI-only installed Tauri window test; Windows/Linux, never a browser substitute."""
+import re
 import argparse
 import faulthandler
 import json
@@ -16,6 +17,9 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLED_LICENCES = ("LICENSE.txt", "LICENSE-MIT-EARLIER.txt", "licences/three.js.txt",
                       "licences/Geist-Mono.txt", "licences/ViT-tracker.txt")
+# The video player (libmpv, LGPL) and what must ship with it, beside the Windows app.
+WINDOWS_PLAYER_FILES = ("libmpv/libmpv-2.dll", "libmpv/NOTICE.txt", "libmpv/LICENSE-LGPL-2.1.txt",
+                        "libmpv/libmpv-build.txt", "libmpv/licences/mpv", "libmpv/licences/ffmpeg")
 sys.path.insert(0, str(ROOT / "packaging"))
 from smoke_test import fixture_csv, request
 from process_owner import wait_for_process_exit
@@ -134,6 +138,325 @@ def ready_element(driver, wait, selector):
     return wait.until(clickable)
 
 
+def check_linux_player(base, evidence):
+    """Linux keeps WebKitGTK's player. WebKitGTK 2.40 and later play no HLS, so the engine converts nothing there
+    (no "Save MP4 copy" offer) and every file plays directly with GStreamer's decoders (app/playback.py)."""
+    support = request(base, "/api/playback/support")["support"]
+    stage(evidence, f"WebKitGTK reports {json.dumps(support, sort_keys=True)}")
+    assert support.get("native") is False, support
+    assert support.get("hls") is False, f"WebKitGTK reports HLS, so Linux would convert videos as they play: {support}"
+    # The package depends on gstreamer1.0-libav, whose decoders cover the usual match sound.
+    assert support.get("h264") and support.get("aac") and support.get("ac3"), support
+
+
+def check_app_player(driver, wait, base, element, evidence, project_id):
+    """Windows: the installed app plays the match video with its own player (libmpv), not the web view's."""
+    from selenium.common.exceptions import TimeoutException
+    stage(evidence, "play the match video with the app's own player (libmpv)")
+    driver.get(f"{base}/?project={project_id}")
+    wait.until(lambda current: current.execute_script(
+        "const v=document.querySelector('[data-match-video]'); return Boolean(v.player)"))
+    native = driver.execute_script("return document.querySelector('[data-match-video]').player.native")
+    support = request(base, "/api/playback/support")["support"]
+    assert native is True and support.get("native") is True, \
+        f"The installed app did not start its own video player: page {native}, engine told {support}"
+    state = lambda: driver.execute_script(
+        "const v=document.querySelector('[data-match-video]'); return {readyState: v.readyState, paused: v.paused,"
+        " currentTime: v.currentTime, width: v.videoWidth, height: v.videoHeight, src: Boolean(v.src || v.currentSrc),"
+        " error: v.error && v.error.message, failure: document.querySelector('[data-player-failure]')?.textContent}")
+    try:
+        # The footage is open in the player before Play is pressed.
+        wait.until(lambda current: current.execute_script(
+            "return document.querySelector('[data-match-video]').readyState >= 2"))
+        element(PLAY_BUTTON).click()
+        wait.until(lambda current: current.execute_script(
+            "const v=document.querySelector('[data-match-video]');"
+            " return v.videoWidth === 320 && v.videoHeight === 180 && v.currentTime > 0.5 && !v.paused"))
+    except TimeoutException as error:
+        raise AssertionError(f"The app's own player did not play the match video: {state()}") from error
+    element(PLAY_BUTTON).click()
+    wait.until(lambda current: current.execute_script("return document.querySelector('[data-match-video]').paused"))
+    before = driver.execute_script("return document.querySelector('[data-match-video]').currentTime")
+    element('[data-step="frame-forward"]').click()
+    wait.until(lambda current: abs(current.execute_script(
+        "return document.querySelector('[data-match-video]').currentTime") - (before + 1 / 24)) < 0.02)
+    stage(evidence, f"libmpv played and stepped one frame from {before:.3f} s")
+    check_player_drawing(driver, wait, evidence)
+    check_menu_over_video(driver, wait, base, evidence)
+    check_scrolling(driver, wait, base, evidence)
+    check_video_under_footer(driver, wait, base, evidence)
+    check_large_window(driver, wait, base, evidence)
+
+
+# Cover boxes and a text drawn by the app's player itself (src-tauri/src/overlay.rs), on this system's GPU.
+DRAW = """
+const done = arguments[arguments.length - 1];
+const player = document.querySelector('[data-match-video]').player;
+const boxes = [{x: 0.1, y: 0.2, w: 0.3, h: 0.25, style: 'blur'}, {x: 0.6, y: 0.1, w: 0.3, h: 0.2, style: 'black'}];
+// A paused player only redraws its last picture; a step renders a fresh frame through the new shader, and
+// mpv lists that frame's render passes ("vo-passes").
+(arguments[0] ? player.setCover(boxes).then(() => player.setText('caption', 'VizorPlay launch test'))
+                .then(() => player.step(true))
+              : player.setCover([]).then(() => player.setText('caption', null)))
+  .then(() => done('ok'), (error) => done(String(error)));
+"""
+DRAWN = """
+const done = arguments[arguments.length - 1];
+window.__TAURI__.core.invoke('player_drawn').then(done, (error) => done({error: String(error)}));
+"""
+# The copy of the picture that stands in for it while the page scrolls: how bright it is in the black cover box.
+COPY_COVERED = """
+const done = arguments[arguments.length - 1];
+const ratio = devicePixelRatio;
+const box = document.querySelector('[data-match-video]').getBoundingClientRect();
+window.__TAURI__.core.invoke('player_shown', {width: box.width * ratio, height: box.height * ratio}).then((reply) => {
+  const bytes = reply instanceof ArrayBuffer ? new Uint8Array(reply) : Uint8Array.from(reply);
+  const [w, h] = new Uint32Array(bytes.slice(0, 8).buffer);
+  const at = 8 + 4 * (Math.floor(h * 0.2) * w + Math.floor(w * 0.75));
+  done(Math.max(...bytes.slice(at, at + 3)));
+}).catch((error) => done(String(error)));
+"""
+GRAB = """
+const done = arguments[arguments.length - 1];
+document.querySelector('[data-match-video]').player.grabFrame()
+  .then((frame) => done([frame.width, frame.height]), (error) => done(String(error)));
+"""
+
+
+# A menu over the video, or scrolling: is the app's picture hidden for it, with a copy in the page in its place?
+OPEN_MENU = """
+const video = document.querySelector('[data-match-video]');
+const box = video.getBoundingClientRect();
+const menu = Object.assign(document.createElement('div'), {className: 'annotate-target'});
+menu.dataset.launchTest = '';
+menu.style.left = `${box.left + 10}px`;
+menu.style.top = `${box.top + 10}px`;
+menu.textContent = 'VizorPlay launch test';
+document.body.append(menu);
+"""
+STILL = """
+const still = document.querySelector('.player-still');
+if (!still) return null;
+const [a, b] = [still, document.querySelector('[data-match-video]')].map((e) => e.getBoundingClientRect());
+const pixels = still.getContext('2d').getImageData(0, 0, still.width, still.height).data;
+return {size: [still.width, still.height], shown: [a.width, a.height].map((v) => v * devicePixelRatio), painted: pixels.some((v, i) => i % 4 < 3 && v > 0),
+  placed: Math.abs(a.left - b.left) < 2 && Math.abs(a.top - b.top) < 2 && Math.abs(a.width - b.width) < 2};
+"""
+
+
+def video_windows(pid):
+    """The app's native video windows (src-tauri/src/player.rs, class VizorPlayVideo) as (visible, height):
+    the picture's own, and the one around it that the page's bars cut short."""
+    import ctypes
+    from ctypes import wintypes
+    user = ctypes.windll.user32
+    found = []
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def child(hwnd, _):
+        name = ctypes.create_unicode_buffer(64)
+        user.GetClassNameW(hwnd, name, 64)
+        if name.value == "VizorPlayVideo":
+            rect = wintypes.RECT()
+            user.GetWindowRect(hwnd, ctypes.byref(rect))
+            found.append((bool(user.IsWindowVisible(hwnd)), rect.bottom - rect.top))
+        return True
+
+    def top(hwnd, _):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid:
+            user.EnumChildWindows(hwnd, callback(child), 0)
+        return True
+
+    user.EnumWindows(callback(top), 0)
+    assert len(found) == 2, f"Expected the picture's window and the one around it: {found}"
+    return found
+
+
+def video_window_shown(pid):
+    return any(visible for visible, _ in video_windows(pid))
+
+
+def check_video_under_footer(driver, wait, base, evidence):
+    """The page's footer stays on top: the picture is cut off where it passes under it."""
+    stage(evidence, "scroll the video under the footer")
+    app_pid = request(base, "/api/health")["desktop_owner_pid"]
+    scroll = ("const v = document.querySelector('[data-match-video]').getBoundingClientRect();"
+              "const f = document.querySelector('.app-footer').getBoundingClientRect();"
+              "window.scrollBy({top: v.bottom - f.top - v.height * arguments[0], behavior: 'instant'});")
+
+    def shown_part(_=None):
+        windows = video_windows(app_pid)
+        heights = [height for _, height in windows]
+        return min(heights) / max(heights) if all(visible for visible, _ in windows) else 0
+
+    driver.execute_script(scroll, 0.5)  # half of it under the footer
+    try:
+        wait.until(lambda _: 0.45 < shown_part() < 0.55)
+    except Exception as error:
+        raise AssertionError(f"The video was not cut off at the footer: {video_windows(app_pid)}") from error
+    driver.execute_script(scroll, 0)
+    wait.until(lambda _: shown_part() > 0.98)
+    stage(evidence, "the video was cut off at the footer, and whole again above it")
+
+
+def check_menu_over_video(driver, wait, base, evidence):
+    """A menu that opens over the video must be readable: Windows draws the app's picture above the page."""
+    stage(evidence, "open a menu over the app's own player")
+    app_pid = request(base, "/api/health")["desktop_owner_pid"]
+    wait.until(lambda _: video_window_shown(app_pid))
+    driver.execute_script(OPEN_MENU)
+    try:
+        wait.until(lambda _: not video_window_shown(app_pid))
+        still = driver.execute_script(STILL)
+        assert still and still["painted"] and still["placed"], f"No still of the frame under the menu: {still}"
+        # As large as it is shown, so nothing changes when it takes the picture's place.
+        assert all(abs(a - b) <= 2 for a, b in zip(still["size"], still["shown"])), still
+    finally:
+        driver.execute_script("document.querySelector('[data-launch-test]').remove()")
+    wait.until(lambda _: video_window_shown(app_pid))
+    stage(evidence, "the video gave way to the menu, over a copy of its picture, and came back")
+
+
+def check_large_window(driver, wait, base, evidence):
+    """In a window the size of a 2K display the page is shown larger, and the video still fits its place."""
+    import ctypes
+    from ctypes import wintypes
+    stage(evidence, "make the window as large as a 2K display")
+    user = ctypes.windll.user32
+    app_pid = request(base, "/api/health")["desktop_owner_pid"]
+    tops = []
+
+    def top(hwnd, _):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == app_pid and user.IsWindowVisible(hwnd) and user.GetWindowTextLengthW(hwnd):
+            tops.append(hwnd)
+        return True
+
+    user.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(top), 0)
+    assert len(tops) == 1, f"Expected one app window: {tops}"
+    window = wintypes.HWND(tops[0])
+    page = "return [innerWidth, devicePixelRatio]"
+    width, ratio = driver.execute_script(page)
+    SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_NOSENDCHANGING = 0x2, 0x4, 0x10, 0x400
+    user.ShowWindow(window, 9)  # SW_RESTORE: a maximised window keeps its size
+    # Without asking the window first, which would hold it to the runner's small display.
+    user.SetWindowPos(window, None, 0, 0, int(2560 * ratio) + 16, int(1400 * ratio),
+                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING)
+    try:
+        wait.until(lambda current: abs(current.execute_script(page)[1] / ratio - 1.6) < 0.01)
+        assert abs(driver.execute_script(page)[0] - 1600) <= 12, driver.execute_script(page)
+        driver.execute_script("document.querySelector('[data-match-video]').scrollIntoView({block: 'center', behavior: 'instant'})")
+        size = "const b = document.querySelector('[data-match-video]').getBoundingClientRect(); return b.height * devicePixelRatio"
+
+        def fits(current):
+            windows = video_windows(app_pid)
+            return all(visible for visible, _ in windows) and abs(max(h for _, h in windows) - current.execute_script(size)) <= 2
+
+        try:
+            wait.until(fits)
+        except Exception as error:
+            raise AssertionError(f"The video is not the size of its place: {video_windows(app_pid)}, "
+                                 f"{driver.execute_script(size)}") from error
+    finally:
+        user.ShowWindow(window, 3)  # SW_MAXIMIZE, as it opened
+    wait.until(lambda current: abs(current.execute_script(page)[1] - ratio) < 0.01 and current.execute_script(page)[0] == width)
+    stage(evidence, "the page was shown 1.6 times as large, with the video in its place")
+
+
+def check_scrolling(driver, wait, base, evidence):
+    """The app's picture cannot move in step with the page, so a copy in the page shows while that scrolls."""
+    stage(evidence, "scroll the page with the app's own player on it")
+    app_pid = request(base, "/api/health")["desktop_owner_pid"]
+    wait.until(lambda _: video_window_shown(app_pid))
+    driver.execute_script("""
+const until = performance.now() + 4000;
+let way = 2;
+window.launchScrolling = true;
+const step = () => {
+  way = -way;
+  window.scrollBy({top: way, behavior: 'instant'});
+  if (performance.now() < until && window.launchScrolling) requestAnimationFrame(step);
+};
+step();
+""")
+    try:
+        wait.until(lambda _: not video_window_shown(app_pid))
+        still = driver.execute_script(STILL)
+        assert still and still["painted"] and still["placed"], f"No copy of the picture while scrolling: {still}"
+    finally:
+        driver.execute_script("window.launchScrolling = false")
+    wait.until(lambda _: video_window_shown(app_pid))
+    stage(evidence, "a copy of the picture moved with the page, and the picture came back after it")
+
+
+def check_player_drawing(driver, wait, evidence):
+    stage(evidence, "draw cover boxes and a caption with the app's own player")
+    driver.set_script_timeout(20)
+    assert driver.execute_async_script(DRAW, True) == "ok"
+    drawn = {}
+
+    def passes_ran(current):
+        nonlocal drawn
+        drawn = current.execute_async_script(DRAWN)
+        return any("VizorPlay cover boxes" in str(name) for name in drawn.get("passes", []))
+
+    try:
+        wait.until(passes_ran)
+    except Exception as error:
+        raise AssertionError(f"The player did not run the cover shader: {drawn}") from error
+    assert drawn["boxes"] == 2 and drawn["texts"] == ["caption"], drawn
+    # mpv names a shader pass "user shader: <DESC> (<plane>)", as in "user shader: VizorPlay cover boxes (rgb)".
+    names = {re.sub(r"^user shader: | \([^)]*\)$", "", str(name)) for name in drawn["passes"]}
+    assert {"VizorPlay cover boxes, small copy", "VizorPlay cover boxes, across",
+            "VizorPlay cover boxes, down", "VizorPlay cover boxes"} <= names, drawn["passes"]
+    # The copy shown while scrolling or under a menu is what is on screen, so the black box is black in it too.
+    # (mpv's software screenshot left the boxes out, and changed the colours in a small window.)
+    covered = driver.execute_async_script(COPY_COVERED)
+    assert isinstance(covered, int) and covered <= 8, f"The copy of the picture does not have the cover box: {covered}"
+    # A captured frame is the decoded picture (without the drawing), still at the video's size.
+    assert driver.execute_async_script(GRAB) == [320, 180]
+    assert driver.execute_async_script(DRAW, False) == "ok"
+    cleared = driver.execute_async_script(DRAWN)
+    assert cleared["boxes"] == 0 and cleared["texts"] == [], cleared
+    stage(evidence, f"the player drew the cover boxes ({len(names)} render passes) and a caption")
+
+
+# A page that never got going: which of its scripts import, whether the engine answers, and what it is showing.
+PAGE_REPORT = """
+const done = arguments[arguments.length - 1];
+const scripts = [...document.querySelectorAll('script[type="module"]')].map((s) => s.getAttribute("src"));
+const attempt = (url) => import(new URL(url, location.href).href).then(() => "ok", (e) => String(e && e.stack || e));
+const timed = (promise) => Promise.race([promise, new Promise((r) => setTimeout(() => r("no answer in 5 s"), 5000))]);
+Promise.all([
+  ...scripts.map((url) => timed(attempt(url)).then((result) => [url, result])),
+  timed(fetch("/api/health").then((r) => r.status, (e) => String(e))).then((r) => ["/api/health", r]),
+  timed(window.vizorCodecsReady || Promise.resolve("none")).then((r) => ["vizorCodecsReady", JSON.stringify(r)]),
+]).then((results) => done({
+  url: location.href, readyState: document.readyState, visibility: document.visibilityState,
+  userAgent: navigator.userAgent, tauri: Boolean(window.__TAURI__?.core?.invoke),
+  engineState: document.querySelector("[data-engine-state]")?.outerHTML.slice(0, 300),
+  video: (() => { const v = document.querySelector("video"); return v && { readyState: v.readyState, paused: v.paused,
+    currentTime: v.currentTime, width: v.videoWidth, height: v.videoHeight, native: Boolean(v.player?.native) }; })(),
+  projectStatus: document.querySelector("[data-project-status]")?.textContent,
+  apiRequests: performance.getEntriesByType("resource")
+    .filter((entry) => new URL(entry.name).pathname.startsWith("/api/"))
+    .map((entry) => ({path: new URL(entry.name).pathname, duration: Math.round(entry.duration)})),
+  results: Object.fromEntries(results),
+}), (error) => done({ error: String(error) }));
+"""
+
+
+def page_report(driver) -> dict:
+    try:
+        driver.set_script_timeout(20)
+        return driver.execute_async_script(PAGE_REPORT)
+    except Exception as error:  # the page did not answer at all
+        return {"error": f"{type(error).__name__}: {error}"}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", required=True, type=Path)
@@ -201,7 +524,7 @@ def main():
                 for launch in range(launches):
                     if args.package:
                         version = installed_version(app, args.package)
-                        expected_version = args.upgrade_from if launch == 0 and args.upgrade_from else "1.0.6"
+                        expected_version = args.upgrade_from if launch == 0 and args.upgrade_from else "1.1.0"
                         assert version == expected_version, (version, expected_version)
                         versions.append(version)
                     stage(evidence, f"launch {launch + 1}: create native session")
@@ -223,7 +546,7 @@ def main():
                         assert driver.execute_script("const img = document.querySelector('.cm-logo img'); return !!img && img.complete && img.naturalWidth > 0 && img.src.endsWith('/assets/brand/vizorplay-wordmark.svg')")
                     footer = driver.find_element(By.CSS_SELECTOR, 'footer').text
                     # The predecessor's footer predates the full version number.
-                    assert ("Version " in footer) if launch == 0 and args.upgrade_from else ("Version 1.0.6" in footer), footer
+                    assert ("Version " in footer) if launch == 0 and args.upgrade_from else ("Version 1.1.0" in footer), footer
                     if launch == 0:
                         stage(evidence, "create and seed isolated project")
                         previous_url = driver.current_url
@@ -241,6 +564,11 @@ def main():
                         wait.until(lambda current: current.execute_script(
                             "const v=document.querySelector('[data-match-video]'); return v.videoWidth > 0 && v.currentTime > 0"))
                         element(PLAY_BUTTON).click()
+                        if sys.platform.startswith("linux") and not (launch == 0 and args.upgrade_from):
+                            check_linux_player(base, evidence)  # the released predecessor has no support report
+                        if sys.platform == "win32" and not args.upgrade_from:
+                            check_app_player(driver, wait, base, element, evidence, project_id)
+                            driver.get(f"{base}/?project={project_id}")
                         stage(evidence, "open filters and build clip plan")
                         element('[data-continue]').click()
                         element('#actions summary').click()
@@ -283,6 +611,8 @@ def main():
                         subprocess.run([ffmpeg, "-v", "error", "-i", str(output), "-f", "null", "-"],
                                        check=True, capture_output=True, timeout=60)
                     else:
+                        if sys.platform == "win32":
+                            check_app_player(driver, wait, base, element, evidence, project_id)
                         stage(evidence, "verify project survived native shutdown and relaunch")
                         saved = request(base, f"/api/projects/{project_id}")["project"]
                         assert saved["preview_windows"] and saved["filter_settings"]["filter_types"] == ["Goal"]
@@ -337,6 +667,8 @@ def main():
                                                      capture_output=True, text=True, timeout=30).stdout.splitlines()
                             resources = installed_licence_folder(listing)
                         missing = [name for name in INSTALLED_LICENCES if not (resources / name).is_file()]
+                        if sys.platform == "win32":
+                            missing += [name for name in WINDOWS_PLAYER_FILES if not (resources / name).exists()]
                         shown = [line for line in listing if "_internal" not in line]
                         assert not missing, f"Installed app is missing licence files: {missing} in {resources}; package has {shown}"
                         assert "PolyForm Strict License 1.0.0" in (resources / "LICENSE.txt").read_text(encoding="utf-8")
@@ -361,6 +693,8 @@ def main():
                     try:
                         stage(evidence, "capture failure HTML before screenshot")
                         (evidence / "failure.html").write_text(driver.page_source, encoding="utf-8")
+                        stage(evidence, "ask the page what it loaded")
+                        (evidence / "failure-page.json").write_text(json.dumps(page_report(driver), indent=2), encoding="utf-8")
                         driver.save_screenshot(str(evidence / "failure.png"))
                     except Exception:
                         (evidence / "diagnostics-failure.txt").write_text(traceback.format_exc(), encoding="utf-8")

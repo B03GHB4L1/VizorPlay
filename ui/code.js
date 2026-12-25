@@ -11,13 +11,22 @@ import { LINK_LIMITS, linkSummary, linkTargets, pruneLinks, setStart, toggleLink
 import { History, linkedChanges, nudged, parseSquad, squadText, startingTags, toggleInterval, toggledTags } from "./code/edits.js";
 import { showSaved, showSaveError } from "./save-clip.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
+import { frameButton } from "./picture-to-annotate.js";
+import { fullscreenButton } from "./fullscreen-player.js";
 import { LivePlayer, RECORDING_STATES, liveSummary, markerText, nextKickoff } from "./code/live.js";
+import { createPlayer } from "./player.js?v=8";
 
 const $ = (selector) => document.querySelector(selector);
 const params = new URLSearchParams(location.search);
 const projectId = params.get("project") || sessionStorage.getItem("clipmaker.active-match") || "";
 
 const video = $("[data-video]");
+// The app's own player on Windows and macOS (ui/player.js); the web view's player elsewhere.
+await createPlayer(video);
+// Frame to Annotate: the frame on show, as a picture to draw on in Annotate (ui/picture-to-annotate.js).
+$(".code-transport").append(frameButton(video, { name: () => "Code", className: "", projectId }));
+// Full screen: the video and its transport over the whole screen. No letter shortcut: letters are coding hotkeys here.
+$(".code-transport").append(fullscreenButton($(".code-centre"), { fill: ".code-stage", keep: [".code-transport", ".code-live-bar"], video }));
 const status = $("[data-code-status]");
 const errorBox = $("[data-code-error]");
 const grid = $("[data-code-grid]");
@@ -575,21 +584,23 @@ const loadSource = async (key) => {
   await new Promise((resolve) => video.addEventListener("loadedmetadata", resolve, { once: true }));
 };
 
-// A file the player was given directly but froze or stalled on: the engine converts it (HLS) from now on.
+// A file that froze or stalled in the player: on Windows the engine reloads the original at the same spot;
+// on Mac/Linux it converts it (HLS) from now on.
 const progress = showProgress(video, video.parentElement, () => !liveMode);
-watchStalls(video, async (url) => {
+// The app's own player does not freeze on formats the web view's player cannot handle.
+if (!video.player.native) watchStalls(video, async (url) => {
   if (liveMode) return;
   const at = video.currentTime;
   const wasPlaying = !video.paused;
-  progress.say("Converting this video", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
+  progress.say("Refreshing playback", "The video stalled in the player, so VizorPlay is recovering it.");
   try {
-    const { file, changed } = await projectRequest("/api/files/convert", { url });
-    if (!changed) { // already in the safest form: nothing more to try, so keep waiting for it
+    const { file, changed, action } = await projectRequest("/api/files/convert", { url });
+    if (!changed) { // already in the safest form or recently reloaded: keep waiting
       progress.clear();
-      status.textContent = "Still preparing video…";
+      status.textContent = file.playback === "hls" ? "Still preparing video…" : "Video is slow to respond…";
       return;
     }
-    if (file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
+    if (action !== "reload" && file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
     video.src = file.url;
     await new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -597,13 +608,13 @@ watchStalls(video, async (url) => {
         video.removeEventListener("error", onError);
       };
       const onLoad = () => { cleanup(); resolve(); };
-      const onError = () => { cleanup(); reject(new Error("Could not load the converted video.")); };
+      const onError = () => { cleanup(); reject(new Error(action === "reload" ? "Could not reload the video." : "Could not load the converted video.")); };
       video.addEventListener("loadedmetadata", onLoad, { once: true });
       video.addEventListener("error", onError, { once: true });
     });
     if (Number.isFinite(at) && at > 0) video.currentTime = Math.min(video.duration || at, at);
     if (wasPlaying) video.play().catch(() => {});
-    status.textContent = "Converted for smooth playback";
+    status.textContent = action === "reload" ? "Reloaded video at the same spot" : "Converted for smooth playback";
     progress.clear();
   } catch (error) {
     progress.clear();
@@ -1114,6 +1125,8 @@ let liveMode = false;
 
 const setLiveMode = (on) => {
   liveMode = on;
+  // A recording plays from MediaSource while it records, which only the web view's player can do.
+  video.player.useWeb?.(on);
   liveBar.hidden = !on;
   $("[data-code-workspace]").classList.toggle("is-live", on);
   if (on) showKickoff();

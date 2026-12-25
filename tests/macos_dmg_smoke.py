@@ -127,9 +127,10 @@ def main() -> int:
             stage(evidence, f"Gatekeeper on a downloaded copy: {result['gatekeeper_downloaded_copy']}")
 
             launch = subprocess.run([sys.executable, str(ROOT / "tests" / "macos_app_smoke.py"), "--app", str(app),
-                                     "--evidence", str(evidence / "app"), "--timeout-seconds", "180"], timeout=600)
+                                     "--evidence", str(evidence / "app"), "--timeout-seconds", "180",
+                                     "--expect-native-player"], timeout=600)
             assert launch.returncode == 0, "The installed app did not open, serve, and stop its engine"
-            stage(evidence, "app opened, its bundled engine answered, and closing the app stopped it")
+            stage(evidence, "app opened with its own video player, its bundled engine answered, and closing the app stopped it")
         result["status"] = "passed"
         return 0
     except BaseException as error:

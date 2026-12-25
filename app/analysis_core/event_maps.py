@@ -8,7 +8,8 @@ from __future__ import annotations
 import pandas as pd
 
 from .common import (
-    PITCH_ZONE_OPTIONS, filter_by_pitch_zone, map_context, reclassify_shot, safe_bool, safe_float, scope_line,
+    PITCH_ZONE_OPTIONS, filter_by_pitch_zone, map_context, match_export_context, reclassify_shot, safe_bool, safe_float,
+    scope_line,
 )
 from .shot_map import shot_to_dict
 from .views import (
@@ -103,10 +104,14 @@ def build_pass_view(frames, controls, light_mode=True):
     filters = [segmented("view", "View", views, selected_view)]
 
     if selected_view == PASS_NETWORK:
-        subs_on = set()
+        subs_on, substitutions = set(), []  # each team's network is cut at its own substitutions
         df_all = frames.df_all
         if df_all is not None and "type" in df_all.columns:
-            subs_on = set(df_all[df_all["type"].isin({"SubstitutionOn", "PlayerOn"})]["playerName"].dropna().unique())
+            came_on = df_all[df_all["type"].isin({"SubstitutionOn", "PlayerOn"})]
+            subs_on = set(came_on["playerName"].dropna().unique())
+            substitutions = [{"is_home": bool(row.get("team", "") == home), "minute": int(safe_float(row.get("minute")) or 0),
+                              "second": int(safe_float(row.get("second")) or 0), "period": str(row.get("period", ""))}
+                             for _, row in came_on.iterrows() if row.get("team", "") in (home, away)]
         network = []
         for idx, row in passes_df.iterrows():
             if pd.isna(safe_float(row.get("x"))) or pd.isna(safe_float(row.get("endX"))):
@@ -124,6 +129,7 @@ def build_pass_view(frames, controls, light_mode=True):
         home_passes = passes_df[passes_df["team"] == home] if home else passes_df.iloc[0:0]
         away_passes = passes_df[passes_df["team"] == away] if away else passes_df.iloc[0:0]
         args = _component("pass_map", 800, frames, light_mode, passes=network, selected_idx=None, mode="network",
+                          substitutions=substitutions, match_label=match_export_context(df_all),
                           **map_context(frames.df_all, "Pass Network", team=scope_line(home, away),
                                         subset="All team passes", count=len(network), unit="pass",
                                         note="Subset: all passes in the selected match source. Node size shows pass volume; line width shows connection frequency."))

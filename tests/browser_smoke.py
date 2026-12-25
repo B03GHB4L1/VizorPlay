@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packaging"))
+sys.path.insert(0, str(ROOT))
 from smoke_test import backend, fixture_csv, request
 from playwright.sync_api import sync_playwright, expect
 
@@ -241,8 +242,25 @@ def exercise_clip_editor(page, evidence):
     # wait for the same completion state a user sees after saving.
     expect(page.locator('[data-summary-note]')).to_have_text("1 clip ready to review.", timeout=30000)
     expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
-    page.reload()
+    stage("a read whose connection drops once is retried, so Filter still finds its engine")
+    dropped = []
+
+    def drop_first(route):
+        if not dropped and route.request.method == "GET":
+            dropped.append(route.request.url)
+            route.abort("connectionfailed")
+        else:
+            route.continue_()
+
+    page.route("**/api/snapshots", drop_first)
+    # Without the retry the page stops at the dropped read and never asks for the matches.
+    with page.expect_response(lambda response: response.url.endswith("/api/matches"), timeout=30000):
+        page.reload()
+    assert dropped, "the dropped connection was not exercised"
+    expect(page.locator("[data-engine-state]")).to_have_text("Engine ready", timeout=30000)
     page.locator('[data-preview-count]').filter(has_text="1").wait_for()
+    # Only once the page has loaded: a request sent while Chromium stops intercepting can be lost.
+    page.unroute("**/api/snapshots", drop_first)
     assert page.locator('input[name="action"][value="Goal"]').is_checked()
     expect(page.locator('[data-summary-note]')).to_have_text("1 clip ready to review.")
     expect(page.locator('[data-editor-empty]')).to_be_hidden()
@@ -364,6 +382,265 @@ def exercise_clip_editor(page, evidence):
     page.locator('.export-bar label').filter(has_text=re.compile(r"^One reel$")).click()
     page.get_by_role("button", name="Select none").click()
     expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    exercise_split_and_fullscreen(page, evidence)
+
+
+def exercise_split_and_fullscreen(page, evidence):
+    """Split a clip at the playhead, click a lengthened clip, and watch full screen."""
+    stage("split the clip at the playhead (S), then undo the split")
+    page.reload()
+    page.locator('[data-preview-count]').filter(has_text="1").wait_for()
+    page.wait_for_function("document.querySelector('[data-editor-video]').readyState >= 1", timeout=30000)
+    page.evaluate("""() => new Promise((done) => { const v = document.querySelector('[data-editor-video]');
+        v.addEventListener('seeked', done, { once: true }); v.currentTime = 2.2; })""")
+    page.get_by_role("button", name="Play clip").focus()
+    page.keyboard.press("s")
+    expect(page.locator('.clip-block')).to_have_count(2)
+    expect(page.locator('.clip-block').nth(1)).to_have_class(re.compile("is-focused"))
+    expect(page.get_by_role("textbox", name="Clip start (video time)")).to_have_value("0:02.2")
+    expect(page.locator('.clip-block .clip-label')).to_have_text(["One - Goal @ 0:02 (P1)"] * 2)
+
+    stage("a lengthened clip plays itself when clicked, not clip 1")
+    # The bug (2026-12-14): a trim swapped in a new clip object, and a click then looked for the old one and fell back to clip 1.
+    page.get_by_role("button", name="End 1 second later").click()
+    expect(page.locator('[data-clip-duration]')).to_have_text("2.3s")
+    page.locator('.clip-block .clip-body').nth(0).click()
+    expect(page.get_by_role("textbox", name="Clip start (video time)")).to_have_value("0:01.0")
+    page.locator('.clip-block .clip-body').nth(1).click()
+    expect(page.locator('.clip-block').nth(1)).to_have_class(re.compile("is-focused"))
+    expect(page.get_by_role("textbox", name="Clip start (video time)")).to_have_value("0:02.2")
+    page.wait_for_function("Math.abs(document.querySelector('[data-editor-video]').currentTime - 2.2) < 0.15")
+    page.get_by_role("button", name="Undo split").click()
+    expect(page.locator('.clip-block')).to_have_count(1)
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).to_have_value("0:03.5")
+
+    stage("duplicate a clip (D), add found clips to an edited timeline, start a new one, and undo each")
+    page.get_by_role("button", name="Play clip").focus()
+    page.keyboard.press("d")
+    expect(page.locator('.clip-block')).to_have_count(2)
+    expect(page.locator('.clip-block').nth(1)).to_have_class(re.compile("is-focused"))
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).to_have_value("0:03.5")  # the copy keeps the trim
+    page.get_by_role("button", name="Undo duplicate").click()
+    expect(page.locator('.clip-block')).to_have_count(1)
+    add = page.get_by_role("button", name="Add to timeline")
+    expect(add).to_be_visible()
+    # Changing the filters keeps the timeline, trims and all (the bug of 2026-12-22 emptied it, so there was
+    # nothing left to add to), and so does a search that finds nothing.
+    goal, half = page.locator('input[name="action"][value="Goal"]'), page.locator('input[name="half"]')
+    press = "control => control.click()"  # the filters are in collapsed sections here
+    goal.evaluate(press)
+    page.locator('[data-clear-players]').evaluate(press)
+    half.nth(2).evaluate(press)
+    expect(page.locator('[data-summary-half]')).to_have_text("2nd half only")
+    expect(page.locator('[data-summary-note]')).to_have_text(re.compile("^1 clip on the timeline"))
+    goal.evaluate(press)
+    find = page.get_by_role("button", name="Find clips", exact=True)
+    find.click()
+    expect(find).to_be_enabled(timeout=30000)
+    expect(page.locator('.clip-block')).to_have_count(1)
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).to_have_value("0:03.5")
+    half.nth(0).evaluate(press)
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    expect(page.locator('.clip-block')).to_have_count(1)
+    add.click()
+    # The same filters find the same goal: it is added again, after the trimmed one, which keeps its trim.
+    expect(page.locator('.clip-block')).to_have_count(2)
+    expect(page.locator('[data-summary-note]')).to_have_text("Added 1 clip (1 already on the timeline). 2 clips on the timeline.")
+    expect(page.locator('.clip-block').nth(1)).to_have_class(re.compile("is-focused"))
+    page.locator('.clip-block .clip-body').nth(0).click()
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).to_have_value("0:03.5")
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    page.reload()  # an added clip is saved with the timeline
+    expect(page.locator('.clip-block')).to_have_count(2)
+    page.get_by_role("button", name="Add to timeline").click()
+    expect(page.locator('.clip-block')).to_have_count(3)
+    page.get_by_role("button", name="Undo add").click()
+    expect(page.locator('.clip-block')).to_have_count(2)
+    page.get_by_role("button", name="Find clips").click()  # a new timeline in place of the edited one
+    expect(page.get_by_role("button", name="Undo new timeline")).to_be_visible()
+    expect(page.locator('.clip-block')).to_have_count(1)
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).not_to_have_value("0:03.5")
+    page.get_by_role("button", name="Undo new timeline").click()
+    expect(page.locator('.clip-block')).to_have_count(2)
+    page.locator('.clip-block .clip-body').nth(1).click()
+    page.get_by_role("button", name="Remove clip").click()
+    expect(page.locator('.clip-block')).to_have_count(1)
+    expect(page.get_by_role("textbox", name="Clip end (video time)")).to_have_value("0:03.5")
+
+    stage("watch the clip full screen, then leave with Esc")
+    page.get_by_role("button", name="Watch full screen").click()
+    viewer = page.locator(".viewer")
+    expect(viewer).to_have_class(re.compile("is-player-fullscreen"))
+    box, size = viewer.bounding_box(), page.viewport_size
+    assert box["x"] <= 1 and box["y"] <= 1 and box["width"] >= size["width"] - 2 and box["height"] >= size["height"] - 2, box
+    expect(viewer.locator(".transport")).to_be_visible()
+    expect(viewer.get_by_role("button", name="Leave full screen")).to_be_visible()
+    page.screenshot(path=str(evidence / "filter-fullscreen.png"))
+    page.keyboard.press("Escape")
+    expect(viewer).not_to_have_class(re.compile("is-player-fullscreen"))
+    page.keyboard.press("f")  # the shortcut toggles it too
+    expect(viewer).to_have_class(re.compile("is-player-fullscreen"))
+    page.keyboard.press("f")
+    expect(viewer).not_to_have_class(re.compile("is-player-fullscreen"))
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    exercise_timeline_tools(page, evidence)
+
+
+def exercise_timeline_tools(page, evidence):
+    """Name, slow down, move, save, reopen and export clips with a title card; leave one plain clip as found."""
+    stage("name a clip, show the name on the video and slow it down")
+    blocks = page.locator('.clip-block')
+    page.get_by_role("button", name="Play clip").focus()
+    page.keyboard.press("d")
+    expect(blocks).to_have_count(2)
+    page.get_by_role("button", name="Name & effects").click()
+    page.locator('[data-clip-title]').fill("Winning goal")
+    page.get_by_role("checkbox", name="Show the name on the video in the export").check()
+    page.locator('.clip-options label').filter(has_text="0.5×").click()
+    expect(page.locator('[data-viewer-caption]')).to_have_text("Winning goal")
+    expect(blocks.nth(1).locator('.clip-label')).to_have_text("Winning goal")
+    expect(blocks.nth(1).locator('.clip-length')).to_contain_text("0.5×")
+    assert page.locator('[data-editor-video]').evaluate("v => v.playbackRate") == 0.5
+    page.locator('[data-clip-options-close]').click()
+
+    stage("move a clip with Alt+Left and undo the move")
+    blocks.nth(1).locator('.clip-body').focus()
+    page.keyboard.press("Alt+ArrowLeft")
+    expect(blocks.nth(0).locator('.clip-label')).to_have_text("Winning goal")
+    page.get_by_role("button", name="Undo move").click()
+    expect(blocks.nth(1).locator('.clip-label')).to_have_text("Winning goal")
+
+    stage("save the timeline by name, change it, and open the saved one again after a reload")
+    page.locator('.timeline-tools [data-timelines-open]').click()
+    page.locator('[data-timeline-name]').fill("Two clips")
+    page.locator('[data-timeline-save]').click()
+    expect(page.locator('[data-timelines-status]')).to_have_text("Saved Two clips: 2 clips.")
+    page.locator('[data-timelines-dialog] [data-dialog-cancel]').click()
+    blocks.nth(1).locator('.clip-body').click()
+    page.get_by_role("button", name="Remove clip").click()
+    expect(blocks).to_have_count(1)
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+    page.reload()
+    expect(blocks).to_have_count(1)
+    page.locator('.timeline-tools [data-timelines-open]').click()
+    saved = page.locator('.saved-timelines li').filter(has_text="Two clips")
+    expect(saved).to_contain_text("2 clips")
+    saved.get_by_role("button", name="Open").click()
+    expect(blocks).to_have_count(2)
+    expect(blocks.nth(1).locator('.clip-length')).to_contain_text("0.5×")
+
+    stage("save the timeline as a clip list and open it back")
+    page.locator('.timeline-tools [data-timelines-open]').click()
+    page.locator('[data-csv-save]').click()
+    expect(page.locator('[data-timelines-status]')).to_contain_text(".csv")
+    clip_list = Path(os.environ["VIZORPLAY_EXPORT_DIR"]) / page.locator('[data-timelines-status]').text_content().removeprefix("Saved ").removesuffix(".")
+    text = clip_list.read_text(encoding="utf-8-sig")
+    assert text.startswith("number,selected,") and "Winning goal" in text, text[:200]
+    with page.expect_file_chooser() as chooser:
+        page.locator('[data-csv-load="add"]').click()
+    chooser.value.set_files(str(clip_list))
+    expect(blocks).to_have_count(4)
+    page.get_by_role("button", name="Undo add").click()
+    expect(blocks).to_have_count(2)
+    page.locator(".saved-popup.is-visible").get_by_role("button", name="Close").click()
+
+    stage("add a clip at the playhead from New clip from a moment, then undo it")
+    page.get_by_role("button", name="Arrange").click()
+    page.locator('#arrange-menu [data-new-clip-open]').click()
+    page.locator('[data-new-clip-playhead]').click()
+    expect(blocks).to_have_count(3)
+    expect(blocks.nth(2).locator('.clip-label')).to_contain_text("in the video")  # added clips go at the end by default
+    page.get_by_role("button", name="Undo new clip").click()
+    expect(blocks).to_have_count(2)
+
+    stage("export a reel with an opening card, a fade and the slowed, named clip")
+    page.locator('#export-settings').evaluate("details => { details.open = true; }")
+    page.locator('[data-intro-title]').fill("Smoke reel")
+    page.locator('[data-intro-title]').press("Tab")
+    page.locator('[data-fade-seconds]').select_option("0.5")
+    page.locator('#export-settings').evaluate("details => { details.open = false; }")
+    page.get_by_role("button", name="Select all").click()
+    with page.expect_response(lambda response: urlparse(response.url).path == "/api/jobs"
+                              and response.request.method == "POST") as started:
+        page.get_by_role("button", name=re.compile(r"^Export reel")).click()
+    options = started.value.request.post_data_json["options"]
+    assert options["intro_card"]["title"] == "Smoke reel" and options["fade_seconds"] == 0.5, options
+    assert [window.get("speed") for window in options["clip_windows"]] == [None, 0.5], options["clip_windows"]
+    assert options["clip_windows"][1]["caption"] == "Winning goal", options["clip_windows"]
+    page.locator('[data-job-state]').filter(has_text="Export complete").wait_for(timeout=120000)
+    with page.expect_download() as download:
+        page.locator('[data-export-files] a').first.click()
+    exported = evidence / "export-effects.mp4"
+    download.value.save_as(str(exported))
+    decode(exported)
+    # A 3 s card, the 2.5 s clip, and the same clip at half speed (5 s).
+    assert abs(duration_of(exported) - 10.5) < 0.4, duration_of(exported)
+
+    stage("put the timeline back: one plain clip, no card, no fade, nothing ticked")
+    blocks.nth(1).locator('.clip-body').click()
+    page.get_by_role("button", name="Remove clip").click()
+    expect(blocks).to_have_count(1)
+    page.locator('#export-settings').evaluate("details => { details.open = true; }")
+    page.locator('[data-intro-title]').fill("")
+    page.locator('[data-intro-title]').press("Tab")
+    page.locator('[data-fade-seconds]').select_option("0")
+    page.locator('#export-settings').evaluate("details => { details.open = false; }")
+    page.get_by_role("button", name="Select none").click()
+    expect(page.locator('[data-project-status]')).to_have_text("Saved locally", timeout=30000)
+
+
+def exercise_magnifier(page):
+    """What the editor shows under a magnifier is what the export makes: the engine enlarges the video in the outline,
+    the page the drawings over it."""
+    import base64
+    import numpy as np
+    from app.telestration.export import apply_lenses, clean_lenses
+    stage("Annotate: any shape magnifies the picture and the drawings under it, and the export matches")
+    made = page.evaluate("""async () => {
+      const { drawItem, lensSpecs } = await import('/annotate/shapes.js');
+      const [w, h] = [640, 360];
+      const sheet = (read) => Object.assign(document.createElement('canvas'), {width: w, height: h}).getContext('2d', {willReadFrequently: read});
+      const video = sheet(true);
+      const wash = video.createLinearGradient(0, 0, w, h);
+      wash.addColorStop(0, '#204010'); wash.addColorStop(1, '#a0e060');
+      video.fillStyle = wash; video.fillRect(0, 0, w, h);
+      const state = (alpha = 1, scale = 1) => ({alpha, draw: 1, scale, offsetY: 0, pulse: null});
+      const ring = {id: 'r', kind: 'ring', points: [[0.5, 0.5]], geometry: {rx: 0.05, ry: 0.05}, style: {stroke: '#0000ff', width: 12}};
+      const line = {id: 'l', kind: 'line', points: [[0.1, 0.5], [0.9, 0.5]], style: {stroke: '#ff0000', width: 10, dashed: false}};
+      const over = {id: 'o', kind: 'line', points: [[0.5, 0.1], [0.5, 0.9]], style: {stroke: '#ffffff', width: 6, dashed: false}};
+      const box = {id: 'b', kind: 'shape', points: [[0.3, 0.2], [0.7, 0.8]], geometry: {shape: 'rect'}, style: {magnify: true, zoom: 2, width: 6, stroke: '#000000'}};
+      const glass = (shape) => ({id: 'g', kind: 'magnifier', points: [[0.5, 0.5]], geometry: {rx: 0.2, ry: 0.3, ...(shape ? {shape} : {})}, style: {zoom: 2, width: 6, stroke: '#000000'}});
+      const zone = {id: 'z', kind: 'zone', points: [[0.3, 0.2], [0.7, 0.25], [0.6, 0.8]], style: {magnify: true, zoom: 2, width: 6}};
+      const pixels = (ctx) => { let text = ''; const data = ctx.getImageData(0, 0, w, h).data; for (let i = 0; i < data.length; i += 8192) text += String.fromCharCode(...data.subarray(i, i + 8192)); return btoa(text); };
+      const cases = {box: [[ring, line, box, over]], turned: [[ring, line, {...box, geometry: {shape: 'triangle', angle: 20}}]], oval: [[ring, line, glass()]],
+        star: [[ring, line, glass('star')]], zone: [[ring, line, zone]], two: [[ring, line, box, {...glass(), geometry: {rx: 0.08, ry: 0.12}}]],
+        growing: [[line, box], state(1, 0.6)]};
+      const results = {};
+      for (const [name, [items, last]] of Object.entries(cases)) {
+        const states = items.map((item, index) => (last && index === items.length - 1 ? last : state()));
+        const editor = sheet(false), overlay = sheet(true);
+        items.forEach((item, index) => { drawItem(editor, item, w, h, states[index], video.canvas); drawItem(overlay, item, w, h, states[index]); });
+        const screen = sheet(true); screen.drawImage(video.canvas, 0, 0); screen.drawImage(editor.canvas, 0, 0);
+        results[name] = {screen: pixels(screen), overlay: pixels(overlay), lenses: lensSpecs(items.flatMap((item, index) => [item, states[index]]), w, h)};
+      }
+      return {video: pixels(video), results};
+    }""")
+    read = lambda text: np.frombuffer(base64.b64decode(text), np.uint8).reshape(360, 640, 4)
+    video = read(made["video"])[:, :, :3]
+    for name, result in made["results"].items():
+        overlay = read(result["overlay"]).astype(np.float32)
+        solid = overlay[:, :, 3:] / 255
+        exported = apply_lenses(video, clean_lenses(result["lenses"])) * (1 - solid) + overlay[:, :, :3] * solid
+        apart = np.abs(exported - read(result["screen"])[:, :, :3]).max(axis=2)
+        # Edges are smoothed by two different programs; everywhere else the two are the same.
+        assert (apart > 24).mean() < 0.004 and np.median(apart) <= 2, (name, float((apart > 24).mean()), float(np.median(apart)))
+    box = read(made["results"]["box"]["screen"])[:, :, :3].astype(int)
+    red = lambda x, y: box[y, x][0] > 200 and box[y, x][1] < 60
+    # The 3 px line is 6 px tall inside the box and as it was outside; the ring is twice as wide.
+    tall = lambda x: sum(red(x, y) for y in range(160, 200))
+    assert tall(100) in (2, 3, 4) and tall(210) in (5, 6, 7, 8), (tall(100), tall(210))
+    assert box[180 - 36, 320 - 40 + 2][2] > 0 and any(box[y, 340][2] > 200 and box[y, 340][0] < 60 for y in range(135, 155)), "the ring is enlarged"
+    assert tuple(box[90, 320]) == (255, 255, 255) and box[90, 325][0] < 250, "a drawing over the magnifier keeps its size"
 
 
 def exercise_native_workspace(page, base, project_id, evidence, errors):
@@ -529,6 +806,8 @@ def exercise_native_workspace(page, base, project_id, evidence, errors):
     plot = component.locator("#plot")
     expect(plot.locator("canvas")).not_to_have_count(0, timeout=60000)
     page.wait_for_function("parseInt(document.querySelector('.native-map-box iframe').style.height) > 200")
+    # Its page starts out black, so it stays hidden until the chart is there.
+    expect(page.locator(".native-map-box iframe").first).to_be_visible()
     expect(page.locator(".native-stats")).to_contain_text("xG")
     race = page.frame_locator(".native-map-box .native-component:nth-child(2) iframe").locator("#plot")
     expect(race.locator("canvas")).not_to_have_count(0, timeout=60000)
@@ -562,6 +841,18 @@ def exercise_native_workspace(page, base, project_id, evidence, errors):
                 panel: document.querySelector('.native-detail').getBoundingClientRect().width}; }""")
     assert player["bars"] <= 2, player
     assert player["width"] >= player["panel"] * 0.6 or player["width"] >= 640, player
+    # Full screen: the clip fills the screen with its buttons under it, and Esc puts it back.
+    watch = page.locator(".native-watch")
+    watch.get_by_role("button", name="Watch full screen").click()
+    expect(watch).to_have_class(re.compile("is-player-fullscreen"))
+    full = page.evaluate("""() => { const v = document.querySelector('.native-watch video').getBoundingClientRect();
+        const leave = [...document.querySelectorAll('.native-watch button')].find((b) => b.textContent === 'Leave full screen');
+        const b = leave.getBoundingClientRect();
+        return {video: v.height / innerHeight, leave: document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === leave
+          || leave.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2))}; }""")
+    assert full["video"] > 0.75 and full["leave"], full  # the button is on top, not under the video
+    page.keyboard.press("Escape")
+    expect(watch).not_to_have_class(re.compile("is-player-fullscreen"))
     page.get_by_role("button", name="Save clip", exact=True).click()
     popup = page.locator(".saved-popup.is-visible")
     expect(popup).to_contain_text("Clip saved", timeout=30000)
@@ -602,6 +893,25 @@ def exercise_native_workspace(page, base, project_id, evidence, errors):
     page.get_by_role("button", name="Clear selection").click()
     expect(detail).to_be_hidden()
 
+    stage("Pass Network: either team can be shown and exported on its own")
+    page.goto(base + f"/analysis.html?view=analyst&project={project_id}&tab=pass-map")
+    expect(page.locator("[data-analysis-status]")).to_have_text("Workspace ready")
+    network = page.frame_locator(".native-panel iframe").first
+    team = network.locator('[data-net-control="team"]')
+    expect(team.locator("option")).to_have_text(["Both teams", "Home", "Away"], timeout=60000)
+    expect(network.locator('[data-net-control="segment"] option')).to_have_text(
+        ["Before first sub", "After first sub", "After last sub", "Full match"])
+    pitches = "element => window.echarts.getInstanceByDom(element).getOption().grid.length"
+    assert network.locator("#plot").evaluate(pitches) == 2
+    for value, name in (("home", "Home"), ("away", "Away")):
+        team.select_option(value)
+        page.wait_for_timeout(300)
+        assert network.locator("#plot").evaluate(pitches) == 1
+        network.locator('[data-export="png"]').click()
+        picture = validate_chart_download(saved_picture(page), evidence / f"pass-network-{value}.png", "PNG")
+        assert f"pass_network_-_{name.lower()}" in picture["filename"], picture
+    team.select_option("both")
+
     stage("native Comparison draws its Plotly charts and Top 5 tables")
     page.goto(base + f"/analysis.html?view=analyst&project={project_id}&tab=comparison")
     page.wait_for_function("document.querySelectorAll('.native-figure .main-svg').length >= 3", timeout=60000)
@@ -622,6 +932,20 @@ def exercise_native_workspace(page, base, project_id, evidence, errors):
     radar.save_as(str(evidence / "native-radar.png"))
     assert (evidence / "native-radar.png").read_bytes().startswith(b"\x89PNG"), radar.suggested_filename
 
+    stage("the Analyst and Tactical scroll bar is at the window's edge")
+    for view in ("analyst", "tactical"):
+        page.goto(base + f"/analysis.html?view={view}&project={project_id}")
+        page.locator(".native-workspace [role=tab]").first.wait_for()
+        edges = page.evaluate("""() => {
+          const area = document.querySelector('.native-workspace'), bar = document.querySelector('.project-bar');
+          return {area: area.getBoundingClientRect().right, window: innerWidth, scrolls: area.scrollHeight > area.clientHeight,
+                  left: area.getBoundingClientRect().left, bar: bar.getBoundingClientRect().left,
+                  gutter: parseFloat(getComputedStyle(area).paddingRight), sideways: document.documentElement.scrollWidth,
+                  stable: getComputedStyle(area).scrollbarGutter};
+        }""")
+        assert abs(edges["area"] - edges["window"]) < 1 and edges["gutter"] > 0 and edges["stable"] == "stable", (view, edges)
+        assert edges["left"] == edges["bar"] and edges["sideways"] <= edges["window"], (view, edges)
+    exercise_magnifier(page)
     stage("native workspace at narrow width")
     page.set_viewport_size({"width": 390, "height": 700})
     page.goto(base + f"/analysis.html?view=analyst&project={project_id}")
@@ -1032,6 +1356,20 @@ def exercise(page, base, root, evidence, errors):
             assert sizes["setKickoff"] <= sizes["footer"], ("Set kick-off runs under the footer", sizes)
         else:
             assert sizes["shell"]["width"] >= sizes["section"]["width"] - 1, ("stacked player is not full width", sizes)
+    stage("the timeline's SCRUB badge goes away when the page scrolls, and its buttons are not selected as text")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto(base + "/?project=" + project_id)
+    page.evaluate("document.querySelector('.sync-section').scrollIntoView({block: 'start', behavior: 'instant'})")
+    page.locator("[data-timeline]").hover()
+    badge = page.locator(".scrub-cursor")
+    expect(badge).to_have_class("scrub-cursor is-visible")
+    page.mouse.wheel(0, -400)  # the timeline leaves the pointer, which has not moved
+    expect(badge).to_have_class("scrub-cursor")
+    assert page.evaluate("getComputedStyle(document.querySelector('[data-set-marker]')).userSelect") == "none"
+    stage("no screen bounces past its top or bottom: the native video cannot follow a bounce")
+    for path in ("/", "/code.html", "/filters.html", "/analysis.html", "/annotate.html"):
+        page.goto(base + path + "?project=" + project_id)
+        assert page.evaluate("getComputedStyle(document.documentElement).overscrollBehaviorY") == "none", path
     stage("the clip editor keeps the video, trim bar and timeline together")
     # The old page stacked eight sections above a list of clips.
     for width, height in ((1440, 900), (1366, 768), (1024, 768)):
@@ -1054,6 +1392,23 @@ def exercise(page, base, root, evidence, errors):
             assert sizes["track"]["bottom"] <= sizes["footer"] + 1, ("timeline runs under the footer", sizes)
             assert sizes["export"]["bottom"] <= sizes["footer"] + 1, ("export runs under the footer", sizes)
             assert sizes["inspector"]["left"] >= sizes["video"]["right"], ("clip controls not beside the video", sizes)
+        # Going from clip to clip, or removing one (Undo appears), never resizes the video or moves the timeline.
+        heights = page.evaluate("""() => {
+          const find = (name) => document.querySelector(`[data-${name}]`);
+          const label = find('trim-label'), undo = find('undo-remove'), count = find('preview-count'), total = find('total-duration');
+          const before = [label.textContent, undo.hidden, count.textContent, total.textContent];
+          const seen = [];
+          for (const name of ['One - Pass @ 1:00', 'Somebody Longname - Carry @ 14:24 (P1) + Somebody Longname - Pass @ 14:26 (P1)'])
+            for (const [clips, time] of [['22', '· 4:52'], ['322', '· 1:14:52']])
+              for (const hidden of [true, false]) {
+                [label.textContent, undo.hidden, count.textContent, total.textContent] = [name, hidden, clips, time];
+                seen.push([document.querySelector('.viewer-frame').getBoundingClientRect().height,
+                           document.querySelector('.timeline-track').getBoundingClientRect().top].join(' '));
+              }
+          [label.textContent, undo.hidden, count.textContent, total.textContent] = before;
+          return [...new Set(seen)];
+        }""")
+        assert len(heights) == 1, ("the video changes size with the clip's name or Undo", width, heights)
         # Every toggle in the narrow rail keeps room for its words (Match any / Match all was squeezed to 30px).
         for summary in page.locator('.filter-rail details > summary').all():
             summary.click()

@@ -12,10 +12,10 @@ test("the player's answers become a yes/no report for every codec the engine kno
   assert.equal(support.hls, true);
   assert.equal(support.hevc, false);
   assert.equal(support.ac3, false);
-  // ui/codecs.js and app/playback.py name the same codecs
+  // ui/codecs.js and app/playback.py name the same codecs, and "native" (the app's own player, ui/player.js)
   const engine = readFileSync(new URL("../app/playback.py", import.meta.url), "utf8");
   const keys = engine.match(/SUPPORT_KEYS = \(([^)]*)\)/)[1].match(/"([a-z0-9]+)"/g).map((key) => key.slice(1, -1));
-  assert.deepEqual(Object.keys(support).sort(), keys.sort());
+  assert.deepEqual([...Object.keys(support), "native"].sort(), keys.sort());
 });
 
 test("without H.264 or AAC every page says what to install for that system", () => {

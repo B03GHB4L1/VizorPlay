@@ -34,8 +34,9 @@ export const DEFAULT_STYLE = {
   freehand: { stroke: "#ff4d4d", width: 5, flat: false },
   // text: angle is degrees clockwise about its top-left corner; curve is -100 (a smile) to 100 (an arch), 0 straight.
   text: { color: "#ffffff", background: "#171817", size: 40, font: "sans", angle: 0, curve: 0, bold: false, flat: false },
-  zone: { stroke: "#2f80ed", width: 3, fill: "#2f80ed", pattern: "solid", fillOpacity: 0.25, flat: false },
-  shape: { stroke: "#ffffff", width: 3, fill: "#ffffff", pattern: "solid", fillOpacity: 0.15, dashed: false, flat: false },
+  // `magnify`: the area shows what is under it larger (`zoom` times) in place of its fill.
+  zone: { stroke: "#2f80ed", width: 3, magnify: false, zoom: 2, fill: "#2f80ed", pattern: "solid", fillOpacity: 0.25, flat: false },
+  shape: { stroke: "#ffffff", width: 3, magnify: false, zoom: 2, fill: "#ffffff", pattern: "solid", fillOpacity: 0.15, dashed: false, flat: false },
   token: { fill: "#d6262e", color: "#ffffff", stroke: "#ffffff", size: 34, width: 2 },
   // P3: always on the pitch (flat), so they are read through the clip's calibration.
   offside: { stroke: "#ffd400", width: 4, dashed: false, flat: true },
@@ -180,6 +181,48 @@ const rgba = (hex, alpha) => {
 };
 
 const px = (point, w, h) => [point[0] * w, point[1] * h];
+
+// Bent lines and arrows: a curve (a quadratic Bézier) through a handle the analyst drags off the straight line.
+// The handle is kept as geometry.bend [along, across], relative to the two ends (`along` the share of the way from
+// the first end, `across` how far off the line, both in lengths of the line), so the curve keeps its shape when an
+// end is moved, follows a player or is carried with the camera. No bend: a straight line.
+export const BENT_KINDS = new Set(["arrow", "line"]);
+const CURVE_STEPS = 48;
+const bendOf = (item) => (BENT_KINDS.has(item.kind) && Array.isArray(item.geometry?.bend) ? item.geometry.bend : null);
+
+/** Where the bend handle sits for ends `a` and `b` (in one square space: pixels, or fractions scaled to the aspect). */
+export const bendPoint = (a, b, bend = [0.5, 0]) => {
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  return [a[0] + bend[0] * dx - bend[1] * dy, a[1] + bend[0] * dy + bend[1] * dx];
+};
+
+/** The bend [along, across] that puts the handle at `point`. */
+export const bendFor = (a, b, point) => {
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  const length = dx * dx + dy * dy || 1;
+  const [rx, ry] = [point[0] - a[0], point[1] - a[1]];
+  return [(rx * dx + ry * dy) / length, (ry * dx - rx * dy) / length];
+};
+
+/** The curve from `a` to `b` through the bend handle, as points (just [a, b] when straight). */
+export const curvePoints = (a, b, bend) => {
+  if (!bend || !bend[1]) return [a, b];
+  const through = bendPoint(a, b, bend);
+  // A quadratic Bézier passes through `through` halfway when its control point is this.
+  const control = [2 * through[0] - (a[0] + b[0]) / 2, 2 * through[1] - (a[1] + b[1]) / 2];
+  const curve = [];
+  for (let step = 0; step <= CURVE_STEPS; step += 1) {
+    const t = step / CURVE_STEPS;
+    const [u, v, k] = [(1 - t) * (1 - t), 2 * (1 - t) * t, t * t];
+    curve.push([u * a[0] + v * control[0] + k * b[0], u * a[1] + v * control[1] + k * b[1]]);
+  }
+  return curve;
+};
+
+/** A line's or arrow's path in pixels: the curve when it is bent, its two ends when straight. */
+const linePath = (item, points) => (bendOf(item) && points.length === 2 ? curvePoints(points[0], points[1], bendOf(item)) : points);
+
+const pathLength = (path) => path.slice(1).reduce((sum, point, index) => sum + Math.hypot(point[0] - path[index][0], point[1] - path[index][1]), 0);
 
 export const textLines = (item) => String(item.text || "").split("\n");
 
@@ -443,7 +486,98 @@ const drawBoxVignette = (ctx, cx, cy, x, y, soft, style, w, h) => {
   ctx.restore();
 };
 
-/** `source` (a video or canvas the size of the frame) lets a magnifier show the picture under it; without it, only its rim. */
+/** A magnifier's outline in pixels when it is not the plain oval: its shape in the box its radii make. */
+const lensOutline = (item, points, w, h) => {
+  const { rx, ry, shape } = item.geometry;
+  if (!shape || shape === "ellipse") return null;
+  const [cx, cy] = points[0];
+  return shapeOutline(shape, [cx - rx * w, cy - ry * h], [cx + rx * w, cy + ry * h]);
+};
+
+/** The closed outline of a zone or shape, in pixels. */
+const areaOutline = (item, points, w, h) => (item.kind !== "shape" ? points
+  : item.projected?.polygon ? item.projected.polygon.map((point) => px(point, w, h)) : shapePolygon(item, points));
+
+/** Drawings that enlarge what is under them: a magnifier, or a zone or shape with Magnify on. */
+export const magnifies = (item) => item.kind === "magnifier" || ((item.kind === "zone" || item.kind === "shape") && Boolean(styleOf(item).magnify));
+
+/**
+ * What `item` enlarges in animation state `state`, in the canvas's pixels, or null: {cx, cy, rx, ry, zoom, alpha,
+ * outline}. The picture is enlarged about the middle (cx, cy) of the box rx and ry reach; `outline` is the polygon it
+ * shows in, null for the oval that fills the box. The editor and the engine both work from this.
+ */
+export const lensOf = (item, state, w, h) => {
+  if (!state || state.alpha <= 0.001 || state.scale <= 0.001 || !magnifies(item) || !item.points.every(Array.isArray)) return null;
+  const style = styleOf(item);
+  const points = item.points.map((point) => px(point, w, h));
+  const anchor = anchorOf(item, points, w, h);
+  const place = ([x, y]) => [anchor[0] + (x - anchor[0]) * state.scale, anchor[1] + (y - anchor[1]) * state.scale + (state.offsetY || 0) * h];
+  const zoom = Math.max(1, style.zoom || 2);
+  if (item.kind === "magnifier") {
+    const [cx, cy] = place(points[0]);
+    return { cx, cy, rx: Math.max(1, item.geometry.rx * w * state.scale), ry: Math.max(1, item.geometry.ry * h * state.scale), zoom,
+      alpha: Math.min(1, state.alpha), outline: lensOutline(item, points, w, h)?.map(place) || null };
+  }
+  const outline = areaOutline(item, points, w, h).map(place);
+  const [xs, ys] = [outline.map((p) => p[0]), outline.map((p) => p[1])];
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, rx: Math.max(1, (x1 - x0) / 2), ry: Math.max(1, (y1 - y0) / 2), zoom,
+    alpha: Math.min(1, state.alpha * state.draw), outline }; // an area being drawn comes in as its fill does
+};
+
+// Where a lens's picture is put together: one sheet for canvases read back (the export's), one for the rest.
+const sheets = new Map();
+const lensSheet = (ctx, wide, tall) => {
+  const read = Boolean(ctx.getContextAttributes?.()?.willReadFrequently);
+  if (!sheets.has(read)) sheets.set(read, document.createElement("canvas").getContext("2d", { willReadFrequently: read }));
+  const sheet = sheets.get(read);
+  if (sheet.canvas.width < wide) sheet.canvas.width = wide;
+  if (sheet.canvas.height < tall) sheet.canvas.height = tall;
+  sheet.clearRect(0, 0, sheet.canvas.width, sheet.canvas.height);
+  return sheet;
+};
+
+/**
+ * Show `lens`: the video under it (`source`, when the caller has it) and every drawing already on the canvas,
+ * enlarged. It replaces what was there, so nothing shows twice. In an export there is no `source`: the engine
+ * enlarges the video in the same outline, and this enlarges the drawings that go over it.
+ */
+const drawLens = (ctx, lens, w, h, source) => {
+  const [x0, y0] = [Math.max(0, Math.floor(lens.cx - lens.rx)), Math.max(0, Math.floor(lens.cy - lens.ry))];
+  const [wide, tall] = [Math.min(w, Math.ceil(lens.cx + lens.rx)) - x0, Math.min(h, Math.ceil(lens.cy + lens.ry)) - y0];
+  if (wide <= 0 || tall <= 0 || lens.alpha <= 0.001) return;
+  const [fromX, fromY] = [lens.cx + (x0 - lens.cx) / lens.zoom, lens.cy + (y0 - lens.cy) / lens.zoom];
+  const [partX, partY] = [wide / lens.zoom, tall / lens.zoom];
+  const sheet = lensSheet(ctx, wide, tall);
+  if (source) {
+    const across = (Number(source.videoWidth) || Number(source.naturalWidth) || source.width || w) / w;
+    const down = (Number(source.videoHeight) || Number(source.naturalHeight) || source.height || h) / h;
+    sheet.drawImage(source, fromX * across, fromY * down, partX * across, partY * down, 0, 0, wide, tall);
+  }
+  sheet.drawImage(ctx.canvas, fromX, fromY, partX, partY, 0, 0, wide, tall);
+  ctx.save();
+  ctx.globalAlpha *= lens.alpha;
+  if (lens.outline) {
+    tracePath(ctx, lens.outline);
+    ctx.closePath();
+  } else {
+    ctx.beginPath();
+    ctx.ellipse(lens.cx, lens.cy, lens.rx, lens.ry, 0, 0, Math.PI * 2);
+  }
+  // Take out what was there, then add the enlarged picture: together they keep the soft edge exact.
+  ctx.globalCompositeOperation = "destination-out";
+  ctx.fillStyle = "#000000";
+  ctx.fill("evenodd");
+  ctx.clip("evenodd");
+  ctx.globalCompositeOperation = "lighter";
+  ctx.drawImage(sheet.canvas, 0, 0, wide, tall, x0, y0, wide, tall);
+  ctx.restore();
+};
+
+/**
+ * `source` (a video or canvas the size of the frame) lets a magnifier show the picture under it; without it, only
+ * the drawings under it are enlarged.
+ */
 export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
   // A tracking box: the editor draws it, the export never does. Only its name tag, when asked for, is drawn.
   if (item.kind === "follow" && !(styleOf(item).tag && item.box && item.label)) return;
@@ -454,6 +588,8 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
   const measure = (line, font) => { ctx.font = font; return ctx.measureText(line).width; };
   const points = item.points.map((point) => px(point, w, h));
   const anchor = anchorOf(item, points, w, h, measure);
+  const lens = lensOf(item, state, w, h);
+  if (lens) drawLens(ctx, lens, w, h, source);
   ctx.save();
   ctx.globalAlpha *= state.alpha;
   if (state.offsetY) ctx.translate(0, state.offsetY * h);
@@ -519,22 +655,16 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
     case "magnifier": {
       const [cx, cy] = points[0];
       const { rx, ry } = item.geometry;
-      const zoom = Math.max(1, style.zoom || 2);
-      if (source) {
-        // The picture under the oval, enlarged about its centre, clipped to the oval.
-        const size = (Number(source.videoWidth) || source.width || w) / w;
-        const wide = (rx * w * 2) / zoom;
-        const tall = (ry * h * 2) / zoom;
-        ctx.save();
+      const outline = lensOutline(item, points, w, h); // what it enlarges is already drawn: this is its rim
+      if (outline) {
+        tracePath(ctx, outline);
+        ctx.closePath();
+      } else {
         ctx.beginPath();
         ctx.ellipse(cx, cy, rx * w, ry * h, 0, 0, Math.PI * 2);
-        ctx.clip();
-        ctx.drawImage(source, (cx - wide / 2) * size, (cy - tall / 2) * size, wide * size, tall * size, cx - rx * w, cy - ry * h, rx * w * 2, ry * h * 2);
-        ctx.restore();
       }
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx * w, ry * h, 0, 0, Math.PI * 2);
       ctx.setLineDash([]);
+      if (item.geometry.shape) ctx.lineJoin = "miter";
       ctx.stroke();
       break;
     }
@@ -562,7 +692,7 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
     }
     case "line":
     case "freehand":
-      tracePath(ctx, partialPath(points, state.draw));
+      tracePath(ctx, partialPath(item.kind === "line" ? linePath(item, points) : points, state.draw));
       ctx.stroke();
       break;
     case "minimap": {
@@ -635,7 +765,13 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
       if (item.projected?.head && state.draw >= 1) {
         // Flat on the pitch (P1): the head lies on the grass, smaller the further away it is.
         const [tip, left, right] = item.projected.head.map((point) => px(point, w, h));
-        tracePath(ctx, [points[0], px(item.projected.neck, w, h)]);
+        const neck = px(item.projected.neck, w, h);
+        const path = linePath(item, points);
+        if (path.length > 2) {
+          // Bent: the shaft follows the curve and stops where the head begins.
+          const total = pathLength(path) || 1;
+          tracePath(ctx, partialPath(path, Math.max(0, (total - Math.hypot(tip[0] - neck[0], tip[1] - neck[1])) / total)));
+        } else tracePath(ctx, [points[0], neck]);
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.fillStyle = style.stroke;
@@ -644,12 +780,30 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
         ctx.fill();
         break;
       }
+      const head = Math.max(10 * scale, width * 3.2);
+      const path = linePath(item, points);
+      if (path.length > 2) {
+        // Bent: the shaft follows the curve and the head points along it at the tip.
+        const total = pathLength(path) || 1;
+        const drawn = partialPath(path, state.draw);
+        const shown = pathLength(drawn);
+        const back = Math.min(head * 0.8, shown);
+        const tip = drawn[drawn.length - 1];
+        const shaft = partialPath(path, Math.max(0, (shown - back) / total));
+        tracePath(ctx, shaft);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = style.stroke;
+        const neck = shaft[shaft.length - 1];
+        const along = Math.hypot(tip[0] - neck[0], tip[1] - neck[1]) > 0.5 ? neck : drawn[Math.max(0, drawn.length - 2)];
+        arrowHead(ctx, along, tip, Math.min(head, Math.max(shown, 1)));
+        break;
+      }
       // The head rides the tip of the drawn part; the shaft stops short of it so
       // a thick line does not poke through.
       const drawn = partialPath(points, state.draw);
       const from = points[0];
       const to = drawn[drawn.length - 1];
-      const head = Math.max(10 * scale, width * 3.2);
       const length = Math.hypot(points[1][0] - from[0], points[1][1] - from[1]) || 1;
       const ux = (points[1][0] - from[0]) / length;
       const uy = (points[1][1] - from[1]) / length;
@@ -664,10 +818,12 @@ export const drawItem = (ctx, item, w, h, state = FULL, source = null) => {
     }
     case "zone":
     case "shape": {
-      const outline = item.kind === "shape" ? (item.projected?.polygon ? item.projected.polygon.map((point) => px(point, w, h)) : shapePolygon(item, points)) : points;
+      const outline = areaOutline(item, points, w, h);
       tracePath(ctx, outline);
       ctx.closePath();
-      if (style.pattern === "lines" || style.pattern === "cross") {
+      if (style.magnify) {
+        // The enlarged picture takes the place of the fill.
+      } else if (style.pattern === "lines" || style.pattern === "cross") {
         // Hatching: a faint wash under lines strong enough to read on grass.
         ctx.fillStyle = rgba(style.fill, style.fillOpacity * 0.3 * state.draw);
         ctx.fill();
@@ -880,20 +1036,22 @@ export const drawItems = (ctx, items, w, h, time, source = null) => {
   });
 };
 
+const reachable = (v) => Math.min(50000, Math.max(-50000, v)); // a shape laid on the grass can run far past the picture
+
 /**
  * The magnifiers among `entries` ([item, animation state, ...]) as the engine needs them for an export:
- * [centre x, centre y, radius x, radius y, zoom, strength] in the output frame's pixels. The rim is drawn into
- * the overlay; the engine enlarges the video under it.
+ * [centre x, centre y, radius x, radius y, zoom, strength] in the output frame's pixels, and for one that is not an
+ * oval the corners of its outline, [[x, y], ...]. The rim and the enlarged drawings are in the overlay; the engine
+ * enlarges the video under it.
  */
 export const lensSpecs = (entries, w, h) => {
   const specs = [];
   for (let index = 0; index < entries.length; index += 2) {
-    const item = entries[index];
-    const state = entries[index + 1];
-    if (item.kind !== "magnifier" || !state || state.alpha <= 0.001 || state.scale <= 0.001 || !item.points.every(Array.isArray)) continue;
-    const [cx, cy] = px(item.points[0], w, h);
-    const grow = Math.max(0.001, state.scale);
-    specs.push([cx, cy + (state.offsetY || 0) * h, Math.max(1, item.geometry.rx * w * grow), Math.max(1, item.geometry.ry * h * grow), Math.max(1, styleOf(item).zoom || 2), Math.min(1, state.alpha)]);
+    const lens = lensOf(entries[index], entries[index + 1], w, h);
+    if (!lens || lens.alpha <= 0.001) continue;
+    const { zoom, alpha, outline } = lens;
+    const [cx, cy, rx, ry] = [reachable(lens.cx), reachable(lens.cy), Math.min(10000, lens.rx), Math.min(10000, lens.ry)];
+    specs.push([cx, cy, rx, ry, zoom, alpha, ...(outline ? [outline.map((point) => point.map((v) => Math.round(reachable(v) * 100) / 100))] : [])]);
   }
   return specs;
 };
@@ -933,6 +1091,8 @@ export const hitTest = (item, x, y, w, h, tolerance = 6, measure) => {
     case "magnifier":
     case "spotlight": {
       const [cx, cy] = points[0];
+      const corners = item.kind === "magnifier" && lensOutline(item, points, w, h);
+      if (corners) return insidePolygon(at, corners) || corners.some((point, index) => segmentDistance(at, corners[(index || corners.length) - 1], point) <= reach);
       const rx = item.geometry.rx * w + reach;
       const ry = item.geometry.ry * h + reach;
       if (((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1) return true;
@@ -954,12 +1114,14 @@ export const hitTest = (item, x, y, w, h, tolerance = 6, measure) => {
     case "arrow":
     case "line":
     case "measure":
-    case "freehand":
-      return points.some((point, index) => index > 0 && segmentDistance(at, points[index - 1], point) <= reach)
-        || (points.length === 1 && Math.hypot(x - points[0][0], y - points[0][1]) <= reach);
+    case "freehand": {
+      const path = linePath(item, points);
+      return path.some((point, index) => index > 0 && segmentDistance(at, path[index - 1], point) <= reach)
+        || (path.length === 1 && Math.hypot(x - path[0][0], y - path[0][1]) <= reach);
+    }
     case "zone":
     case "shape": {
-      const outline = item.kind === "shape" ? (item.projected?.polygon ? item.projected.polygon.map((point) => px(point, w, h)) : shapePolygon(item, points)) : points;
+      const outline = areaOutline(item, points, w, h);
       return insidePolygon(at, outline)
         || outline.some((point, index) => segmentDistance(at, outline[(index || outline.length) - 1], point) <= reach);
     }
@@ -1009,11 +1171,18 @@ export const handlesFor = (item, aspect = 16 / 9) => {
   if (["freehand", "token", "player", "follow"].includes(item.kind)) return []; // these move whole (a box has its own corners)
   const handles = item.points.map((point, index) => ({ index, point }));
   if (item.kind === "shape" && item.points.every(Array.isArray)) handles.push({ index: "rot", point: rotationHandle(item, aspect) });
+  // A line or arrow bends from the middle: the handle sits on the curve (in the middle of a straight one).
+  if (BENT_KINDS.has(item.kind) && item.points.length === 2 && item.points.every(Array.isArray) && !item.projected?.segments) {
+    const [a, b] = item.points.map(([x, y]) => [x * aspect, y]);
+    const [hx, hy] = bendPoint(a, b, bendOf(item) || [0.5, 0]);
+    handles.push({ index: "bend", point: [hx / aspect, hy] });
+  }
   if (item.kind === "text" && Array.isArray(item.points[0]) && !item.projected?.text) handles.push({ index: "rot", point: textTurnHandle(item, aspect) });
   if (OVAL_KINDS.has(item.kind)) {
     handles.push({ index: "r", point: [item.points[0][0] + item.geometry.rx, item.points[0][1]] });
   }
-  if (item.kind === "vignette") handles.push({ index: "ry", point: [item.points[0][0], item.points[0][1] - item.geometry.ry] });
+  // A vignette, or a magnifier that is not the round lens, has its width and height set apart.
+  if (item.kind === "vignette" || (item.kind === "magnifier" && item.geometry.shape)) handles.push({ index: "ry", point: [item.points[0][0], item.points[0][1] - item.geometry.ry] });
   if (item.kind === "spotlight") {
     handles.push({ index: "h", point: [item.points[0][0], item.points[0][1] - item.geometry.h] });
   }

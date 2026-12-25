@@ -59,6 +59,12 @@ jobs:
           node-version: 22
       - run: python -m pip install -r requirements-e2e.txt
       - uses: ./.github/actions/ubuntu-mirror
+      - name: System FFmpeg (Linux), as the .deb depends on it for captions and title cards
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends ffmpeg
+          ffmpeg -hide_banner -filters | grep -w drawtext
       - name: Cache Playwright browsers
         uses: actions/cache@v4
         with:
@@ -102,8 +108,16 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  # The app's video player on Windows (src-tauri/src/player.rs), built from pinned LGPL sources.
+  libmpv:
+    uses: ./.github/workflows/libmpv-lgpl.yml
+    with:
+      macos: false
+      windows: true
+
   installed-desktop:
     name: Installed native window (${{ matrix.os }})
+    needs: libmpv
     strategy:
       fail-fast: false
       matrix:
@@ -156,6 +170,16 @@ jobs:
           python -m PyInstaller --noconfirm packaging/pyinstaller/clipmaker_server.spec
           mkdir -p src-tauri/resources/backend
           cp -a dist/vizorplay-engine/. src-tauri/resources/backend/
+      - name: Get the LGPL libmpv build
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: libmpv-lgpl-windows-x64
+          path: build/libmpv
+      - name: Put libmpv, its notice and licences where the installer takes them
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python packaging/libmpv/stage.py build/libmpv --platform windows
       - if: steps.tauri-driver-cache.outputs.cache-hit != 'true'
         run: cargo install tauri-driver --version 2.1.0 --locked
       - name: Match Edge WebDriver to installed WebView2 runtime
@@ -207,8 +231,8 @@ jobs:
               exit 1
             fi
             printf '{"bundle":{"createUpdaterArtifacts":true}}\n' > build/updater-config.json
-            npm run tauri build -- --config "$PWD/build/updater-config.json" --bundles ${{ matrix.bundles }}
-            test -s src-tauri/target/release/bundle/nsis/*1.0.6*-setup.exe.sig
+            npm run tauri build -- --config "$PWD/build/updater-config.json" --config "$PWD/src-tauri/libmpv-windows.json" --bundles ${{ matrix.bundles }}
+            test -s src-tauri/target/release/bundle/nsis/*1.1.0*-setup.exe.sig
           else
             if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
               echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is unavailable, so the Linux .deb cannot be signed for in-app updates."
@@ -216,7 +240,7 @@ jobs:
             fi
             npm run tauri build -- --bundles ${{ matrix.bundles }}
             # Tauri signs only AppImages itself; sign the .deb with the same key.
-            deb="$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*1.0.6*.deb' -type f -print -quit)"
+            deb="$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*1.1.0*.deb' -type f -print -quit)"
             npx tauri signer sign --private-key "$TAURI_SIGNING_PRIVATE_KEY" --password '' "$deb"
             test -s "$deb.sig"
           fi
@@ -228,8 +252,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $installer = @(Get-ChildItem build/upgrade-baseline/*-setup.exe)
           if ($installer.Count -ne 1) { throw 'Expected exactly one NSIS installer' }
-          $candidate = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*1.0.6*-setup.exe)
-          if ($candidate.Count -ne 1) { throw 'Expected exactly one 1.0.6 NSIS candidate' }
+          $candidate = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*1.1.0*-setup.exe)
+          if ($candidate.Count -ne 1) { throw 'Expected exactly one 1.1.0 NSIS candidate' }
           $destination = Join-Path $env:RUNNER_TEMP 'VizorPlay-installed'
           $process = Start-Process -FilePath $installer[0].FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru -WindowStyle Hidden
           if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
@@ -246,8 +270,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
         run: |
           $ErrorActionPreference = 'Stop'
-          $candidate = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*1.0.6*-setup.exe)
-          if ($candidate.Count -ne 1) { throw 'Expected exactly one 1.0.6 NSIS candidate' }
+          $candidate = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*1.1.0*-setup.exe)
+          if ($candidate.Count -ne 1) { throw 'Expected exactly one 1.1.0 NSIS candidate' }
           python tests/windows_update.py --installer $candidate[0].FullName --evidence build/update-evidence
           if ($LASTEXITCODE -ne 0) { throw 'In-app update acceptance failed' }
       - name: Install Linux package and exercise the installed window
@@ -257,13 +281,13 @@ jobs:
           WEBKIT_DISABLE_DMABUF_RENDERER: '1'
         run: |
           sudo apt-get install -y ./build/upgrade-baseline/*.deb
-          package="$(find src-tauri/target/release/bundle/deb -name '*1.0.6*.deb' -print -quit)"
+          package="$(find src-tauri/target/release/bundle/deb -name '*1.1.0*.deb' -print -quit)"
           test -n "$package"
           xvfb-run -a dbus-run-session -- python tests/native_smoke.py --app /usr/bin/clipmaker --candidate-app /usr/bin/vizorplay --package "$package" --upgrade-from 0.9.0 --upgrade-fixture "pre-rename predecessor (clipmaker) built from fcd36ad"
       - name: Retain the exact package that passed native acceptance
         shell: bash
         run: |
-          package="$(find src-tauri/target/release/bundle/${{ matrix.bundles }} -maxdepth 1 -name '*1.0.6*.${{ matrix.package_ext }}' -type f -print -quit)"
+          package="$(find src-tauri/target/release/bundle/${{ matrix.bundles }} -maxdepth 1 -name '*1.1.0*.${{ matrix.package_ext }}' -type f -print -quit)"
           updater=()
           if [ "${{ runner.os }}" = Windows ]; then
             updater=(--signature "$package.sig" --evidence build/update-evidence/result.json)
@@ -287,8 +311,19 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  # The same player for the app Homebrew builds. Its artifact has its own name: a release run also
+  # builds the disk images, which upload theirs.
+  libmpv-homebrew:
+    uses: ./.github/workflows/libmpv-lgpl.yml
+    with:
+      macos: true
+      macos_arch: '["arm64"]'
+      windows: false
+      artifact_suffix: -homebrew
+
   homebrew:
     name: Installed Homebrew app and launch (macOS)
+    needs: libmpv-homebrew
     runs-on: macos-latest
     # The formula builds VizorPlay.app on the Mac, once per install and upgrade.
     timeout-minutes: 100
@@ -302,18 +337,26 @@ jobs:
           cache: pip
       - run: python -m pip install -r requirements-e2e.txt
       - run: python -m playwright install chromium
+      - name: Get the LGPL libmpv build
+        uses: actions/download-artifact@v4
+        with:
+          name: libmpv-lgpl-macos-arm64-homebrew
+          path: build/libmpv
       - name: Install a local formula from this exact commit
         run: |
           mkdir -p build/homebrew-candidate
-          archive="$PWD/build/homebrew-candidate/vizorplay-1.0.6-source.tar.gz"
+          libmpv="$PWD/build/homebrew-candidate/vizorplay-1.1.0-libmpv-macos-arm64.tar.gz"
+          python packaging/libmpv/archive.py build/libmpv --output "$libmpv"
+          player=(--libmpv-arm64-sha256 "$(shasum -a 256 "$libmpv" | cut -d ' ' -f 1)" --libmpv-arm64-url "file://$libmpv")
+          archive="$PWD/build/homebrew-candidate/vizorplay-1.1.0-source.tar.gz"
           git archive --format=tar.gz --prefix=vizorplay/ --output="$archive" HEAD
           sha256="$(shasum -a 256 "$archive" | cut -d ' ' -f 1)"
           brew tap-new local/vizorplay
           formula="$(brew --repository local/vizorplay)/Formula/vizorplay.rb"
-          python packaging/render_homebrew_formula.py --version 0.9.0 --sha256 "$sha256" --source-url "file://$archive" --output "$formula"
+          python packaging/render_homebrew_formula.py --version 0.9.0 --sha256 "$sha256" --source-url "file://$archive" "${player[@]}" --output "$formula"
           brew install --build-from-source local/vizorplay/vizorplay
           brew test local/vizorplay/vizorplay
-          python packaging/render_homebrew_formula.py --version 1.0.6 --sha256 "$sha256" --source-url "file://$archive" --output build/homebrew-candidate/upgrade.rb
+          python packaging/render_homebrew_formula.py --version 1.1.0 --sha256 "$sha256" --source-url "file://$archive" "${player[@]}" --output build/homebrew-candidate/upgrade.rb
       - name: Upgrade installed Homebrew formula and preserve local project
         timeout-minutes: 40
         env:
@@ -328,9 +371,9 @@ jobs:
         timeout-minutes: 25
         env:
           VIZORPLAY_RUNTIME_DIR: ${{ runner.temp }}/vizorplay-runtime
-        run: python tests/macos_app_smoke.py --app "$(brew --prefix)/opt/vizorplay/VizorPlay.app" --evidence build/macos-app-evidence
-      - name: Retain the exact source archive tested by Homebrew
-        run: python packaging/release_candidate.py receipt --platform macOS --payload build/homebrew-candidate/vizorplay-1.0.6-source.tar.gz --evidence build/homebrew-evidence/result.json --evidence build/homebrew-upgrade/result.json --evidence build/macos-app-evidence/result.json --output build/release-packages
+        run: python tests/macos_app_smoke.py --app "$(brew --prefix)/opt/vizorplay/VizorPlay.app" --evidence build/macos-app-evidence --expect-native-player
+      - name: Retain the exact source and libmpv archives tested by Homebrew
+        run: python packaging/release_candidate.py receipt --platform macOS --payload build/homebrew-candidate/vizorplay-1.1.0-source.tar.gz --libmpv build/homebrew-candidate/vizorplay-1.1.0-libmpv-macos-arm64.tar.gz --evidence build/homebrew-evidence/result.json --evidence build/homebrew-upgrade/result.json --evidence build/macos-app-evidence/result.json --output build/release-packages
       - uses: actions/upload-artifact@v4
         with:
           name: tested-package-macOS

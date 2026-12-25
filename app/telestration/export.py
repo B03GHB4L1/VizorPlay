@@ -277,27 +277,37 @@ def unpack_batch(body: bytes) -> list[tuple[Any, Any, bytes, Any, Any]]:
 
 
 MAX_LENSES = 8
+MAX_LENS_CORNERS = 400
 LENS_NAME = re.compile(r"lens-(\d{6})\.json")
 
 
-def clean_lenses(value: Any) -> list[list[float]]:
-    """Magnifiers on a frame: [[cx, cy, rx, ry, zoom, alpha], ...] in the output frame's pixels. The overlay
-    draws each one's rim; the engine shows the picture under it enlarged (the page never holds the video)."""
+def _is_number(value: Any, limit: float = 1e5) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and value == value and abs(value) <= limit
+
+
+def clean_lenses(value: Any) -> list[list[Any]]:
+    """Magnifiers on a frame: [[cx, cy, rx, ry, zoom, alpha], ...] in the output frame's pixels, bottom one first. One
+    that is not an oval has its outline too, a seventh entry [[x, y], ...]. The overlay holds each one's rim and the
+    drawings under it, enlarged; the engine shows the picture under it enlarged (the page never holds the video)."""
     if not isinstance(value, list) or len(value) > MAX_LENSES:
         raise ValueError("A frame can have up to 8 magnifiers.")
     clean = []
     for lens in value:
-        if (not isinstance(lens, list) or len(lens) != 6
-                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or abs(v) > 1e5 for v in lens)):
+        if not isinstance(lens, list) or len(lens) not in (6, 7) or not all(_is_number(v) for v in lens[:6]):
             raise ValueError("A magnifier needs its centre, size, zoom and strength.")
-        cx, cy, rx, ry, zoom, alpha = (float(v) for v in lens)
+        cx, cy, rx, ry, zoom, alpha = (float(v) for v in lens[:6])
+        outline = lens[6] if len(lens) == 7 else None
+        if len(lens) == 7 and not (isinstance(outline, list) and 3 <= len(outline) <= MAX_LENS_CORNERS and all(
+                isinstance(p, list) and len(p) == 2 and all(_is_number(v) for v in p) for p in outline)):
+            raise ValueError("A magnifier's outline needs its corners.")
         if not (1 <= rx <= 10000 and 1 <= ry <= 10000 and 1 <= zoom <= 8 and 0 <= alpha <= 1):
             raise ValueError("A magnifier's size or zoom is out of range.")
-        clean.append([round(cx, 2), round(cy, 2), round(rx, 2), round(ry, 2), round(zoom, 3), round(alpha, 3)])
+        clean.append([round(cx, 2), round(cy, 2), round(rx, 2), round(ry, 2), round(zoom, 3), round(alpha, 3)]
+                     + ([[[round(float(v), 2) for v in p] for p in outline]] if outline else []))
     return clean
 
 
-def lens_schedule(folder: Path) -> dict[int, list[list[float]]]:
+def lens_schedule(folder: Path) -> dict[int, list[list[Any]]]:
     """Output frame -> the magnifiers from that frame on (an empty list: none)."""
     schedule: dict[int, list[list[float]]] = {}
     for path in folder.iterdir():
@@ -307,13 +317,14 @@ def lens_schedule(folder: Path) -> dict[int, list[list[float]]]:
     return schedule
 
 
-def apply_lenses(frame: Any, lenses: list[list[float]]) -> Any:
-    """The frame with each magnifier's ellipse showing the picture under it enlarged about its centre."""
+def apply_lenses(frame: Any, lenses: list[list[Any]]) -> Any:
+    """The frame with each magnifier's oval or outline showing the picture under it (with any magnifier below
+    already in it) enlarged about its centre."""
     import cv2
     import numpy as np
     height, width = frame.shape[:2]
     out = frame.copy()
-    for cx, cy, rx, ry, zoom, alpha in lenses:
+    for cx, cy, rx, ry, zoom, alpha, *outline in lenses:
         x0, x1 = max(0, int(cx - rx) - 1), min(width, int(cx + rx) + 2)
         y0, y1 = max(0, int(cy - ry) - 1), min(height, int(cy + ry) + 2)
         if x0 >= x1 or y0 >= y1:
@@ -322,9 +333,15 @@ def apply_lenses(frame: Any, lenses: list[list[float]]) -> Any:
         ys = np.arange(y0, y1, dtype=np.float32) + 0.5
         map_x = np.tile(((cx + (xs - cx) / zoom) - 0.5)[None, :], (y1 - y0, 1)).astype(np.float32)
         map_y = np.tile(((cy + (ys - cy) / zoom) - 0.5)[:, None], (1, x1 - x0)).astype(np.float32)
-        enlarged = cv2.remap(frame, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
-        distance = np.sqrt(((xs[None, :] - cx) / rx) ** 2 + ((ys[:, None] - cy) / ry) ** 2)
-        cover = np.clip((1 - distance) * min(rx, ry), 0, 1)[:, :, None] * alpha  # about a pixel of soft edge
+        enlarged = cv2.remap(out, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+        if outline:
+            mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
+            corners = np.round((np.array(outline[0]) - (x0 + 0.5, y0 + 0.5)) * 16).astype(np.int32)  # 1/16 of a pixel
+            cv2.fillPoly(mask, [corners], 255, cv2.LINE_AA, shift=4)
+            cover = (mask.astype(np.float32) / 255)[:, :, None] * alpha
+        else:
+            distance = np.sqrt(((xs[None, :] - cx) / rx) ** 2 + ((ys[:, None] - cy) / ry) ** 2)
+            cover = np.clip((1 - distance) * min(rx, ry), 0, 1)[:, :, None] * alpha  # about a pixel of soft edge
         region = out[y0:y1, x0:x1].astype(np.float32)
         out[y0:y1, x0:x1] = (region + (enlarged - region) * cover + 0.5).astype(frame.dtype)
     return out

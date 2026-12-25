@@ -100,17 +100,27 @@ test("both are ovals: hit inside, sized by the handle on the right", () => {
 test("a magnifier shows the video under it enlarged, a vignette needs no video", () => {
   const calls = [];
   const gradient = { addColorStop() {} };
-  const ctx = new Proxy({}, { get: (_, name) => (name === "createRadialGradient" ? () => gradient : (...args) => calls.push([name, args])), set: () => true });
+  const ctx = new Proxy({}, { get: (_, name) => (name === "createRadialGradient" ? () => gradient : name === "canvas" ? "drawings" : (...args) => calls.push([name, args])), set: () => true });
+  globalThis.document ||= { createElement: () => ({ getContext: () => ctx }) }; // the lens's own sheet records its calls too
   const source = { videoWidth: 1600, videoHeight: 900 };
   drawItem(ctx, lens("magnifier", { style: { zoom: 2 } }), 1600, 900, undefined, source);
   const image = calls.find(([name]) => name === "drawImage");
   assert.ok(image, "the picture under the lens is drawn");
   const [, sx, sy, sw, sh, dx, dy, dw, dh] = image[1];
   assert.ok(Math.abs(sw * 2 - dw) < 1e-6 && Math.abs(sh * 2 - dh) < 1e-6, "twice as large as the part it reads");
-  assert.ok(Math.abs(sx + sw / 2 - 800) < 1e-6 && Math.abs(dx + dw / 2 - 800) < 1e-6, "about the same centre");
+  assert.ok(Math.abs(sx + sw / 2 - 800) < 1 && Math.abs(sy + sh / 2 - 450) < 1, "about the same centre");
+  assert.deepEqual([dx, dy], [0, 0], "put together on the lens's own sheet");
+  const second = calls.filter(([name]) => name === "drawImage")[1][1];
+  assert.deepEqual(second, ["drawings", ...image[1].slice(1)], "then the drawings under it, enlarged the same");
   calls.length = 0;
   drawItem(ctx, lens("magnifier"), 1600, 900);
-  assert.ok(!calls.some(([name]) => name === "drawImage"), "without video only the rim is drawn");
+  assert.equal(calls.find(([name]) => name === "drawImage")[1][0], "drawings", "without video the drawings are still enlarged");
+  calls.length = 0;
+  const box = (style) => newItem("shape", [[0.2, 0.2], [0.6, 0.7]], { from: 0, to: 2, geometry: { shape: "rect" }, style });
+  drawItem(ctx, box({}), 1600, 900, undefined, source);
+  assert.ok(!calls.some(([name]) => name === "drawImage"), "a plain shape enlarges nothing");
+  drawItem(ctx, box({ magnify: true, zoom: 3 }), 1600, 900, undefined, source);
+  assert.ok(calls.some(([name]) => name === "drawImage"));
   calls.length = 0;
   drawItem(ctx, lens("vignette"), 1600, 900);
   assert.ok(calls.some(([name]) => name === "fillRect") && !calls.some(([name]) => name === "drawImage"));
@@ -153,4 +163,31 @@ test("the engine is told where each visible magnifier is, in output pixels", () 
   assert.equal(spec[4], 3);
   assert.equal(spec[5], 1);
   assert.deepEqual(lensSpecs([item, null], 1600, 900), [], "not shown: no lens");
+});
+
+test("any shape can be a magnifier: its outline goes to the engine", async () => {
+  const { dragHandle, createDocument } = await import("../ui/annotate/document.js");
+  const shown = (item) => lensSpecs([item, animation(item, 1)], 1000, 500)[0];
+  const area = (kind, points, style, geometry) => newItem(kind, points, { from: 0, to: 2, style, geometry });
+  const corners = [[0.2, 0.2], [0.6, 0.8]];
+  assert.equal(shown(area("shape", corners, {}, { shape: "rect" })), undefined, "only with Magnify on");
+  assert.deepEqual(shown(area("shape", corners, { magnify: true, zoom: 3 }, { shape: "rect" })),
+    [400, 250, 200, 150, 3, 1, [[200, 100], [600, 100], [600, 400], [200, 400]]]);
+  assert.deepEqual(shown(area("zone", [[0.1, 0.2], [0.3, 0.2], [0.3, 0.6]], { magnify: true, zoom: 2 })),
+    [200, 200, 100, 100, 2, 1, [[100, 100], [300, 100], [300, 300]]]);
+  // The magnifier itself in another shape, about its middle, with its width and height set apart.
+  const glass = lens("magnifier", { geometry: { rx: 0.1, ry: 0.1, shape: "rect" } });
+  assert.deepEqual(shown(glass), [500, 250, 100, 50, 2, 1, [[400, 200], [600, 200], [600, 300], [400, 300]]]);
+  assert.ok(handlesFor(glass).some((entry) => entry.index === "ry"));
+  assert.deepEqual(dragHandle(glass, "r", [0.8, 0.5]).geometry, { rx: 0.3, ry: 0.1, shape: "rect" });
+  assert.ok(hitTest(glass, 405, 205, 1000, 500), "the corners of a rectangle are part of it");
+  assert.ok(!hitTest(lens("magnifier", { geometry: { rx: 0.1, ry: 0.1 } }), 405, 205, 1000, 500));
+  // What it is over is chosen by its place in the list.
+  const doc = createDocument({ version: 1, items: [{ id: "a" }, { id: "b" }, { id: "c" }], freezes: [] });
+  doc.restack("a", true);
+  assert.deepEqual(doc.items.map((item) => item.id), ["b", "c", "a"]);
+  doc.restack("c", false);
+  assert.deepEqual(doc.items.map((item) => item.id), ["c", "b", "a"]);
+  doc.undo();
+  assert.deepEqual(doc.items.map((item) => item.id), ["b", "c", "a"]);
 });

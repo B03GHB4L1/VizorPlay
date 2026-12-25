@@ -8,6 +8,19 @@ UI = Path(__file__).resolve().parents[1] / "ui"
 
 
 class SharedUiTests(unittest.TestCase):
+    def test_native_startup_bounds_and_reports_project_restoration(self):
+        app = (UI / "app.js").read_text(encoding="utf-8")
+        projects = (UI / "projects.js").read_text(encoding="utf-8")
+        smoke = (UI.parent / "tests/native_smoke.py").read_text(encoding="utf-8")
+        self.assertIn("STARTUP_REQUEST_TIMEOUT_MS = 30_000", app)
+        self.assertIn("const startupRequest = async (label, request)", app)
+        self.assertIn('setEngineState("Engine ready — loading project...", true)', app)
+        self.assertIn('projectStatus.textContent = `${stage}: ${error.message}`', app)
+        self.assertIn("openProject(project, signal)", app)
+        self.assertIn("projectRequest = async (path, body, signal)", projects)
+        self.assertIn("projectStatus:", smoke)
+        self.assertIn("apiRequests:", smoke)
+
     def test_ball_respects_reduced_motion_and_limits_rendering_cost(self):
         source = (UI / "app.js").read_text(encoding="utf-8")
         self.assertIn('if (reducedMotion.matches) return;', source)
@@ -40,7 +53,7 @@ class SharedUiTests(unittest.TestCase):
             # The brand panel shows the wordmark; the button's label names it.
             self.assertIn('<span class="cm-logo" aria-hidden="true"><img src="assets/brand/vizorplay-wordmark.svg" alt=""', source)
             self.assertIn('<link rel="icon" href="assets/brand/vizorplay-mark.svg" type="image/svg+xml" />', source)
-            self.assertIn('<footer class="app-footer"><span>Version 1.0.6</span></footer>', source)
+            self.assertIn('<footer class="app-footer"><span>Version 1.1.0</span></footer>', source)
             self.assertNotIn("ClipMaker", source)
             self.assertNotIn("<sup>", source)
             title = re.search(r"<title>(.*?)</title>", source).group(1)
@@ -54,12 +67,12 @@ class SharedUiTests(unittest.TestCase):
                 self.assertNotIn("<script", svg)
         config = json.loads((UI.parent / "src-tauri/tauri.conf.json").read_text())
         self.assertEqual(config["productName"], "VizorPlay")
-        self.assertEqual(config["version"], "1.0.6")
+        self.assertEqual(config["version"], "1.1.0")
         self.assertEqual(config["identifier"], "com.b4l1.clipmaker")
         for name in ("package.json", "package-lock.json"):
             package = json.loads((UI.parent / name).read_text())
             self.assertEqual(package["name"], "vizorplay-desktop")
-            self.assertEqual(package["version"], "1.0.6")
+            self.assertEqual(package["version"], "1.1.0")
         asset = (UI / "assets/vizorplay-football.glb").read_bytes()
         self.assertEqual(asset[:4], b"glTF")
         scene = json.loads(asset[20:20 + int.from_bytes(asset[12:16], "little")])
@@ -109,14 +122,23 @@ class SharedUiTests(unittest.TestCase):
         # Explorer opens on the engine's behalf; the app lets it take the foreground first.
         shell = (UI.parent / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
         self.assertIn("AllowSetForegroundWindow(ASFW_ANY)", shell)
-        self.assertIn("generate_handler![allow_foreground, raise_folder_window, window_fullscreen]", shell)
+        handler = re.search(r"generate_handler!\[(.*?)\]", shell, re.S).group(1)
+        registered = [name.strip().split("::")[-1] for name in handler.split(",") if name.strip()]
         # Explorer can still open behind; the app (in front) raises the window for that folder.
         self.assertIn('"CabinetWClass"', shell)
         self.assertIn("SetForegroundWindow(search.found)", shell)
         # Without an app manifest and a grant, Tauri refused the pages' calls
         # ("Command allow_foreground not allowed by ACL"), so nothing came to the front.
         build = (UI.parent / "src-tauri/build.rs").read_text(encoding="utf-8")
-        self.assertIn('commands(&["allow_foreground", "raise_folder_window", "window_fullscreen"])', build)
+        self.assertIn("commands(COMMANDS)", build)
+        commands = re.findall(r'"(\w+)"', re.search(r"const COMMANDS: &\[&str\] = &\[(.*?)\];", build, re.S).group(1))
+        self.assertEqual(commands[:3], ["allow_foreground", "raise_folder_window", "window_fullscreen"])
+        self.assertEqual(registered, commands)  # every command the app registers is checked, and no other
+        # The player asks the engine for file paths with a secret only the app holds.
+        # The engine gets the player's secret each time it starts, an automatic restart included.
+        self.assertIn('.env("VIZORPLAY_APP_SECRET", &self.secret)', shell.split("impl EngineSpec", 1)[1].split("\n}\n", 1)[0])
+        self.assertIn("spec.secret = player::EngineLink::new_secret();", shell)
+        self.assertLess(shell.index("spec.secret = player::EngineLink::new_secret();"), shell.index("let child = spec.spawn()?;"))
         config = json.loads((UI.parent / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
         self.assertTrue(config["app"]["withGlobalTauri"])
         capability = json.loads((UI.parent / "src-tauri/capabilities/engine-pages.json").read_text(encoding="utf-8"))
@@ -124,8 +146,7 @@ class SharedUiTests(unittest.TestCase):
         self.assertEqual(capability["remote"]["urls"], ["http://127.0.0.1:*/*"])  # the local engine only
         self.assertNotIn("core:default", capability["permissions"])  # no window or webview APIs
         self.assertEqual(capability["permissions"],
-                         ["core:app:allow-version", "allow-allow-foreground", "allow-raise-folder-window",
-                          "allow-window-fullscreen"])
+                         ["core:app:allow-version", *(f"allow-{name.replace('_', '-')}" for name in commands)])
         helper = (UI / "save-clip.js").read_text(encoding="utf-8")
         self.assertIn('invoke("allow_foreground")', helper)
         self.assertRegex(helper, r"await allowForeground\(\);\s*const \{ folder \} = await post\(apiPath\);")
@@ -251,11 +272,26 @@ class SharedUiTests(unittest.TestCase):
         self.assertGreaterEqual(hold, 1000)  # stays up a moment longer than the page load
         self.assertLessEqual(hold, 2000)
         # The engine connects straight away; only the reveal waits.
-        self.assertRegex(app, r'addEventListener\("load", \(\) => \{\s*connectApi\(\);\s*setTimeout')
+        self.assertRegex(app, r'const startPage = \(\) => \{\s*connectApi\(\);\s*setTimeout')
+        # Intake waits for the video player (a top-level await), so the page may have loaded already:
+        # it starts at once then, or it would sit on "Connecting engine" for good (WebKitGTK on Linux).
+        self.assertIn('if (document.readyState === "complete") startPage();\nelse window.addEventListener("load", startPage, { once: true });', app)
         self.assertIn("transform: translateY(-100%);", styles)  # peels up rather than snapping shut
         self.assertIn("page-wipe-name 0.6s ease-out backwards", styles)  # the name can fade out again
         reduced = styles[styles.index("@media (prefers-reduced-motion"):]
         self.assertRegex(reduced, r"\.page-wipe \{\s*display: none;")
+
+    def test_pages_that_wait_at_the_top_never_miss_their_load_event(self):
+        # A module with a top-level await may run on after the page's load event (WebKitGTK does not hold it),
+        # so a load listener there must also start when document.readyState is already "complete".
+        for script in sorted(UI.rglob("*.js")):
+            source = script.read_text(encoding="utf-8")
+            if not re.search(r"^await ", source, re.M):
+                continue
+            for match in re.finditer(r'window\.addEventListener\("load"', source):
+                before = source[max(0, match.start() - 200):match.start()]
+                with self.subTest(script=script.name):
+                    self.assertIn('document.readyState === "complete"', before)
 
     def test_attack_label_adds_room_rather_than_shrinking_tactical_pitches(self):
         source = (UI / "analysis" / "tabs" / "tactical.js").read_text(encoding="utf-8")
@@ -320,7 +356,7 @@ class SharedUiTests(unittest.TestCase):
         for name in ("index.html", "filters.html", "analysis.html", "annotate.html"):
             source = (UI / name).read_text(encoding="utf-8")
             self.assertIn('class="app-footer"', source)
-            self.assertIn("Version 1.0.6", source)
+            self.assertIn("Version 1.1.0", source)
             versions.append(re.findall(r'href="((?:styles|compact|design)\.css\?v=\d+)"', source))
         for other in versions[1:]:
             self.assertEqual(versions[0], other)
@@ -330,8 +366,12 @@ class SharedUiTests(unittest.TestCase):
         self.assertIn("Annotate", (UI / "save-clip.js").read_text(encoding="utf-8"))
         self.assertIn("data-render-annotate", (UI / "filters.html").read_text(encoding="utf-8"))
         self.assertIn("annotateClip(result.file.url", (UI / "filters.js").read_text(encoding="utf-8"))
-        # Intake only links to the Annotate tab (a nav item on every page); it offers no clip to annotate.
-        self.assertNotIn("annotate", (UI / "app.js").read_text(encoding="utf-8").lower())
+        # Intake only links to the Annotate tab (a nav item on every page); it offers no clip to annotate. Its footage
+        # preview can send the frame on show as a picture (Frame to Annotate), which is not a clip.
+        intake = (UI / "app.js").read_text(encoding="utf-8")
+        self.assertIn('import { frameButton } from "./picture-to-annotate.js";', intake)
+        for clip_to_annotate in ("annotate.html", "annotateClip", "/api/editor/clips", "data-render-annotate"):
+            self.assertNotIn(clip_to_annotate, intake)
         home = (UI / "index.html").read_text(encoding="utf-8").lower()
         self.assertEqual(home.count("annotate"), 2 * home.count('href="/annotate.html"'))  # each link and its label
 
@@ -347,6 +387,51 @@ class SharedUiTests(unittest.TestCase):
         self.assertIn(": [focused()].filter(Boolean));", script)
         self.assertIn('apiRequest("/api/previews/render"', handler)
         self.assertIn("annotateClip(result.file.url", handler)
+
+    def test_every_annotate_button_can_add_its_clip_to_a_saved_session(self):
+        # User request: a clip from inside the app can join a session the project already has, not only a new one.
+        save_clip = (UI / "save-clip.js").read_text(encoding="utf-8")
+        self.assertIn('import { chooseSession } from "./annotate-target.js";', save_clip)
+        self.assertIn("const chosen = target || await chooseSession(projectId, button);", save_clip)
+        self.assertIn("...(chosen.sessionId ? { session_id: chosen.sessionId } : {})", save_clip)
+        filters = (UI / "filters.js").read_text(encoding="utf-8")
+        handler = filters[filters.index('annotateButton.addEventListener("click"'):filters.index("async function annotateMany")]
+        # Asked before the clip is cut, so nobody waits for a render only to close the menu.
+        self.assertLess(handler.index("await chooseSession(activeMatch.id, annotateButton)"), handler.index('"/api/previews/render"'))
+        self.assertIn("activeMatch.id, target);", handler)
+        many = filters[filters.index("async function annotateMany"):]
+        self.assertIn("await chooseSession(activeMatch.id, annotateButton, { count: targets.length })", many)
+        self.assertIn("let session = target.sessionId ? { id: target.sessionId, name: target.name } : null;", many)
+        # The menu: a labelled menu of buttons, keyboard-driven, shown over a full-screen player too.
+        menu = (UI / "annotate-target.js").read_text(encoding="utf-8")
+        for hook in ('setAttribute("role", "menu")', 'setAttribute("role", "menuitem")', '"Escape"', '"ArrowDown"',
+                     "document.fullscreenElement || document.body"):
+            self.assertIn(hook, menu)
+        self.assertIn(".annotate-target {", (UI / "design.css").read_text(encoding="utf-8"))
+        for page in ("index.html", "code.html", "filters.html", "analysis.html", "annotate.html"):
+            self.assertIn("design.css?v=17", (UI / page).read_text(encoding="utf-8"), page)
+        # No kind of session: every session is offered, and every saved session takes videos and pictures from this
+        # computer straight from the sessions page and from its timeline.
+        self.assertNotIn("session.pictures", menu)
+        library = (UI / "annotate" / "library.js").read_text(encoding="utf-8")
+        self.assertIn("    tools.append(addTo(session, card));", library)
+        self.assertNotIn("session.pictures", library)
+        sequence = (UI / "annotate" / "sequence.js").read_text(encoding="utf-8")
+        self.assertNotIn("session.pictures", sequence)
+        self.assertIn('const local = Object.assign(el("option", "", "From this computer…"), { value: LOCAL });', sequence)
+        # Frame to Annotate asks too, before it captures; with no session yet the frame goes to Match frames.
+        frame = (UI / "picture-to-annotate.js").read_text(encoding="utf-8")
+        self.assertIn("const target = await chooseSession(projectId, anchor);", frame)
+        self.assertIn('const to = target.sessionId || (target.unasked ? "frames" : "new");', frame)
+        self.assertLess(frame.index("await chooseSession(projectId, anchor)"), frame.index('busy("Capturing...")'))
+        self.assertIn("anchor: button,", frame)
+        # A picture open in a session with a video exports the whole session as one video as well as itself.
+        html = (UI / "annotate.html").read_text(encoding="utf-8")
+        self.assertIn("data-export-session hidden", html)
+        editor = (UI / "annotate.js").read_text(encoding="utf-8")
+        self.assertIn('$("[data-export-session]").onclick = () => { if (pictureSession) exportSequence(pictureSession); };', editor)
+        self.assertIn('session.clips.some((each) => each.media !== "picture")', editor)
+        self.assertIn("await addLocalClips(projectId, session.id, { status, bar, stop })", library)
 
     def test_board_from_frame_is_wired_and_hides_the_transport_while_marking(self):
         # M7: the board button opens the pitch marks; transport and timeline step aside so the frame stays put.
@@ -490,7 +575,8 @@ class SharedUiTests(unittest.TestCase):
         self.assertIn("window.confirm(", library)  # removing clips asks first
         # A clip already on this computer is added from the Annotate tab itself, through the engine's file dialog.
         self.assertIn("data-library-add", html)
-        self.assertIn('projectRequest("/api/editor/clips/local", { project_id: projectId })', library)
+        self.assertIn('projectRequest("/api/editor/clips/local",', library)
+        self.assertIn("sessionId ? { project_id: projectId, session_id: sessionId } : { project_id: projectId }", library)
         self.assertIn("data-library-add-progress", html)  # a long conversion shows a bar and can be cancelled
         self.assertIn("/api/editor-jobs/${jobId}/cancel", library)
         css = (UI / "annotate.css").read_text(encoding="utf-8")
@@ -683,3 +769,26 @@ class SharedUiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_the_app_player_draws_the_clip_title_badge_and_cover_boxes():
+    # The native player (src-tauri/src/player.rs) draws above the page, so the page hands it what it shows.
+    filters = (UI / "filters.js").read_text(encoding="utf-8")
+    assert '[["caption", field("viewer-caption")], ["badge", holdBadge]]' in filters
+    assert 'video.player.setText(id, element.hidden ? null : element.textContent)' in filters
+    covers = (UI / "cover-boxes.js").read_text(encoding="utf-8")
+    assert "video.player.setCover(video.coverBoxes)" in covers
+    player = (UI.parent / "src-tauri" / "src" / "player.rs").read_text(encoding="utf-8")
+    assert 'if name == "cover" {\n        let boxes = overlay::parse_boxes(&value)?;' in player
+    assert 'if name == "text" {\n        let (kind, text) = overlay::parse_text(&value)?;' in player
+    assert "player.clear_drawn();" in player.split("pub fn page_changed", 1)[1].split("\n}\n", 1)[0]
+    capabilities = (UI.parent / "src-tauri" / "capabilities" / "engine-pages.json").read_text(encoding="utf-8")
+    assert '"allow-player-drawn"' in capabilities
+
+
+def test_the_mp4_copy_offer_names_no_system():
+    # Offered wherever the web view's player converts a file as it plays (a Mac without the app's player, a
+    # browser), so it says what it saves, not which computer it is for.
+    app = (UI / "app.js").read_text(encoding="utf-8")
+    assert "Mac-ready" not in app
+    assert '"Save MP4 copy"' in app

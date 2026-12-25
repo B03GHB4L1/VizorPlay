@@ -1,5 +1,9 @@
 import { saveProject, flushProject, newProject, rememberProject, projectRequest, beginProjectOperation, deleteButton } from "./projects.js";
 import { watchStalls, showProgress } from "./playback-guard.js";
+import { createPlayer } from "./player.js?v=8";
+import { frameButton } from "./picture-to-annotate.js";
+import { fullscreenButton } from "./fullscreen-player.js";
+import { coverButton, coverLayer, saveCover } from "./cover-boxes.js";
 
 const body = document.body;
 const drawerButton = document.querySelector("[data-drawer-toggle]");
@@ -7,7 +11,10 @@ const drawer = document.querySelector("#nav-drawer");
 const overlay = document.querySelector("[data-drawer-overlay]");
 const toast = document.querySelector("[data-toast]");
 const engineState = document.querySelector("[data-engine-state]");
+const projectStatus = document.querySelector("[data-project-status]");
+const STARTUP_REQUEST_TIMEOUT_MS = 30_000;
 let toastTimer;
+let cover = null; // the cover box layer over the player, made with the player below
 let apiAvailable = false;
 let activeMatch = {
   home_team: "", away_team: "", event_count: 0, markers: {},
@@ -46,6 +53,21 @@ const apiRequest = async (path, options = {}) => {
     throw new Error(payload.error || `Request failed (${response.status})`);
   }
   return payload;
+};
+
+const startupRequest = async (label, request) => {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), STARTUP_REQUEST_TIMEOUT_MS);
+  try {
+    return await request(controller.signal);
+  } catch (error) {
+    if (error.name === "AbortError") {
+      throw new Error(`No response within ${STARTUP_REQUEST_TIMEOUT_MS / 1000} seconds.`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 };
 
 const setEngineState = (label, connected) => {
@@ -306,6 +328,7 @@ document.querySelector("[data-add-saved]").addEventListener("change", (event) =>
 
 const renderMatch = (match) => {
   activeMatch = { ...match };
+  showCover(match.cover_boxes);
   if (match.id) rememberProject(match);
   if (match.matches) renderMatchTabs(match);
   document.querySelector("#match-url").value = match.source_url || "";
@@ -426,21 +449,37 @@ document.addEventListener("vizorplay:project-deleted", async ({ detail }) => {
 });
 
 const connectApi = async () => {
+  let stage = "Connecting to the engine";
+  let engineConnected = false;
   try {
-    await apiRequest("/api/health");
+    projectStatus.textContent = stage;
+    await startupRequest(stage, (signal) => apiRequest("/api/health", { signal }));
+    engineConnected = true;
     apiAvailable = true;
-    const result = await apiRequest("/api/projects");
+    setEngineState("Engine ready — loading project...", true);
+    stage = "Loading saved projects";
+    projectStatus.textContent = stage;
+    const result = await startupRequest(stage, (signal) => apiRequest("/api/projects", { signal }));
     renderHistory(result.projects || []);
     const requested = new URLSearchParams(location.search).get("project") || sessionStorage.getItem("clipmaker.active-match");
-    const project = result.projects.find((item) => item.id === requested) || result.projects[0] || await newProject();
-    await openProject(project);
+    let project = result.projects.find((item) => item.id === requested) || result.projects[0];
+    if (!project) {
+      stage = "Creating a new project";
+      projectStatus.textContent = stage;
+      project = await startupRequest(stage, (signal) => newProject(signal));
+    }
+    stage = "Opening the saved project";
+    projectStatus.textContent = stage;
+    await startupRequest(stage, (signal) => openProject(project, signal));
     setEngineState("Engine ready", true);
+    projectStatus.textContent = "Saved locally";
     document.querySelector("[data-new-project]").disabled = false;
     document.querySelector("main").inert = false;
   } catch (error) {
-    setEngineState("Engine unavailable — retrying...", false);
-    showToast(error.message);
-    document.querySelector("main").inert = false;
+    setEngineState(engineConnected ? "Engine ready — project retrying..." : "Engine unavailable — retrying...", engineConnected);
+    projectStatus.textContent = `${stage}: ${error.message}`;
+    showToast(`${stage}: ${error.message}`);
+    if (!engineConnected) document.querySelector("main").inert = false;
     setTimeout(connectApi, 3000);
   }
 };
@@ -475,10 +514,14 @@ document
 // The VizorPlay screen stays up a moment after the page loads, then peels away
 // (styles.css .page-wipe). The engine connects straight away underneath it.
 const WIPE_HOLD_MS = 1200;
-window.addEventListener("load", () => {
+const startPage = () => {
   connectApi();
   setTimeout(() => requestAnimationFrame(() => body.classList.add("is-loaded")), WIPE_HOLD_MS);
-});
+};
+// This script waits for the video player further down (a top-level await), so the page may have finished
+// loading before it gets here: WebKitGTK on Linux does not hold the load event for it. Start now if so.
+if (document.readyState === "complete") startPage();
+else window.addEventListener("load", startPage, { once: true });
 
 document
   .querySelector("[data-fetch]")
@@ -552,7 +595,42 @@ document.querySelector("[data-batch-fetch]").addEventListener("click", async (ev
   finally { finish?.(); button.disabled = false; }
 });
 const matchVideo = document.querySelector("[data-match-video]");
+// The app's own player on Windows and macOS (ui/player.js); the web view's player elsewhere.
+await createPlayer(matchVideo);
+const nativePlayback = matchVideo.player.native;
+// Frame to Annotate: the frame on show, as a picture to draw on in Annotate (ui/picture-to-annotate.js).
+{
+  const button = frameButton(matchVideo, {
+    name: () => `${activeMatch.home_team || "Home"} v ${activeMatch.away_team || "Away"}`,
+    className: "",
+    projectId: () => activeMatch.id,
+    onStatus: (text, failed) => { if (failed) showToast(text); },
+  });
+  button.disabled = true; // until footage is loaded, like the other player controls
+  document.querySelector("[data-player-controls]").append(button);
+}
+// Full screen: the footage with its controls and timeline over the whole screen (F toggles).
+const intakeFullscreen = fullscreenButton(document.querySelector("[data-preview]"), {
+  fill: ".match-frame", keep: [".preview-top", ".player-controls", ".timeline"], video: matchVideo, shortcut: "F", compact: true,
+});
+intakeFullscreen.disabled = true; // until footage is loaded, like the other player controls
+document.querySelector("[data-player-controls]").append(intakeFullscreen);
 const matchFrame = document.querySelector(".match-frame");
+// Cover boxes: parts of the picture blurred or blacked out in every clip cut from this match (ui/cover-boxes.js).
+cover = coverLayer(matchFrame, matchVideo, {
+  onChange: (boxes) => {
+    const matchId = activeMatch.match_id;
+    saveCover(matchId, boxes)
+      .then((saved) => { if (activeMatch.match_id === matchId) activeMatch.cover_boxes = saved; })
+      .catch((error) => showToast(error.message));
+  },
+});
+cover.setBoxes(activeMatch.cover_boxes || []);
+{
+  const button = coverButton(cover, matchFrame);
+  button.disabled = true; // until footage is loaded, like the other player controls
+  document.querySelector("[data-player-controls]").append(button);
+}
 const previewName = document.querySelector(".preview-top span:first-child");
 const previewDuration = document.querySelector(".preview-top span:last-child");
 let videoUrl;
@@ -573,7 +651,8 @@ const showSelectedVideo = ({ name, size, url, path, needs_preparing: slow, can_r
   previewName.textContent = name;
   previewName.title = name;
   setPlayerEnabled(true);
-  showPrepareNote(slow ? "prepare" : repackage ? "repackage" : "");
+  // The app's own player opens these files directly: nothing to prepare or repackage.
+  showPrepareNote(nativePlayback ? "" : slow ? "prepare" : repackage ? "repackage" : "");
   if (save) {
     activeMatch.video_name = name;
     activeMatch.video_path = path || "";
@@ -595,7 +674,7 @@ const prepareStart = prepareNote.querySelector("[data-prepare-start]");
 const prepareStop = prepareNote.querySelector("[data-prepare-stop]");
 const prepareIntro = prepareText.textContent;
 const prepareStartLabel = prepareStart.textContent;
-const repackageIntro = "This format plays by converting on the fly. You can save a Mac-ready MP4 copy beside it in a few seconds for instant loading and scrubbing. Picture stays untouched and your original file is kept.";
+const repackageIntro = "This format plays by converting on the fly. Save an MP4 copy beside it for instant loading and scrubbing: the picture is copied as it is, and your original file is kept.";
 let prepareMode = ""; // "" | "prepare" | "repackage"
 let preparing = null; // { job, match, mode }
 
@@ -604,7 +683,7 @@ function showPrepareNote(mode) {
   prepareMode = mode === true ? "prepare" : (mode || "");
   prepareNote.hidden = !prepareMode;
   prepareText.textContent = prepareMode === "repackage" ? repackageIntro : prepareIntro;
-  prepareStart.textContent = prepareMode === "repackage" ? "Save Mac-ready MP4" : prepareStartLabel;
+  prepareStart.textContent = prepareMode === "repackage" ? "Save MP4 copy" : prepareStartLabel;
   prepareBar.hidden = true;
   prepareStart.hidden = false;
   prepareStart.disabled = false;
@@ -641,7 +720,7 @@ prepareStart.addEventListener("click", async () => {
       const shown = Math.round((current.progress || 0) * 100);
       prepareBar.value = shown;
       prepareText.textContent = mode === "repackage"
-        ? `Saving Mac-ready MP4 for ${current.name}: ${shown}%. Your original file stays untouched.`
+        ? `Saving an MP4 copy of ${current.name}: ${shown}%. Your original file stays untouched.`
         : `Preparing ${current.name} for fast loading: ${shown}%. You can keep working; the player comes back when it is done.`;
       await new Promise((resolve) => setTimeout(resolve, 700));
       current = (await apiRequest(`/api/files/prepare/${current.id}`)).job;
@@ -651,7 +730,7 @@ prepareStart.addEventListener("click", async () => {
       if (mode === "repackage" && current.output_path) {
         activeMatch.video_path = current.output_path;
         activeMatch.video_name = current.output_name || activeMatch.video_name;
-        showToast(`Saved ${current.output_name || "Mac-ready MP4"}: it now opens straight away.`);
+        showToast(`Saved ${current.output_name || "the MP4 copy"}: it now opens straight away.`);
       } else {
         showToast("Video prepared: it now opens straight away.");
       }
@@ -763,25 +842,38 @@ matchVideo.addEventListener("loadedmetadata", () => {
   pendingSeek = null;
   syncPlaybackUi();
 });
-// A file the player was given directly but froze or stalled on: the engine converts it (HLS) from now on.
+// A file that froze or stalled in the player: on Windows the engine reloads the original at the same spot;
+// on Mac/Linux it converts it (HLS) from now on.
 const progress = showProgress(matchVideo, matchFrame);
-watchStalls(matchVideo, async (url) => {
+// The app's own player does not freeze on formats the web view's player cannot handle.
+if (!nativePlayback) watchStalls(matchVideo, async (url) => {
   const at = matchVideo.currentTime;
-  progress.say("Converting this video", "It froze in the player, so VizorPlay is converting it. It will carry on by itself in a moment.");
+  progress.say("Refreshing playback", "The video stalled in the player, so VizorPlay is recovering it.");
   try {
-    const { file, changed } = await apiRequest("/api/files/convert", { method: "POST", body: JSON.stringify({ url }) });
-    if (!changed) { // already in the safest form: nothing more to try, so keep waiting for it
+    const { file, changed, action } = await apiRequest("/api/files/convert", { method: "POST", body: JSON.stringify({ url }) });
+    if (!changed) { // already in the safest form or recently reloaded: keep waiting
       progress.clear();
-      showToast("This video is slow to respond. It is already being converted, so give it a moment.");
+      showToast(file.playback === "hls"
+        ? "This video is slow to respond. It is already being converted, so give it a moment."
+        : "This video is slow to respond. Give it a moment or seek again.");
       return;
     }
-    if (file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
+    if (action !== "reload" && file.playback !== "hls") throw new Error("This video froze in the player and cannot be converted on this computer.");
     pendingSeek = at;
     showSelectedVideo(file, false);
-    showToast("This video froze in the player, so it is now converted in a safer way.");
+    showToast(action === "reload"
+      ? "The player stalled, so the video was reloaded at the same spot."
+      : "This video froze in the player, so it is now converted in a safer way.");
     progress.clear();
   } catch (error) { progress.clear(); showToast(error.message); }
 });
+// Declared before the player (renderMatch can run first); the layer exists by the time a match opens.
+function showCover(boxes) {
+  if (!cover) return;
+  if (cover.editing) cover.edit(false);
+  cover.setBoxes(boxes || []);
+}
+
 const clearFootage = () => {
   showPrepareNote(false);
   document.querySelector("[data-file-row]").hidden = true;
@@ -855,7 +947,7 @@ const persistIntake = () => {
   return saving;
 };
 
-const openProject = async (project) => {
+const openProject = async (project, signal) => {
   clearFootage();
   showEvents(null);
   document.querySelector("[data-event-search]").value = "";
@@ -871,7 +963,7 @@ const openProject = async (project) => {
   history.replaceState({}, "", url);
   if (project.csv_path) {
     try {
-      const result = await apiRequest("/api/events", { method: "POST", body: JSON.stringify({ csv_path: project.csv_path }) });
+      const result = await apiRequest("/api/events", { method: "POST", body: JSON.stringify({ csv_path: project.csv_path }), signal });
       if (activeMatch.id !== project.id) return;
       showEvents(result.events);
       document.querySelector(".event-footer span").textContent = `${result.event_count.toLocaleString()} saved rows`;
@@ -882,14 +974,20 @@ const openProject = async (project) => {
         document.querySelector("[data-away-score]").textContent = result.away_score;
         document.querySelector("[data-frame-score]").textContent = `${result.home_score} - ${result.away_score}`;
       }
-    } catch (error) { if (activeMatch.id === project.id) showToast("Saved event data is unavailable. Import the CSV or scrape the match again."); }
+    } catch (error) {
+      if (error.name === "AbortError") throw error;
+      if (activeMatch.id === project.id) showToast("Saved event data is unavailable. Import the CSV or scrape the match again.");
+    }
   }
   if (project.video_path) {
     try {
-      const result = await apiRequest("/api/files/reopen", { method: "POST", body: JSON.stringify({ match_id: project.id }) });
+      const result = await apiRequest("/api/files/reopen", { method: "POST", body: JSON.stringify({ match_id: project.id }), signal });
       if (activeMatch.id !== project.id) return;
       showSelectedVideo(result.file, false);
-    } catch (error) { if (activeMatch.id === project.id) showMissingVideo(project.video_name || project.video_path.split(/[\\/]/).pop(), error.message); }
+    } catch (error) {
+      if (error.name === "AbortError") throw error;
+      if (activeMatch.id === project.id) showMissingVideo(project.video_name || project.video_path.split(/[\\/]/).pop(), error.message);
+    }
   }
   // Separate period videos: flag any that are no longer where they were.
   Object.entries(project.period_videos || {}).filter(([, path]) => path).forEach(([period, path]) => {
@@ -1050,7 +1148,7 @@ new MutationObserver(renderTimelineMarkers).observe(
 );
 const setPlayerEnabled = (enabled) => {
   document
-    .querySelectorAll("[data-player-toggle], [data-step], [data-playback-rate], [data-mute], [data-set-marker]")
+    .querySelectorAll("[data-player-toggle], [data-step], [data-playback-rate], [data-mute], [data-set-marker], [data-player-controls] .frame-to-annotate, [data-player-controls] .fullscreen-player-button, [data-player-controls] .cover-toggle")
     .forEach((control) => {
       control.disabled = !enabled;
     });
@@ -1091,18 +1189,21 @@ timeline.addEventListener("pointerdown", (event) => {
   timeline.setPointerCapture(event.pointerId);
   updateTimeline(event.clientX);
 });
+// The badge shows where the pointer moves over the timeline. Scrolling can bring the timeline under a still
+// pointer or take it away, with no move to say where the badge belongs, so it waits for the next one.
 timeline.addEventListener("pointermove", (event) => {
   scrubCursor.style.left = `${event.clientX}px`;
   scrubCursor.style.top = `${event.clientY}px`;
+  scrubCursor.classList.add("is-visible");
   if (scrubbing) updateTimeline(event.clientX);
 });
 timeline.addEventListener("pointerup", () => {
   scrubbing = false;
   persistIntake();
 });
-timeline.addEventListener("pointerenter", () =>
-  scrubCursor.classList.add("is-visible"),
-);
+window.addEventListener("scroll", () => {
+  if (!scrubbing) scrubCursor.classList.remove("is-visible");
+}, { capture: true, passive: true });
 timeline.addEventListener("pointerleave", () => {
   scrubbing = false;
   scrubCursor.classList.remove("is-visible");
@@ -1130,7 +1231,10 @@ const frameStepTarget = (current, direction, length) =>
 // A step is a number of seconds, or one frame back/forward. Frame steps pause.
 const stepPlayback = (step) => {
   if (!hasVideo()) return;
-  if (step === "frame-back" || step === "frame-forward") {
+  if ((step === "frame-back" || step === "frame-forward") && nativePlayback) {
+    // libmpv steps exactly one decoded frame, the fastest way on every system.
+    matchVideo.player.step(step === "frame-forward").catch((error) => showToast(String(error))).finally(syncPlaybackUi);
+  } else if (step === "frame-back" || step === "frame-forward") {
     matchVideo.pause();
     setScrubTime(frameStepTarget(matchVideo.currentTime, step === "frame-back" ? -1 : 1, frameStep()));
   } else {
@@ -1209,6 +1313,9 @@ document.addEventListener("keydown", (event) => {
   } else if (event.key === "," || event.key === ".") {
     event.preventDefault();
     stepPlayback(event.key === "," ? "frame-back" : "frame-forward");
+  } else if (event.key.toLowerCase() === "f" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    intakeFullscreen.toggle();
   }
 });
 

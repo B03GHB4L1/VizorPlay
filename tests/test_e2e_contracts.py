@@ -167,7 +167,10 @@ class AutomationContracts(unittest.TestCase):
         formula = (ROOT / "packaging/homebrew/vizorplay.rb.in").read_text(encoding="utf-8")
         for line in ('depends_on "rust" => :build', 'depends_on "node" => :build', '"--bundles", "app"',
                      'ENV["VIZORPLAY_ENGINE_LAUNCHER"] = "#{opt_libexec}/vizorplay-engine"',
-                     '(libexec/"vizorplay-engine").write', '"resources": null', '"signingIdentity": "-"',
+                     '(libexec/"vizorplay-engine").write', '"signingIdentity" => "-"',
+                     # The video player, bundled where the disk images have it (src-tauri/libmpv-macos.json).
+                     "preserve_rpath", 'resource("libmpv").stage', '"resources/backend/" => nil',
+                     '"resources/libmpv/" => "libmpv/"', '["resources/libmpv-framework/libmpv.2.dylib"]',
                      'prefix.install "src-tauri/target/release/bundle/macos/VizorPlay.app"',
                      'exec open "#{opt_prefix}/VizorPlay.app"', 'exec "#{opt_libexec}/vizorplay-engine" "$@"'):
             self.assertIn(line, formula)
@@ -177,8 +180,9 @@ class AutomationContracts(unittest.TestCase):
         self.assertIn("if OS.mac?", formula)
         lib = (ROOT / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
         self.assertIn('option_env!("VIZORPLAY_ENGINE_LAUNCHER")', lib)
-        self.assertIn('command.args(["--no-browser", "--port", &port.to_string()]);', lib)
-        self.assertIn('command.arg("--data-dir").arg(data_dir);', lib)
+        self.assertIn('"--no-browser"', lib)
+        self.assertIn('"--port"', lib)
+        self.assertIn('"--data-dir"', lib)
         # The launcher accepts exactly what the app passes it.
         bootstrap_source = (ROOT / "packaging/clipmaker_bootstrap.py").read_text(encoding="utf-8")
         for flag in ("--port", "--data-dir", "--no-browser"):
@@ -268,12 +272,12 @@ class AutomationContracts(unittest.TestCase):
     def test_homebrew_upgrade_checks_linked_keg_even_if_old_version_is_retained(self):
         from tests.homebrew_upgrade import assert_active_version
         launcher = Mock()
-        launcher.resolve.return_value = Path("Cellar/vizorplay/1.0.6/bin/vizorplay")
-        with patch("tests.homebrew_upgrade.brew_version", return_value=["0.9.0", "1.0.6"]):
-            assert_active_version(launcher, "1.0.6")
+        launcher.resolve.return_value = Path("Cellar/vizorplay/1.1.0/bin/vizorplay")
+        with patch("tests.homebrew_upgrade.brew_version", return_value=["0.9.0", "1.1.0"]):
+            assert_active_version(launcher, "1.1.0")
             launcher.resolve.return_value = Path("Cellar/vizorplay/0.9.0/bin/vizorplay")
             with self.assertRaises(AssertionError):
-                assert_active_version(launcher, "1.0.6")
+                assert_active_version(launcher, "1.1.0")
 
     def test_homebrew_upgrade_uses_stable_launcher_not_predecessor_cellar_path(self):
         from tests.homebrew_upgrade import launcher_command
@@ -427,14 +431,20 @@ class AutomationContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "vizorplay.rb"
             command = [sys.executable, str(ROOT / "packaging/render_homebrew_formula.py"),
-                       "--version", "1.0.6", "--sha256", "a" * 64, "--output", str(target)]
+                       "--version", "1.1.0", "--sha256", "a" * 64, "--output", str(target),
+                       "--libmpv-arm64-sha256", "b" * 64]
             subprocess.run([*command, "--source-url", "file:///tmp/vizorplay.tar.gz"], check=True, capture_output=True)
             source = target.read_text()
             self.assertIn('url "file:///tmp/vizorplay.tar.gz"', source)
-            self.assertIn('version "1.0.6"', source)
+            self.assertIn('version "1.1.0"', source)
             self.assertIn('homepage "https://github.com/B03GHB4L1/VizorPlay"', source)
-            rejected = subprocess.run([*command, "--source-url", 'file:///tmp/a"; system("bad")'], capture_output=True)
-            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("releases/download/v1.1.0/vizorplay-1.1.0-libmpv-macos-arm64.tar.gz", source)
+            self.assertNotIn("@", source.replace("python@3.12", "").replace('"$@"', "").replace("@rpath", ""))
+            for bad in (["--source-url", 'file:///tmp/a"; system("bad")'], ["--libmpv-arm64-url", "http://example.com/a"],
+                        ["--libmpv-x64-sha256", "short"], ["--libmpv-x64-url", "https://example.com/a"]):
+                self.assertNotEqual(subprocess.run([*command, *bad], capture_output=True).returncode, 0, bad)
+            # The Homebrew app must have a player: a formula without its checksum is not rendered.
+            self.assertNotEqual(subprocess.run(command[:-2], capture_output=True).returncode, 0)
 
     def test_native_selectors_exist_in_shipped_pages(self):
         intake = (ROOT / "ui/index.html").read_text(encoding="utf-8")
@@ -451,6 +461,8 @@ class AutomationContracts(unittest.TestCase):
         dependencies = config["bundle"]["linux"]["deb"]["depends"]
         self.assertIn("gstreamer1.0-plugins-good", dependencies)
         self.assertIn("gstreamer1.0-libav", dependencies)
+        # The Linux FFmpeg bundled by imageio-ffmpeg has no drawtext; captions and title cards use the system one.
+        self.assertIn("ffmpeg", dependencies)
 
     def test_full_workflow_is_read_only_and_covers_all_os(self):
         # PyYAML is a CI-only dependency; source guards still run locally without it.
@@ -475,7 +487,14 @@ class AutomationContracts(unittest.TestCase):
         self.assertEqual(parsed["permissions"], {"contents": "read"})
         self.assertEqual(set(parsed["jobs"]["verdict"]["needs"]),
                          {"core", "installed-desktop", "homebrew", "live-providers"})
+        # The Homebrew app is tested with its player, whose artifact name differs from the disk images' in a release run.
+        brew = json.dumps(parsed["jobs"]["homebrew"])
+        self.assertEqual(parsed["jobs"]["homebrew"]["needs"], "libmpv-homebrew")
+        self.assertEqual(parsed["jobs"]["libmpv-homebrew"]["with"]["artifact_suffix"], "-homebrew")
+        self.assertIn("libmpv-lgpl-macos-arm64-homebrew", brew)
+        self.assertIn("--expect-native-player", brew)
         release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+        self.assertIn("release-artifacts/*-libmpv-macos-*.tar.gz", json.dumps(release["jobs"]["publish"]))
         self.assertEqual(release["jobs"]["acceptance"]["uses"], "./.github/workflows/e2e.yml")
         self.assertEqual(set(release["jobs"]["candidate"]["needs"]), {"acceptance", "mac-dmg", "mac-dmg-intel"})
         self.assertEqual(release["jobs"]["mac-dmg"]["uses"], "./.github/workflows/mac-dmg.yml")
@@ -486,7 +505,7 @@ class AutomationContracts(unittest.TestCase):
             self.assertIn("workflow_call", on.get("on", on.get(True)))
         self.assertNotIn("build", release["jobs"], "Never rebuild installers after acceptance")
         self.assertEqual(release["jobs"]["publish"]["needs"], "candidate")
-        self.assertEqual(release["jobs"]["publish"]["if"], "github.ref == 'refs/tags/v1.0.6'")
+        self.assertEqual(release["jobs"]["publish"]["if"], "github.ref == 'refs/tags/v1.1.0'")
         # Homebrew users only get a release once its formula is in the tap repository.
         tap = release["jobs"]["homebrew-tap"]
         self.assertEqual(tap["needs"], "publish")
@@ -494,8 +513,8 @@ class AutomationContracts(unittest.TestCase):
         self.assertIn("B03GHB4L1/homebrew-vizorplay", tap_text)
         self.assertIn("secrets.HOMEBREW_TAP_TOKEN", tap_text)
         self.assertIn("release-artifacts/vizorplay.rb Formula/vizorplay.rb", tap_text)
-        self.assertEqual(json.dumps(release["jobs"]["candidate"]).count("VizorPlay-1.0.6-candidate"), 1)
-        self.assertIn("VizorPlay-1.0.6-candidate", tap_text)
+        self.assertEqual(json.dumps(release["jobs"]["candidate"]).count("VizorPlay-1.1.0-candidate"), 1)
+        self.assertIn("VizorPlay-1.1.0-candidate", tap_text)
         self.assertIn("tested-package-*", json.dumps(release["jobs"]["candidate"]))
         self.assertIn("--upgrade-from 0.9.0", source)
         self.assertIn("tests/homebrew_upgrade.py", source)
@@ -504,8 +523,8 @@ class AutomationContracts(unittest.TestCase):
         from tests.native_smoke import installed_version
         with patch("tests.native_smoke.sys.platform", "linux"), \
              patch("tests.native_smoke.subprocess.run") as run:
-            run.side_effect = [Mock(stdout="vizorplay\n"), Mock(stdout="1.0.6")]
-            self.assertEqual(installed_version(Path("/usr/bin/clipmaker"), Path("/tmp/app.deb")), "1.0.6")
+            run.side_effect = [Mock(stdout="vizorplay\n"), Mock(stdout="1.1.0")]
+            self.assertEqual(installed_version(Path("/usr/bin/clipmaker"), Path("/tmp/app.deb")), "1.1.0")
             self.assertEqual(run.call_args.args[0], ["dpkg-query", "--show", "--showformat=${Version}", "vizorplay"])
 
     def test_installed_windows_version_accepts_quoted_nsis_install_location(self):

@@ -10,6 +10,9 @@ binaries = []
 hiddenimports = [
     "clipmaker_core",
     "video_encoder",
+    "gif_export",
+    "cover_boxes",
+    "reel_effects",
     "browser_capture",
     "scoresway_scraper",
     "whoscored_scraper",
