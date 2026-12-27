@@ -213,6 +213,28 @@ class AutomationContracts(unittest.TestCase):
         self.assertEqual(engine_port(listing, 800), 50321)
         self.assertIsNone(engine_port(listing, 1234))
 
+    def test_mac_app_is_signed_so_macos_loads_its_video_player(self):
+        # The first 1.1 release was signed with Tauri's default hardened runtime, so real Macs refused libmpv.
+        config = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+        self.assertIs(config["bundle"]["macOS"]["hardenedRuntime"], False)
+        for path in ("src-tauri/libmpv-macos.json", "packaging/homebrew/vizorplay.rb.in", ".github/workflows/mac-dmg.yml",
+                     ".github/workflows/mac-dmg-intel.yml", ".github/workflows/mac-intel-test.yml"):
+            self.assertNotIn("hardenedRuntime", (ROOT / path).read_text(encoding="utf-8"), path)
+
+    def test_mac_app_test_reads_the_signature_macos_would_refuse(self):
+        from tests.macos_app_smoke import library_validation
+        line = "Identifier=com.b4l1.clipmaker\nCodeDirectory v=20500 size=1 flags={} hashes=1+3 location=embedded\nTeamIdentifier=not set\n"
+        hardened = line.format("0x10002(adhoc,runtime)")
+        self.assertTrue(library_validation(hardened, ""))
+        self.assertTrue(library_validation(line.format("0x2002(adhoc,library-validation)"), ""))
+        self.assertFalse(library_validation(line.format("0x2(adhoc)"), ""))
+        key = "com.apple.security.cs.disable-library-validation"
+        self.assertFalse(library_validation(hardened, f"<key>{key}</key><true/>"))
+        self.assertFalse(library_validation(hardened, f"[Key] {key}\n\t[Value]\n\t\t[Bool] true"))
+        self.assertTrue(library_validation(hardened, f"<key>{key}</key><false/>"))
+        with self.assertRaises(AssertionError):
+            library_validation("VizorPlay.app: code object is not signed at all", "")
+
     def test_mac_dmg_job_builds_tests_and_keeps_the_disk_image(self):
         workflow = (ROOT / ".github/workflows/mac-dmg.yml").read_text(encoding="utf-8")
         for needle in ("macos-latest", "packaging/macos/make_dmg.py", "tests/macos_dmg_smoke.py",
@@ -272,12 +294,12 @@ class AutomationContracts(unittest.TestCase):
     def test_homebrew_upgrade_checks_linked_keg_even_if_old_version_is_retained(self):
         from tests.homebrew_upgrade import assert_active_version
         launcher = Mock()
-        launcher.resolve.return_value = Path("Cellar/vizorplay/1.1.0/bin/vizorplay")
-        with patch("tests.homebrew_upgrade.brew_version", return_value=["0.9.0", "1.1.0"]):
-            assert_active_version(launcher, "1.1.0")
+        launcher.resolve.return_value = Path("Cellar/vizorplay/1.1.1/bin/vizorplay")
+        with patch("tests.homebrew_upgrade.brew_version", return_value=["0.9.0", "1.1.1"]):
+            assert_active_version(launcher, "1.1.1")
             launcher.resolve.return_value = Path("Cellar/vizorplay/0.9.0/bin/vizorplay")
             with self.assertRaises(AssertionError):
-                assert_active_version(launcher, "1.1.0")
+                assert_active_version(launcher, "1.1.1")
 
     def test_homebrew_upgrade_uses_stable_launcher_not_predecessor_cellar_path(self):
         from tests.homebrew_upgrade import launcher_command
@@ -431,14 +453,14 @@ class AutomationContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "vizorplay.rb"
             command = [sys.executable, str(ROOT / "packaging/render_homebrew_formula.py"),
-                       "--version", "1.1.0", "--sha256", "a" * 64, "--output", str(target),
+                       "--version", "1.1.1", "--sha256", "a" * 64, "--output", str(target),
                        "--libmpv-arm64-sha256", "b" * 64]
             subprocess.run([*command, "--source-url", "file:///tmp/vizorplay.tar.gz"], check=True, capture_output=True)
             source = target.read_text()
             self.assertIn('url "file:///tmp/vizorplay.tar.gz"', source)
-            self.assertIn('version "1.1.0"', source)
+            self.assertIn('version "1.1.1"', source)
             self.assertIn('homepage "https://github.com/B03GHB4L1/VizorPlay"', source)
-            self.assertIn("releases/download/v1.1.0/vizorplay-1.1.0-libmpv-macos-arm64.tar.gz", source)
+            self.assertIn("releases/download/v1.1.1/vizorplay-1.1.1-libmpv-macos-arm64.tar.gz", source)
             self.assertNotIn("@", source.replace("python@3.12", "").replace('"$@"', "").replace("@rpath", ""))
             for bad in (["--source-url", 'file:///tmp/a"; system("bad")'], ["--libmpv-arm64-url", "http://example.com/a"],
                         ["--libmpv-x64-sha256", "short"], ["--libmpv-x64-url", "https://example.com/a"]):
@@ -505,7 +527,7 @@ class AutomationContracts(unittest.TestCase):
             self.assertIn("workflow_call", on.get("on", on.get(True)))
         self.assertNotIn("build", release["jobs"], "Never rebuild installers after acceptance")
         self.assertEqual(release["jobs"]["publish"]["needs"], "candidate")
-        self.assertEqual(release["jobs"]["publish"]["if"], "github.ref == 'refs/tags/v1.1.0'")
+        self.assertEqual(release["jobs"]["publish"]["if"], "github.ref == 'refs/tags/v1.1.1'")
         # Homebrew users only get a release once its formula is in the tap repository.
         tap = release["jobs"]["homebrew-tap"]
         self.assertEqual(tap["needs"], "publish")
@@ -513,8 +535,8 @@ class AutomationContracts(unittest.TestCase):
         self.assertIn("B03GHB4L1/homebrew-vizorplay", tap_text)
         self.assertIn("secrets.HOMEBREW_TAP_TOKEN", tap_text)
         self.assertIn("release-artifacts/vizorplay.rb Formula/vizorplay.rb", tap_text)
-        self.assertEqual(json.dumps(release["jobs"]["candidate"]).count("VizorPlay-1.1.0-candidate"), 1)
-        self.assertIn("VizorPlay-1.1.0-candidate", tap_text)
+        self.assertEqual(json.dumps(release["jobs"]["candidate"]).count("VizorPlay-1.1.1-candidate"), 1)
+        self.assertIn("VizorPlay-1.1.1-candidate", tap_text)
         self.assertIn("tested-package-*", json.dumps(release["jobs"]["candidate"]))
         self.assertIn("--upgrade-from 0.9.0", source)
         self.assertIn("tests/homebrew_upgrade.py", source)
@@ -523,8 +545,8 @@ class AutomationContracts(unittest.TestCase):
         from tests.native_smoke import installed_version
         with patch("tests.native_smoke.sys.platform", "linux"), \
              patch("tests.native_smoke.subprocess.run") as run:
-            run.side_effect = [Mock(stdout="vizorplay\n"), Mock(stdout="1.1.0")]
-            self.assertEqual(installed_version(Path("/usr/bin/clipmaker"), Path("/tmp/app.deb")), "1.1.0")
+            run.side_effect = [Mock(stdout="vizorplay\n"), Mock(stdout="1.1.1")]
+            self.assertEqual(installed_version(Path("/usr/bin/clipmaker"), Path("/tmp/app.deb")), "1.1.1")
             self.assertEqual(run.call_args.args[0], ["dpkg-query", "--show", "--showformat=${Version}", "vizorplay"])
 
     def test_installed_windows_version_accepts_quoted_nsis_install_location(self):

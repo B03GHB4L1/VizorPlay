@@ -79,6 +79,22 @@ def stage(evidence: Path, message: str) -> None:
         output.write(f"{time.time():.3f} {message}\n")
 
 
+def library_validation(signature: str, entitlements: str) -> bool:
+    """Whether macOS would refuse the app's own libraries, from `codesign -d` output.
+
+    The hardened runtime (and the library-validation flag) lets a program load only libraries signed
+    by the same Apple developer team. An ad hoc signature has no team, so the app's video player
+    (libmpv) is refused, unless an entitlement turns the rule off. Read from the signature because
+    GitHub's Macs do not enforce the rule: there the player starts even in an app real Macs refuse."""
+    flags = re.search(r"^CodeDirectory .*\bflags=0x[0-9a-f]+\(([^)]*)\)", signature, re.MULTILINE)
+    assert flags, f"codesign did not report the app's flags: {signature}"
+    if not {"runtime", "library-validation"} & set(flags.group(1).split(",")):
+        return False
+    allowed = re.search(r"com\.apple\.security\.cs\.disable-library-validation(?:</key>)?\s*"
+                        r"(?:<true/>|\[Value\]\s*\[Bool\]\s*true)", entitlements)
+    return allowed is None
+
+
 def bundle_checks(app: Path) -> dict:
     info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
     executable = app / "Contents" / "MacOS" / info["CFBundleExecutable"]
@@ -90,6 +106,11 @@ def bundle_checks(app: Path) -> dict:
     signature = subprocess.run(["codesign", "--verify", "--strict", "--verbose=2", str(app)],
                                capture_output=True, text=True, timeout=60)
     assert signature.returncode == 0, f"App signature does not verify: {signature.stderr}"
+    details = subprocess.run(["codesign", "-d", "--verbose=4", str(executable)], capture_output=True, text=True, timeout=60)
+    entitlements = subprocess.run(["codesign", "-d", "--entitlements", "-", str(executable)], capture_output=True, text=True, timeout=60)
+    assert not library_validation(details.stderr + details.stdout, entitlements.stdout + entitlements.stderr), \
+        ("macOS will refuse the video player inside this app: it is signed with the hardened runtime and no developer "
+         f"team (bundle.macOS.hardenedRuntime in src-tauri/tauri.conf.json must be false). {details.stderr}")
     quarantine = subprocess.run(["xattr", "-p", "com.apple.quarantine", str(app)], capture_output=True, text=True, timeout=15)
     assert quarantine.returncode != 0, "Homebrew's locally built app should not be quarantined"
     # Recorded, not asserted: without an Apple Developer ID the app is not notarized,
@@ -97,7 +118,7 @@ def bundle_checks(app: Path) -> dict:
     assessment = subprocess.run(["spctl", "--assess", "--type", "execute", "--verbose", str(app)],
                                 capture_output=True, text=True, timeout=60)
     return {"executable": str(executable), "version": info.get("CFBundleShortVersionString"),
-            "codesign": signature.stderr.strip(), "quarantined": False,
+            "codesign": signature.stderr.strip(), "loads_its_own_libraries": True, "quarantined": False,
             "gatekeeper_assessment": (assessment.stderr or assessment.stdout).strip(),
             "gatekeeper_accepted": assessment.returncode == 0}
 
