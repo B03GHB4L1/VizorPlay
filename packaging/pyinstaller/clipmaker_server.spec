@@ -1,9 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
 ROOT = Path(SPECPATH).parents[1]
+
+# Stops here if the ffmpeg program about to be bundled may not be redistributed.
+sys.path.insert(0, str(ROOT / "packaging" / "ffmpeg"))
+import check_ffmpeg
+import imageio_ffmpeg
+check_ffmpeg.check(imageio_ffmpeg.get_ffmpeg_exe())
 
 datas = [(str(ROOT / "app"), "app"), (str(ROOT / "ui"), "ui")]
 binaries = []

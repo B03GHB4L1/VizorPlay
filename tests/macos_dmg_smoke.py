@@ -25,7 +25,8 @@ from macos_min_os import format_version, scan  # noqa: E402
 # The oldest macOS the install guide promises for each chip; nothing inside the app may need a
 # newer one, and the app's own declared minimum must say the same so an older Mac is told so.
 INSTALLED_LICENCES = ("LICENSE.txt", "LICENSE-MIT-EARLIER.txt", "licences/three.js.txt",
-                      "licences/Geist-Mono.txt", "licences/ViT-tracker.txt")
+                      "licences/Geist-Mono.txt", "licences/ViT-tracker.txt",
+                      "licences/FFmpeg.txt", "licences/FFmpeg-GPL-3.0.txt")
 PROMISED_MINIMUM = {"arm64": (14, 0), "x86_64": (12, 0)}
 
 

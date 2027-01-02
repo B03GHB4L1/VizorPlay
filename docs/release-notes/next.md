@@ -6,3 +6,5 @@
 ## What's new
 
 ## Fixes
+
+- The installers now include the licence, notice and source details of FFmpeg, the program VizorPlay uses to export video.

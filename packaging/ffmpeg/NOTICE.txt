@@ -1,0 +1,32 @@
+FFmpeg, the program VizorPlay uses to make and read video files
+===============================================================
+
+VizorPlay's installers include the ffmpeg program. VizorPlay starts it as a separate program to
+export clips, record and read video. It is not part of VizorPlay, and VizorPlay's own licence does
+not apply to it: you may use, change and share ffmpeg under its own licence, the GNU General
+Public License (GPL). It comes with no warranty. The full text is in FFmpeg-GPL-3.0.txt.
+
+FFmpeg is copyright (c) 2000-2024 the FFmpeg developers (https://ffmpeg.org). VizorPlay includes
+these builds unchanged, as supplied by the imageio-ffmpeg 0.6.0 package:
+
+  Windows              FFmpeg 7.1, from www.gyan.dev           GPL version 3 or later
+  Linux                FFmpeg 7.0.2, from johnvansickle.com    GPL version 3 or later
+  Mac (Apple Silicon)  FFmpeg 7.1                              GPL version 2 or later
+
+They contain other libraries, among them x264 and x265 (GPL version 2 or later). To see every
+library in your copy, and its licence, run the ffmpeg program with -version or -L. It is in the
+imageio_ffmpeg/binaries folder of VizorPlay's engine.
+
+The FFmpeg inside VizorPlay's video player (libmpv) is a different build, under the LGPL. It has
+its own notice in the libmpv folder.
+
+Source code
+-----------
+  FFmpeg 7.1     https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz
+  FFmpeg 7.0.2   https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz
+  x264           https://code.videolan.org/videolan/x264
+  x265           https://bitbucket.org/multicoreware/x265_git
+
+For at least three years after a VizorPlay release, anyone may ask for the complete corresponding
+source code of the ffmpeg program in it, at no charge beyond the cost of providing it, by opening
+an issue at https://github.com/B03GHB4L1/VizorPlay/issues.

@@ -21,6 +21,12 @@ the three.js graphics library (MIT License), the Geist Mono font (SIL Open Font
 License) and OpenCV's ViT player-tracking model (Apache License 2.0). Their
 licence notices are included with VizorPlay.
 
+VizorPlay's installers also include the FFmpeg program, which VizorPlay runs
+separately to export, record and read video. FFmpeg is licensed under the GNU
+General Public License (GPL), and stays under it: nothing in VizorPlay's
+licence limits what the GPL lets you do with FFmpeg. Its notice, the GPL's text
+and where to get its source code are installed in VizorPlay's licences folder.
+
 On Windows and macOS, VizorPlay plays video with libmpv, a separate library
 that includes FFmpeg. These libraries are licensed under the GNU Lesser General
 Public License, version 2.1 or later (LGPL), and stay under it. Their notice,

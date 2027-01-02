@@ -16,7 +16,8 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLED_LICENCES = ("LICENSE.txt", "LICENSE-MIT-EARLIER.txt", "licences/three.js.txt",
-                      "licences/Geist-Mono.txt", "licences/ViT-tracker.txt")
+                      "licences/Geist-Mono.txt", "licences/ViT-tracker.txt",
+                      "licences/FFmpeg.txt", "licences/FFmpeg-GPL-3.0.txt")
 # The video player (libmpv, LGPL) and what must ship with it, beside the Windows app.
 WINDOWS_PLAYER_FILES = ("libmpv/libmpv-2.dll", "libmpv/NOTICE.txt", "libmpv/LICENSE-LGPL-2.1.txt",
                         "libmpv/libmpv-build.txt", "libmpv/licences/mpv", "libmpv/licences/ffmpeg")

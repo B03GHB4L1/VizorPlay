@@ -38,6 +38,21 @@ class LicenceTests(unittest.TestCase):
         self.assertIn("This exception gives no other rights", flat)
         self.assertNotIn("libmpv", polyform)
 
+    def test_the_bundled_ffmpeg_program_is_covered_by_the_gpl_not_by_vizorplays_licence(self):
+        summary, polyform = (ROOT / "LICENSE").read_text(encoding="utf-8").split("# PolyForm Strict License 1.0.0")
+        flat = " ".join(summary.split())
+        self.assertIn("FFmpeg is licensed under the GNU General Public License (GPL), and stays under it", flat)
+        self.assertNotIn("FFmpeg", polyform)
+        notice = (ROOT / "packaging/ffmpeg/NOTICE.txt").read_text(encoding="utf-8")
+        self.assertIn("complete corresponding source code", " ".join(notice.split()))
+        # The notice names the exact package the app is built with, so an upgrade must update it.
+        pin = next(line for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+                   if line.startswith("imageio-ffmpeg=="))
+        self.assertIn("imageio-ffmpeg " + pin.split("==")[1], notice)
+        gpl = (ROOT / "packaging/ffmpeg/COPYING.GPLv3.txt").read_text(encoding="utf-8")
+        self.assertIn("Version 3, 29 June 2007", gpl)
+        self.assertIn("END OF TERMS AND CONDITIONS", gpl)
+
     def test_the_earlier_mit_notice_is_kept(self):
         text = (ROOT / "LICENSE-MIT-EARLIER.md").read_text(encoding="utf-8")
         self.assertIn("Permission is hereby granted, free of charge", text)

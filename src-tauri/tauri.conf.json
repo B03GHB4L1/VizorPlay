@@ -34,7 +34,9 @@
       "../LICENSE-MIT-EARLIER.md": "LICENSE-MIT-EARLIER.txt",
       "../ui/vendor/THREE-LICENSE.txt": "licences/three.js.txt",
       "../ui/assets/fonts/OFL-GeistMono.txt": "licences/Geist-Mono.txt",
-      "../app/telestration/models/NOTICE.txt": "licences/ViT-tracker.txt"
+      "../app/telestration/models/NOTICE.txt": "licences/ViT-tracker.txt",
+      "../packaging/ffmpeg/NOTICE.txt": "licences/FFmpeg.txt",
+      "../packaging/ffmpeg/COPYING.GPLv3.txt": "licences/FFmpeg-GPL-3.0.txt"
     },
     "linux": {
       "deb": {
