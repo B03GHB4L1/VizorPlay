@@ -29,6 +29,8 @@ NAMES="$(grep -vE '^\s*(#|$)' "$HERE/sources.txt" | awk '{print $1}')"
 VERSION="$(awk '$1 == "ffmpeg" {sub(/^n/, "", $3); print $3}' "$HERE/sources.txt")"
 mkdir -p "$PREFIX/lib/pkgconfig" "$SRC" "$TREE/packaging/libmpv"
 
+# Git must not tidy up in the background while its folders are removed below.
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0 GIT_CONFIG_KEY_1=maintenance.auto GIT_CONFIG_VALUE_1=false
 # The source archive is packed before anything is built in it.
 cp -R "$HERE" "$TREE/packaging/ffmpeg"
 cp "$ROOT/packaging/libmpv/fetch.sh" "$TREE/packaging/libmpv/"
@@ -40,6 +42,7 @@ for name in $NAMES; do
     find "$SRC/$name" -name .git -prune -exec rm -rf {} +
   fi
 done
+if find "$SRC" -name .git | grep .; then echo "git files were left in the sources (above)" >&2; exit 1; fi
 ARCHIVE="$OUT/ffmpeg-$VERSION-macos-x64-source.tar.gz"
 tar -czf "$ARCHIVE" -C "$WORK" "$(basename "$TREE")"
 
