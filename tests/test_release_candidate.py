@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from packaging.release_candidate import LIBMPV_ARCHIVES, assemble, digest, record_receipt, verify_receipts
+from packaging.release_candidate import LIBMPV_ARCHIVES, assemble, digest, record_receipt, verify_receipts, FFMPEG_SOURCE
 
 
 class ReleaseCandidateTests(unittest.TestCase):
@@ -46,8 +46,12 @@ class ReleaseCandidateTests(unittest.TestCase):
         record_receipt("macOS-AppleSilicon", payload, [evidence], self.receipts, self.commit)
         intel, intel_evidence = self.fixture("macOS-Intel")
         with self.assertRaisesRegex(ValueError, "right chip"):
-            record_receipt("macOS-Intel", intel, [evidence], self.receipts, self.commit)
-        record_receipt("macOS-Intel", intel, [intel_evidence], self.receipts, self.commit)
+            record_receipt("macOS-Intel", intel, [evidence], self.receipts, self.commit,
+                           ffmpeg_source=self.ffmpeg_source("macOS-Intel"))
+        with self.assertRaisesRegex(ValueError, "source of the ffmpeg"):
+            record_receipt("macOS-Intel", intel, [intel_evidence], self.receipts, self.commit)
+        record_receipt("macOS-Intel", intel, [intel_evidence], self.receipts, self.commit,
+                       ffmpeg_source=self.ffmpeg_source("macOS-Intel"))
 
     def test_release_includes_the_apple_silicon_image_and_intel_only_when_it_passed(self):
         self.record_all(intel=False)
@@ -78,6 +82,26 @@ class ReleaseCandidateTests(unittest.TestCase):
         archive = self.root / LIBMPV_ARCHIVES[platform][1]
         archive.write_bytes(("libmpv for " + platform).encode())
         return archive
+
+    def ffmpeg_source(self, platform):
+        """The source of the GPL ffmpeg program in the Intel app (packaging/ffmpeg/build.sh)."""
+        if platform != "macOS-Intel":
+            return None
+        archive = self.root / FFMPEG_SOURCE
+        archive.write_bytes(b"ffmpeg source")
+        return archive
+
+    def test_the_intel_image_is_published_with_the_source_of_its_ffmpeg(self):
+        sources = (Path(__file__).resolve().parents[1] / "packaging/ffmpeg/sources.txt").read_text(encoding="utf-8")
+        version = next(line.split()[2] for line in sources.splitlines() if line.startswith("ffmpeg "))
+        self.assertEqual(FFMPEG_SOURCE, f"ffmpeg-{version.removeprefix('n')}-macos-x64-source.tar.gz")
+        self.assertTrue(FFMPEG_SOURCE.endswith("-source.tar.gz"))  # the pattern the release workflow publishes
+        self.record_all(intel=True)
+        assemble(self.receipts, self.root / "intel", self.commit, "B03GHB4L1/VizorPlay")
+        self.assertIn(FFMPEG_SOURCE, (self.root / "intel/SHA256SUMS").read_text())
+        (self.receipts / FFMPEG_SOURCE).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "ffmpeg source archive has changed"):
+            verify_receipts(self.receipts, self.commit)
 
     def test_homebrew_needs_the_player_it_was_tested_with(self):
         payload, evidence = self.fixture("macOS")
@@ -132,7 +156,8 @@ class ReleaseCandidateTests(unittest.TestCase):
             if platform.startswith("macOS-") and signed:
                 archive, signature = self.mac_archive(payload)
                 libmpv = self.libmpv(platform) if platform in LIBMPV_ARCHIVES else None
-                record_receipt(platform, payload, [evidence], self.receipts, self.commit, signature, archive, libmpv)
+                record_receipt(platform, payload, [evidence], self.receipts, self.commit, signature, archive, libmpv,
+                               self.ffmpeg_source(platform))
             elif platform == "Windows" and signed:
                 signature, update = self.updater()
                 record_receipt(platform, payload, [evidence, update], self.receipts, self.commit, signature)
@@ -141,7 +166,8 @@ class ReleaseCandidateTests(unittest.TestCase):
                 record_receipt(platform, payload, [evidence], self.receipts, self.commit, signature)
             else:
                 libmpv = self.libmpv(platform) if platform in LIBMPV_ARCHIVES else None
-                record_receipt(platform, payload, [evidence], self.receipts, self.commit, libmpv=libmpv)
+                record_receipt(platform, payload, [evidence], self.receipts, self.commit, libmpv=libmpv,
+                               ffmpeg_source=self.ffmpeg_source(platform))
 
     def test_assembles_exact_tested_bytes_and_consistent_install_manifests(self):
         self.record_all()

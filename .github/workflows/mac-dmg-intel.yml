@@ -14,6 +14,8 @@ on:
     paths:
       - ".github/workflows/mac-dmg-intel.yml"
       - "packaging/macos/**"
+      - "packaging/ffmpeg/**"
+      - ".github/workflows/ffmpeg-intel.yml"
       - "tests/macos_dmg_smoke.py"
       - "tests/macos_app_smoke.py"
       - "src-tauri/**"
@@ -37,9 +39,13 @@ jobs:
       macos_arch: '["x64"]'
       windows: false
 
+  # The ffmpeg program the Intel app ships, built from pinned sources and tested.
+  ffmpeg:
+    uses: ./.github/workflows/ffmpeg-intel.yml
+
   dmg:
     name: VizorPlay.dmg for Intel Macs
-    needs: libmpv
+    needs: [libmpv, ffmpeg]
     runs-on: macos-15-intel
     timeout-minutes: 60
     env:
@@ -76,6 +82,18 @@ jobs:
           python -m pip install pyinstaller==6.19.0 numpy==1.26.4 pandas==2.3.3 plotly==6.6.0 \
             imageio-ffmpeg==0.6.0 opencv-python-headless==4.9.0.80 curl-cffi==0.15.0
           python -c "import platform, numpy, cv2; print(platform.machine(), numpy.__version__, cv2.__version__)"
+
+      # The program imageio-ffmpeg supplies for Intel Macs may not be redistributed (packaging/ffmpeg).
+      - name: Get the ffmpeg built for Intel Macs
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-macos-x64
+          path: build/ffmpeg
+
+      - name: Put it where the engine is frozen from
+        run: |
+          chmod +x build/ffmpeg/ffmpeg
+          python packaging/ffmpeg/stage_ffmpeg.py build/ffmpeg
 
       - name: Freeze the engine
         run: |
@@ -148,7 +166,8 @@ jobs:
           python packaging/libmpv/archive.py build/libmpv --output "build/vizorplay-${VERSION}-libmpv-macos-x64.tar.gz"
           python packaging/release_candidate.py receipt --platform macOS-Intel --payload "build/dmg/VizorPlay_${VERSION}_x64.dmg" --evidence build/dmg-evidence/result.json --output build/release-packages \
             --signature "build/update/VizorPlay_${VERSION}_x64.app.tar.gz.sig" --updater-archive "build/update/VizorPlay_${VERSION}_x64.app.tar.gz" \
-            --libmpv "build/vizorplay-${VERSION}-libmpv-macos-x64.tar.gz"
+            --libmpv "build/vizorplay-${VERSION}-libmpv-macos-x64.tar.gz" \
+            --ffmpeg-source build/ffmpeg/ffmpeg-*-macos-x64-source.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: tested-package-macOS-Intel

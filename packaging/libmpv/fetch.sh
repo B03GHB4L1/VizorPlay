@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Fetch one source listed in sources.txt at its pinned commit: fetch.sh NAME DEST
+# SOURCES names another list (packaging/ffmpeg/build.sh).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 name="$1"; dest="$2"
-read -r _ url tag sha < <(grep -E "^$name[[:space:]]" "$HERE/sources.txt")
-[ -n "${sha:-}" ] || { echo "no source called $name in sources.txt" >&2; exit 1; }
+list="${SOURCES:-$HERE/sources.txt}"
+read -r _ url tag sha < <(grep -E "^$name[[:space:]]" "$list")
+[ -n "${sha:-}" ] || { echo "no source called $name in $list" >&2; exit 1; }
 rm -rf "$dest"; mkdir -p "$dest"
 git -C "$dest" init -q
 git -C "$dest" fetch -q --depth 1 "$url" "$sha"

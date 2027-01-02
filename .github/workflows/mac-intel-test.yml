@@ -21,7 +21,12 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  # The ffmpeg program the Intel app ships, built from pinned sources and tested.
+  ffmpeg:
+    uses: ./.github/workflows/ffmpeg-intel.yml
+
   build:
+    needs: ffmpeg
     name: VizorPlay.app for Intel Macs
     runs-on: macos-15-intel
     timeout-minutes: 60
@@ -50,6 +55,18 @@ jobs:
           python -m pip install pyinstaller==6.19.0 numpy==1.26.4 pandas==2.3.3 plotly==6.6.0 \
             imageio-ffmpeg==0.6.0 opencv-python-headless==4.9.0.80 curl-cffi==0.15.0
           python -c "import platform, numpy, cv2; print(platform.machine(), numpy.__version__, cv2.__version__)"
+
+      # The program imageio-ffmpeg supplies for Intel Macs may not be redistributed (packaging/ffmpeg).
+      - name: Get the ffmpeg built for Intel Macs
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-macos-x64
+          path: build/ffmpeg
+
+      - name: Put it where the engine is frozen from
+        run: |
+          chmod +x build/ffmpeg/ffmpeg
+          python packaging/ffmpeg/stage_ffmpeg.py build/ffmpeg
 
       - name: Freeze the engine
         run: |

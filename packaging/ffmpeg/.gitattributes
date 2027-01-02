@@ -1,0 +1,2 @@
+# The build scripts run under bash on a Mac: keep LF line endings in every checkout.
+* text eol=lf

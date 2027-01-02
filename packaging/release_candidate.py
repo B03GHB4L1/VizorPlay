@@ -26,6 +26,9 @@ DISK_IMAGES = {"macOS-AppleSilicon": ("aarch64", "arm64"), "macOS-Intel": ("x64"
 # test ran the same build; without it an Intel Homebrew app plays with the web view's player and says so.
 LIBMPV_ARCHIVES = {"macOS": ("arm64", "vizorplay-1.1.1-libmpv-macos-arm64.tar.gz"),
                    "macOS-Intel": ("x64", "vizorplay-1.1.1-libmpv-macos-x64.tar.gz")}
+# The complete source of the GPL ffmpeg program in the Intel app (packaging/ffmpeg/build.sh): the app may only
+# be published together with it. The name must match the version in packaging/ffmpeg/sources.txt.
+FFMPEG_SOURCE = "ffmpeg-7.1.6-macos-x64-source.tar.gz"
 # Feed keys the desktop updater looks up; Windows and Linux update from their own package.
 UPDATER_TARGETS = {"Windows": "windows-x86_64", "Linux": "linux-x86_64"}
 # The Mac disk-image app updates from a signed archive of the same VizorPlay.app that is inside
@@ -55,7 +58,8 @@ def update_verified(results):
     return any(result.get("update_installed") and result.get("bad_signature_rejected") for result in results)
 
 
-def record_receipt(platform, payload, evidence, output, commit, signature=None, updater_archive=None, libmpv=None):
+def record_receipt(platform, payload, evidence, output, commit, signature=None, updater_archive=None, libmpv=None,
+                   ffmpeg_source=None):
     validate_commit(commit)
     if platform not in PLATFORMS or not payload.name.endswith(PLATFORMS[platform]):
         raise ValueError("Unexpected release payload type")
@@ -63,6 +67,8 @@ def record_receipt(platform, payload, evidence, output, commit, signature=None, 
         raise ValueError(f"Unexpected libmpv archive {libmpv.name} for {platform}")
     if platform == "macOS" and libmpv is None:
         raise ValueError("The Homebrew app needs the libmpv archive it was tested with")
+    if (ffmpeg_source.name if ffmpeg_source else None) != (FFMPEG_SOURCE if platform == "macOS-Intel" else None):
+        raise ValueError("The Intel disk image, and only it, comes with the source of the ffmpeg program in it")
     if platform in MAC_UPDATER_TARGETS:
         if (signature is None) != (updater_archive is None):
             raise ValueError("A Mac update archive and its signature go together")
@@ -101,6 +107,8 @@ def record_receipt(platform, payload, evidence, output, commit, signature=None, 
         shutil.copy2(updater_archive, output / updater_archive.name)
     if libmpv is not None:
         shutil.copy2(libmpv, output / libmpv.name)
+    if ffmpeg_source is not None:
+        shutil.copy2(ffmpeg_source, output / ffmpeg_source.name)
     receipt = {"schema": 1, "platform": platform, "version": "1.1.1", "commit": commit,
                "payload": payload.name, "sha256": digest(payload), "size": payload.stat().st_size,
                "acceptance": results}
@@ -109,6 +117,9 @@ def record_receipt(platform, payload, evidence, output, commit, signature=None, 
                                       "size": updater_archive.stat().st_size}
     if libmpv is not None:
         receipt["libmpv"] = {"name": libmpv.name, "sha256": digest(libmpv), "size": libmpv.stat().st_size}
+    if ffmpeg_source is not None:
+        receipt["ffmpeg_source"] = {"name": ffmpeg_source.name, "sha256": digest(ffmpeg_source),
+                                    "size": ffmpeg_source.stat().st_size}
     if signature is not None:
         receipt["updater_signature"] = read_signature(signature)
     (output / f"receipt-{platform}.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -151,6 +162,13 @@ def verify_receipts(directory, commit):
             tested = directory / libmpv["name"]
             if tested.is_symlink() or digest(tested) != libmpv.get("sha256") or tested.stat().st_size != libmpv.get("size"):
                 raise ValueError(f"The tested {platform} libmpv archive has changed")
+        source = receipt.get("ffmpeg_source")
+        if (source or {}).get("name") != (FFMPEG_SOURCE if platform == "macOS-Intel" else None):
+            raise ValueError(f"Wrong or missing ffmpeg source in the {platform} receipt")
+        if source is not None:
+            tested = directory / FFMPEG_SOURCE
+            if tested.is_symlink() or digest(tested) != source.get("sha256") or tested.stat().st_size != source.get("size"):
+                raise ValueError("The ffmpeg source archive has changed")
         receipts.append(receipt)
     return receipts
 
@@ -169,6 +187,8 @@ def assemble(directory, output, commit, repository):
             shutil.copy2(directory / receipt["updater_archive"]["name"], output / receipt["updater_archive"]["name"])
         if "libmpv" in receipt:
             shutil.copy2(directory / receipt["libmpv"]["name"], output / receipt["libmpv"]["name"])
+        if "ffmpeg_source" in receipt:
+            shutil.copy2(directory / FFMPEG_SOURCE, output / FFMPEG_SOURCE)
     base = f"https://github.com/{repository}/releases/download/v1.1.1/"
     source = next(receipt for receipt in receipts if receipt["platform"] == "macOS")
     windows = next(receipt for receipt in receipts if receipt["platform"] == "Windows")
@@ -245,6 +265,7 @@ def main():
     receipt.add_argument("--signature", type=Path, help="Windows, Linux and Mac: the updater .sig file")
     receipt.add_argument("--updater-archive", type=Path, help="Mac disk images: the signed VizorPlay .app.tar.gz")
     receipt.add_argument("--libmpv", type=Path, help="macOS and macOS-Intel: the libmpv archive for the Homebrew app")
+    receipt.add_argument("--ffmpeg-source", type=Path, help="macOS-Intel: the source of the ffmpeg program in the app")
     candidate = commands.add_parser("assemble")
     candidate.add_argument("--input", type=Path, required=True)
     candidate.add_argument("--output", type=Path, required=True)
@@ -254,7 +275,7 @@ def main():
     args = parser.parse_args()
     if args.command == "receipt":
         record_receipt(args.platform, args.payload, args.evidence, args.output, args.commit, args.signature,
-                       args.updater_archive, args.libmpv)
+                       args.updater_archive, args.libmpv, args.ffmpeg_source)
     else:
         assemble(args.input, args.output, args.commit, args.repository)
 

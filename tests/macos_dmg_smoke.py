@@ -100,6 +100,14 @@ def main() -> int:
             missing = [name for name in INSTALLED_LICENCES if not (resources / name).is_file()]
             assert not missing, f"The app is missing licence files: {missing}"
             assert "PolyForm Strict License 1.0.0" in (resources / "LICENSE.txt").read_text(encoding="utf-8")
+            if args.expect_arch == "x86_64":
+                # The Intel app ships VizorPlay's own ffmpeg build: imageio-ffmpeg's may not be redistributed.
+                program = next((resources / "backend").rglob("imageio_ffmpeg/binaries/ffmpeg-macos-x86_64*"))
+                check([sys.executable, str(ROOT / "packaging/ffmpeg/check_ffmpeg.py"), str(program)], "ffmpeg licence")
+                check([sys.executable, str(ROOT / "packaging/ffmpeg/check_features.py"), str(program)], "ffmpeg features")
+                shipped = [item for item in (resources / "backend").rglob("imageio_ffmpeg/binaries/licences/*")]
+                assert shipped, "The app has no licences for the libraries in its ffmpeg"
+                stage(evidence, f"ffmpeg may be redistributed, has every feature and comes with {len(shipped)} licences")
             check(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)], "App signature")
             stage(evidence, f"app {version} is {args.expect_arch}, minimum macOS {minimum}, signature verifies")
 

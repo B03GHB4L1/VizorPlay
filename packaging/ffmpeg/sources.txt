@@ -1,0 +1,10 @@
+# Sources of the ffmpeg program in the Intel Mac app: name, repository, release tag, commit.
+# The build fetches exactly this commit and stops if the checkout does not match it.
+# Licences: FFmpeg GPL 2+ (built with --enable-gpl), x264 GPL 2+, dav1d BSD 2-clause,
+# zimg WTFPL, FreeType FTL, HarfBuzz MIT.
+freetype   https://github.com/freetype/freetype.git      VER-2-14-3     0a0221a1347e2f1e07c395263540026e9a0aa7c7
+harfbuzz   https://github.com/harfbuzz/harfbuzz.git      15.2.0         ed51d202cfd0c29372d3ee056eb0dc715688a410
+zimg       https://github.com/sekrit-twc/zimg.git        release-3.0.6  f819b14e8f39d1282400b0d9543e8ef73c1b2bbd
+dav1d      https://github.com/videolan/dav1d.git         1.5.5          6c7bee685677fd997a431302be4fea8ea4017606
+x264       https://code.videolan.org/videolan/x264.git   stable         b35605ace3ddf7c1a5d67a2eb553f034aef41d55
+ffmpeg     https://github.com/FFmpeg/FFmpeg.git          n7.1.6         bfc1195a2bc9b3d88cd4d1fddfb23193a6ef08ee

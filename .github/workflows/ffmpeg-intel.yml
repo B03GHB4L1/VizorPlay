@@ -1,0 +1,71 @@
+name: ffmpeg for Intel Macs
+
+# Builds the ffmpeg program of the Intel Mac app from the pinned sources in packaging/ffmpeg/sources.txt
+# (the one imageio-ffmpeg supplies for Intel Macs may not be redistributed), checks its licence and that it
+# has everything VizorPlay uses, runs the tests that use FFmpeg with it, and uploads it with its complete
+# source for the jobs that package the app. A build is cached until its scripts or sources change; the
+# checks and tests run every time.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: GPL ffmpeg for Intel Macs
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      PYTHONUNBUFFERED: '1'
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Reuse an earlier build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg-out
+          key: ffmpeg-macos-x64-${{ hashFiles('packaging/ffmpeg/**', 'packaging/libmpv/fetch.sh') }}
+
+      - name: Build ffmpeg
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          # Homebrew supplies build tools only; the build links nothing of its.
+          brew install nasm pkgconf autoconf automake libtool
+          python3 -m venv "$RUNNER_TEMP/buildtools"
+          "$RUNNER_TEMP/buildtools/bin/pip" install --quiet meson==1.12.1 ninja
+          export PATH="$RUNNER_TEMP/buildtools/bin:$PATH"
+          bash packaging/ffmpeg/build.sh ffmpeg-out
+
+      - name: Check the licence and the features
+        run: |
+          python3 packaging/ffmpeg/check_ffmpeg.py ffmpeg-out/ffmpeg
+          python3 packaging/ffmpeg/check_features.py ffmpeg-out/ffmpeg
+          {
+            echo '### ffmpeg for Intel Macs'
+            echo '```'
+            cat ffmpeg-out/ffmpeg-build.txt
+            ffmpeg-out/ffmpeg -version
+            ls -l ffmpeg-out
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run the tests that use FFmpeg with this build
+        run: |
+          python -m pip install --quiet numpy==1.26.4 pandas==2.3.3 plotly==6.6.0 imageio-ffmpeg==0.6.0 \
+            opencv-python-headless==4.9.0.80 curl-cffi==0.15.0 pillow==11.3.0 PyYAML==6.0.3 pytest==9.0.2 pytest-xdist==3.8.0
+          python packaging/ffmpeg/stage_ffmpeg.py ffmpeg-out
+          python -m pytest -q -n auto -rs $(git grep -lE 'ffmpeg' -- 'tests/test_*.py')
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-macos-x64
+          path: ffmpeg-out/
+          retention-days: 14
+          if-no-files-found: error
