@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 from app.telestration import annotations, timeline
 from app.telestration.clips import probe_video
 from packaging.clipmaker_api_server import create_server, _find_ffmpeg
+from tests.sample_ffmpeg import sample_ffmpeg
 
 
 def ring(item_id="r1", **overrides):
@@ -365,7 +366,7 @@ class DocumentTests(unittest.TestCase):
 
 def make_clip(path: Path, seconds=2, fps=25, size="320x240", codec="libx264", pix_fmt="yuv420p", audio=None, extra=()):
     path.parent.mkdir(parents=True, exist_ok=True)
-    command = [_find_ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+    command = [sample_ffmpeg(_find_ffmpeg(), [codec, audio]), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
                f"testsrc2=size={size}:rate={fps}:duration={seconds}"]
     if audio:
         command += ["-f", "lavfi", "-i", f"sine=duration={seconds}"]

@@ -28,7 +28,7 @@ jobs:
 
       - name: Reuse an earlier build
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ffmpeg-out
           key: ffmpeg-macos-x64-${{ hashFiles('packaging/ffmpeg/**', 'packaging/libmpv/fetch.sh') }}
@@ -42,6 +42,14 @@ jobs:
           "$RUNNER_TEMP/buildtools/bin/pip" install --quiet meson==1.12.1 ninja
           export PATH="$RUNNER_TEMP/buildtools/bin:$PATH"
           bash packaging/ffmpeg/build.sh ffmpeg-out
+
+      # Saved before the tests, so a failing test does not cost another build.
+      - name: Keep the build for later runs
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ffmpeg-out
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - name: Check the licence and the features
         run: |
@@ -60,6 +68,10 @@ jobs:
         run: |
           python -m pip install --quiet numpy==1.26.4 pandas==2.3.3 plotly==6.6.0 imageio-ffmpeg==0.6.0 \
             opencv-python-headless==4.9.0.80 curl-cffi==0.15.0 pillow==11.3.0 PyYAML==6.0.3 pytest==9.0.2 pytest-xdist==3.8.0
+          # imageio-ffmpeg's own program only makes the MP3 and HEVC samples (tests/sample_ffmpeg.py); this
+          # build has to read them. It is a tool of this job and is never uploaded or packaged.
+          export VIZORPLAY_SAMPLE_FFMPEG="$RUNNER_TEMP/sample-ffmpeg"
+          cp "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$VIZORPLAY_SAMPLE_FFMPEG"
           python packaging/ffmpeg/stage_ffmpeg.py ffmpeg-out
           python -m pytest -q -n auto -rs $(git grep -lE 'ffmpeg' -- 'tests/test_*.py')
 

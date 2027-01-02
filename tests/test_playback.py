@@ -25,13 +25,14 @@ from urllib.request import Request, urlopen
 from app import playback
 from app.video_encoder import find_ffmpeg
 from packaging.clipmaker_api_server import create_server
+from tests.sample_ffmpeg import sample_ffmpeg
 
 FFMPEG = find_ffmpeg()
 SECONDS = 12
 
 
 def ffmpeg(*args: str) -> None:
-    subprocess.run([FFMPEG, "-v", "error", "-y", *args], check=True, timeout=120)
+    subprocess.run([sample_ffmpeg(FFMPEG, args), "-v", "error", "-y", *args], check=True, timeout=120)
 
 
 def picture(seconds: int = SECONDS) -> list[str]:
@@ -43,7 +44,7 @@ def tone(seconds: int = SECONDS, frequency: int = 440) -> list[str]:
 
 
 def encoder_exists(name: str) -> bool:
-    listing = subprocess.run([FFMPEG, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    listing = subprocess.run([sample_ffmpeg(FFMPEG, [name]), "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
     return re.search(rf"^\s*\S+\s+{re.escape(name)}\s", listing, re.M) is not None
 
 
