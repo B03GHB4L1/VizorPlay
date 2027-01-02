@@ -85,10 +85,11 @@ meson_build dav1d -Denable_tools=false -Denable_tests=false -Denable_examples=fa
   make install
 )
 # Autodetection is off so nothing from the build machine slips in.
+# macOS's own iconv is named here: configure accepts --enable-iconv without linking it.
 (
   cd "$SRC/ffmpeg"
   ./configure --prefix="$PREFIX" --cc=clang --arch=x86_64 --enable-static --disable-shared \
-    --pkg-config-flags=--static --extra-cflags="$CFLAGS" --extra-ldflags="$LDFLAGS" --extra-libs=-lc++ \
+    --pkg-config-flags=--static --extra-cflags="$CFLAGS" --extra-ldflags="$LDFLAGS" --extra-libs="-lc++ -liconv" \
     --disable-autodetect --disable-doc --disable-ffplay --disable-ffprobe --enable-gpl \
     --enable-libx264 --enable-libdav1d --enable-libzimg --enable-libfreetype --enable-libharfbuzz \
     --enable-pthreads --enable-zlib --enable-bzlib --enable-iconv --enable-securetransport \
